@@ -30,3 +30,14 @@ test('structured response retains Ollama completion reason for troubleshooting',
  assert.equal(result.available,true);
  assert.equal(result.completionReason,'stop');
 });
+
+test('bounded advisory can request a concrete JSON schema and low temperature',async()=>{
+ const schema={type:'object',properties:{rows:{type:'array'}},required:['rows']};
+ let sent;
+ const result=await askLocalOllama({messages:[],jsonMode:true,jsonSchema:schema,
+   temperature:0.1,maxOutputTokens:512,
+   fetchImpl:async(_url,options)=>{sent=JSON.parse(options.body);return {ok:true,json:async()=>({message:{content:'{"rows":[]}'}})};}});
+ assert.equal(result.available,true);
+ assert.deepEqual(sent.format,schema);
+ assert.deepEqual(sent.options,{num_predict:512,temperature:0.1});
+});

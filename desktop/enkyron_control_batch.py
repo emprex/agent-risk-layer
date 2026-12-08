@@ -1,10 +1,11 @@
 """Native batch applicability review; no write before explicit human confirmation."""
 import json
+import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QGroupBox, QHBoxLayout,
-    QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QLabel, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 
@@ -118,12 +119,17 @@ class BatchApplicabilityDialog(ResizableReviewWindow):
         self.uncertain = False
         self.last_recorded = None
         self.text_window = None
+        self.advice_run = None
+        self.advice_timer = QTimer(self)
+        self.advice_timer.setInterval(1000)
+        self.advice_timer.timeout.connect(self.update_advice_progress)
         root = QVBoxLayout(self)
         intro = QLabel("Prepare up to 10 controls together. Review and edit each proposal, then confirm the selected rows once. "
                        "Skip any uncertain draft. No PASS/FAIL, evidence acceptance or active test permission.")
         intro.setWordWrap(True)
         root.addWidget(intro)
         self.status = QLabel("Reading exact canonical control details…")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         root.addWidget(self.status)
         tools = QHBoxLayout()
@@ -133,8 +139,16 @@ class BatchApplicabilityDialog(ResizableReviewWindow):
         self.paste.clicked.connect(self.paste_drafts)
         tools.addWidget(self.advice)
         tools.addWidget(self.paste)
+        self.stop_advice = QPushButton("Stop after current request")
+        self.stop_advice.clicked.connect(self.cancel_advice)
+        self.stop_advice.hide()
+        tools.addWidget(self.stop_advice)
         tools.addStretch()
         root.addLayout(tools)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(True)
+        self.progress.hide()
+        root.addWidget(self.progress)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.contents = QWidget()
@@ -172,7 +186,10 @@ class BatchApplicabilityDialog(ResizableReviewWindow):
     def set_busy(self, busy):
         self.busy = busy
         editable = not busy and self.text_window is None and not self.uncertain
-        self.scroll.setEnabled(editable)
+        self.scroll.setEnabled(editable or self.advice_run is not None)
+        for _, decision, reason in self.rows.values():
+            decision.setEnabled(editable)
+            reason.setReadOnly(not editable)
         self.close_button.setEnabled(not busy)
         self.advice.setEnabled(editable and bool(self.rows))
         self.paste.setEnabled(editable and bool(self.rows))
@@ -315,28 +332,135 @@ class BatchApplicabilityDialog(ResizableReviewWindow):
         )
 
     def prepare_advice(self, brief):
+        if self.busy or self.uncertain or not self.review.same_ticket():
+            return
         if not 40 <= len(brief.strip()) <= 6500:
             self.status.setText("A source-grounded brief of 40–6500 characters is required.")
             return
         self.review.batch_architecture_brief = brief.strip()
+        # Preserve existing deterministic proposals, imported drafts and human edits.
+        ids = [cid for cid, (_, decision, reason) in self.rows.items()
+               if not reason.toPlainText().strip() and decision.currentData() is None]
+        if not ids:
+            self.status.setText("No empty rows need AI preparation. Review the existing proposals.")
+            return
         self.confirm.setChecked(False)
+        self.advice_run = {"brief": brief.strip(), "pending": ids[:],
+                           "total": len(ids), "prepared": 0, "failed": [],
+                           "current": [], "cancel": False, "started": time.monotonic()}
+        self.progress.setRange(0, len(ids))
+        self.progress.setValue(0)
+        self.progress.setFormat("%v / %m controls processed")
+        self.progress.show()
+        self.stop_advice.setEnabled(True)
+        self.stop_advice.show()
         self.set_busy(True)
-        self.status.setText("Local model is preparing advisory drafts. No decisions are being recorded.")
+        self.advice_timer.start()
+        self.next_advice_request()
+
+    def update_advice_progress(self):
+        run = self.advice_run
+        if run is None:
+            return
+        elapsed = int(time.monotonic() - run["started"])
+        self.status.setText(
+            "Local AI · {} prepared · {} failed · {} remaining · {}s elapsed. "
+            "{} {}. No decisions recorded.".format(
+                run["prepared"], len(run["failed"]), len(run["pending"]),
+                elapsed, "Stopping after" if run["cancel"] else "Preparing",
+                ", ".join(run["current"]) or "next request"
+            )
+        )
+        if run["failed"]:
+            self.status.setText(self.status.text() + " Last error: " + run["failed"][-1][1])
+
+    def cancel_advice(self):
+        if self.advice_run is not None:
+            self.advice_run["cancel"] = True
+            self.stop_advice.setEnabled(False)
+            self.update_advice_progress()
+
+    def finish_advice(self, reason=""):
+        run = self.advice_run
+        if run is None:
+            return
+        self.advice_run = None
+        self.advice_timer.stop()
+        self.stop_advice.hide()
+        self.set_busy(False)
+        errors = "; ".join(cid + ": " + error for cid, error in run["failed"])
+        self.status.setText(
+            "{} of {} requested drafts prepared. {} failed; {} not attempted. {} "
+            "Review the proposals or retry empty rows. Nothing recorded.{}".format(
+                run["prepared"], run["total"], len(run["failed"]), len(run["pending"]),
+                reason, (" Errors: " + errors) if errors else ""
+            )
+        )
+
+    def next_advice_request(self):
+        run = self.advice_run
+        if run is None:
+            return
+        if not self.review.same_ticket():
+            self.uncertain = True
+            self.finish_advice("Ticket changed; reload before recording.")
+            return
+        if run["cancel"] or not run["pending"]:
+            self.finish_advice("Stopped by operator." if run["cancel"] else "Preparation finished.")
+            return
+        ids = run["pending"][:2]
+        del run["pending"][:len(ids)]
+        run["current"] = ids
+        self.update_advice_progress()
+
         def received(data, error):
-            self.set_busy(False)
-            if error or not self.bound(data) or data.get("snapshot_digest") != self.snapshot_digest:
-                self.status.setText("Local draft preparation unavailable: " + str(error or "Snapshot mismatch"))
+            if self.advice_run is not run:
                 return
-            try:
-                rows = parse_batch_drafts(json.dumps({"snapshot_id": self.snapshot, "target_sha": self.sha,
-                    "rows": data.get("drafts")}), self.snapshot, self.sha, set(self.rows))
-            except (ValueError, TypeError) as failure:
-                self.status.setText("Drafts refused: " + str(failure))
+            if not error and (not self.bound(data) or
+                    data.get("snapshot_digest") != self.snapshot_digest):
+                self.uncertain = True
+                run["pending"] = ids + run["pending"]
+                self.finish_advice("Canonical snapshot changed; close and reload.")
                 return
-            self.apply_drafts(rows)
-            self.status.setText("Unverified local AI proposals loaded. Review or edit every selected row before recording.")
-        payload = self.payload(list(self.rows))
-        payload["architecture_brief"] = brief.strip()
+            problem = str(error)[:200] if error else ""
+            stop = bool(error)
+            if not problem:
+                returned = data.get("rows")
+                expected = {cid: self.rows[cid][0]["evaluation_digest"] for cid in ids}
+                if (not isinstance(returned, list) or len(returned) != len(ids) or
+                        any(not isinstance(row, dict) for row in returned) or
+                        {row.get("control_id"): row.get("evaluation_digest")
+                         for row in returned} != expected):
+                    self.uncertain = True
+                    run["pending"] = ids + run["pending"]
+                    self.finish_advice("Canonical control revision changed; close and reload.")
+                    return
+                if data.get("advisory_status") != "unverified_local_ai_drafts":
+                    problem = str(data.get("advisory_error") or "No valid AI drafts")[:200]
+                    stop = data.get("advisory_status") == "unavailable"
+                else:
+                    try:
+                        rows = parse_batch_drafts(json.dumps({
+                            "snapshot_id": self.snapshot, "target_sha": self.sha,
+                            "rows": data.get("drafts")
+                        }), self.snapshot, self.sha, set(ids))
+                        if {row["control_id"] for row in rows} != set(ids):
+                            raise ValueError("Incomplete group")
+                        self.apply_drafts(rows)
+                        run["prepared"] += len(rows)
+                    except (ValueError, TypeError) as failure:
+                        problem = str(failure)[:200]
+            if problem:
+                run["failed"].extend((cid, problem) for cid in ids)
+            run["current"] = []
+            self.progress.setValue(run["prepared"] + len(run["failed"]))
+            if stop:
+                self.finish_advice("Local advisory stopped after an error.")
+            else:
+                QTimer.singleShot(0, self.next_advice_request)
+
+        payload = self.payload(ids)
+        payload["architecture_brief"] = run["brief"]
         self.bridge.call("control-batch-advice", payload=payload, callback=received)
 
     def record(self):

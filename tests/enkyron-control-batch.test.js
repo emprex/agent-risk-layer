@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {validateBatchRequest,shapeBatchDetail,parseAdvisoryBatch} from '../desktop/enkyron-control-batch.mjs';
+import {validateBatchRequest,shapeBatchDetail,parseAdvisoryBatch,advisoryBatchSchema} from '../desktop/enkyron-control-batch.mjs';
 const payload={ticket_id:'3385aa99-e08a-4471-b8e5-9d0b36a8412b',snapshot_id:'sys_synthetic_123',target_sha:'a'.repeat(40)};
 const id='ARL-KB-037';
 const reason='Specific architecture rationale requires independent human review.';
@@ -30,4 +30,14 @@ test('local AI proposals cannot select foreign or duplicate IDs, NA or verdicts'
   assert.deepEqual(parseAdvisoryBatch(JSON.stringify({rows:[valid]}),rows),[valid]);
   for(const bad of ['not json',JSON.stringify({rows:[]}),JSON.stringify({rows:[{...valid,control_id:'ARL-KB-001'}]}),JSON.stringify({rows:[{...valid,decision:'not_applicable'}]}),JSON.stringify({rows:[{...valid,decision:'pass'}]})])
     assert.throws(()=>parseAdvisoryBatch(bad,rows),/Control review/);
+});
+
+test('local advisory schema binds exact requested identities and concise draft choices',()=>{
+ const schema=advisoryBatchSchema([id,'ARL-KB-038']);
+ const rows=schema.properties.rows;
+ assert.equal(rows.minItems,2);
+ assert.equal(rows.maxItems,2);
+ assert.deepEqual(rows.items.properties.control_id.enum,[id,'ARL-KB-038']);
+ assert.deepEqual(rows.items.properties.decision.enum,['applicable','context_required']);
+ assert.equal(rows.items.properties.reason.maxLength,400);
 });

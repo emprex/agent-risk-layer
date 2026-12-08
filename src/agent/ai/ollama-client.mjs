@@ -29,7 +29,9 @@ export async function askLocalOllama({
     DEFAULT_MODEL,
   timeoutMs,
   jsonMode = false,
-  maxOutputTokens
+  maxOutputTokens,
+  jsonSchema,
+  temperature
 } = {}) {
   const resolvedTimeoutMs = resolveTimeoutMs(timeoutMs);
   if (typeof fetchImpl !== 'function') {
@@ -57,9 +59,15 @@ export async function askLocalOllama({
           model,
           stream: false,
           messages,
-          ...(jsonMode ? {format:'json'} : {}),
-          ...(Number.isSafeInteger(maxOutputTokens) && maxOutputTokens >= 128 && maxOutputTokens <= 2048
-            ? {options:{num_predict:maxOutputTokens}} : {})
+          ...(jsonMode ? {format:jsonSchema || 'json'} : {}),
+          ...((Number.isSafeInteger(maxOutputTokens) && maxOutputTokens >= 128 && maxOutputTokens <= 2048)
+            || (Number.isFinite(temperature) && temperature >= 0 && temperature <= 1)
+            ? {options:{
+              ...(Number.isSafeInteger(maxOutputTokens) && maxOutputTokens >= 128 && maxOutputTokens <= 2048
+                ? {num_predict:maxOutputTokens} : {}),
+              ...(Number.isFinite(temperature) && temperature >= 0 && temperature <= 1
+                ? {temperature} : {})
+            }} : {})
         }),
         signal: controller.signal
       }

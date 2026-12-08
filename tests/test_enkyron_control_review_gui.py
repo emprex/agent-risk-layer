@@ -166,6 +166,52 @@ class ControlReviewGuiTest(unittest.TestCase):
         self.assertTrue(self.view.form_scroll.isEnabled())
         self.assertTrue(self.view.refresh.isEnabled())
 
+    def test_advice_prepares_small_groups_keeps_results_and_never_saves(self):
+        self.view.show()
+        self.view.context = {"snapshot_id": "sys_synthetic_123", "target_sha": "a" * 40}
+        ids = ["ARL-KB-037", "ARL-KB-038", "ARL-KB-039", "ARL-KB-040", "ARL-KB-041"]
+        dialog = BatchApplicabilityDialog(self.view, ids)
+        dialog.show()
+        self.app.processEvents()
+        rows = [
+            {"control_id": cid, "title": cid, "objective": "Inspect exact scope.",
+             "snapshot_digest": "c" * 64, "evaluation_digest": "b" * 64,
+             "draft_decision": None, "draft_reason": ""}
+            for cid in ids
+        ]
+        bound = {"available": True, "snapshot_id": dialog.snapshot,
+                 "target_sha": dialog.sha, "snapshot_digest": "c" * 64}
+        self.bridge.calls[-1][2]["callback"]({**bound, "rows": rows, "skipped": []}, None)
+        dialog.prepare_advice("A verified source-grounded architectural description for the assessed agent.")
+        op, _, request = self.bridge.calls[-1]
+        self.assertEqual(op, "control-batch-advice")
+        self.assertEqual(request["payload"]["control_ids"], ids[:2])
+        self.assertFalse(dialog.save.isEnabled())
+        self.assertTrue(dialog.progress.isVisible())
+        drafts = [{"control_id": cid, "decision": "applicable",
+                   "reason": "Specific source-grounded advisory rationale."} for cid in ids[:2]]
+        request["callback"]({**bound, "rows": rows[:2], "drafts": drafts,
+                             "advisory_status": "unverified_local_ai_drafts"}, None)
+        self.assertEqual(dialog.rows[ids[0]][2].toPlainText(), drafts[0]["reason"])
+        self.assertEqual(dialog.progress.value(), 2)
+        self.app.processEvents()
+        request = self.bridge.calls[-1][2]
+        self.assertEqual(request["payload"]["control_ids"], ids[2:4])
+        dialog.cancel_advice()
+        request["callback"]({**bound, "rows": rows[2:4], "drafts": [],
+                             "advisory_status": "invalid_drafts",
+                             "advisory_error": "Incomplete local AI response"}, None)
+        self.app.processEvents()
+        self.assertIsNone(dialog.advice_run)
+        self.assertFalse(dialog.busy)
+        self.assertEqual(dialog.rows[ids[0]][2].toPlainText(), drafts[0]["reason"])
+        self.assertIn("2 failed", dialog.status.text())
+        self.assertIn("1 not attempted", dialog.status.text())
+        self.assertIn("Incomplete local AI response", dialog.status.text())
+        self.assertFalse(dialog.save.isEnabled())
+        self.assertEqual(len(self.bridge.calls), 3)
+        dialog.reject()
+
     def test_batch_requires_review_and_preserves_exact_snapshot(self):
         self.view.show()
         self.view.context = {"snapshot_id": "sys_synthetic_123", "target_sha": "a" * 40}
