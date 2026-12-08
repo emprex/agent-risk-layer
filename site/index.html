@@ -122,6 +122,17 @@
     </form>
   </div></section>
 </main>
-<footer class="shell footer"><div><strong>AgentRiskLayer</strong><p>Human-led AI agent security assessment.</p></div><nav><a href="/guardian.html">Guardian</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">support@agentrisklayer.com</a></nav></footer>
+<footer class="shell footer"><div><strong>AgentRiskLayer</strong><p>Human-led AI agent security assessment.</p></div><nav><a href="/guardian.html">Guardian</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">support@agentrisklayer.com</a><button type="button" id="analytics-settings" class="analytics-settings" aria-controls="analytics-consent" aria-expanded="false" hidden>Analytics settings</button></nav></footer>
+<section id="analytics-consent" class="analytics-consent" aria-labelledby="analytics-title" hidden>
+  <h2 id="analytics-title">Optional website analytics</h2>
+  <p>With your permission, Google Analytics helps us measure visits, Guardian download clicks and successful assessment requests. No advertising tracking. You can refuse or change your choice at any time in Analytics settings. <a href="/privacy.html#analytics">Privacy details</a>.</p>
+  <div class="analytics-actions">
+    <button type="button" id="analytics-accept" class="button ghost">Allow analytics</button>
+    <button type="button" id="analytics-reject" class="button ghost">Reject analytics</button>
+  </div>
+  <p id="analytics-message" role="status"></p>
+</section>
+<script src="/analytics.js" defer></script>
+
 <script src="/request.js" defer></script>
 </body></html>

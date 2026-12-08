@@ -67,7 +67,7 @@
       <h1>A local AI agent security tool for capability discovery.</h1>
       <p class="lede">Guardian scans source locally, without running the agent. It supports MCP security review by mapping reviewable evidence for MCP, network access, filesystem mutation, process execution, credential references and approval boundaries.</p>
       <div class="actions">
-        <a class="button" href="https://raw.githubusercontent.com/emprex/agent-risk-layer/main/public/downloads/agentrisklayer-guardian-0.3.0-rc.5.tgz">Download Guardian RC5</a>
+        <a class="button" data-guardian-download href="https://raw.githubusercontent.com/emprex/agent-risk-layer/main/public/downloads/agentrisklayer-guardian-0.3.0-rc.5.tgz">Download Guardian RC5</a>
         <a class="button ghost" href="/#request">Request ARL review</a>
       </div>
       <div class="trustline"><span>Runs locally</span><span>Read-only discovery</span><span>No LLM</span><span>No API key</span></div>
@@ -101,6 +101,17 @@
     </div>
   </section>
 </main>
-<footer class="shell footer"><div><strong>AgentRiskLayer</strong><p>Human-led AI agent security assessment.</p></div><nav><a href="/">Home</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a></nav></footer>
+<footer class="shell footer"><div><strong>AgentRiskLayer</strong><p>Human-led AI agent security assessment.</p></div><nav><a href="/">Home</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><button type="button" id="analytics-settings" class="analytics-settings" aria-controls="analytics-consent" aria-expanded="false" hidden>Analytics settings</button></nav></footer>
+<section id="analytics-consent" class="analytics-consent" aria-labelledby="analytics-title" hidden>
+  <h2 id="analytics-title">Optional website analytics</h2>
+  <p>With your permission, Google Analytics helps us measure visits, Guardian download clicks and successful assessment requests. No advertising tracking. You can refuse or change your choice at any time in Analytics settings. <a href="/privacy.html#analytics">Privacy details</a>.</p>
+  <div class="analytics-actions">
+    <button type="button" id="analytics-accept" class="button ghost">Allow analytics</button>
+    <button type="button" id="analytics-reject" class="button ghost">Reject analytics</button>
+  </div>
+  <p id="analytics-message" role="status"></p>
+</section>
+<script src="/analytics.js" defer></script>
+
 </body>
 </html>
