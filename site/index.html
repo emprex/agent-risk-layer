@@ -3,11 +3,49 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>AgentRiskLayer | AI Agent Security Assessment</title>
-  <meta name="description" content="Human-led security assessment for AI agents, MCP systems and tool-using workflows.">
+  <title>AI Agent Security &amp; Risk Assessment | AgentRiskLayer</title>
+  <meta name="description" content="Human-led AI agent security assessment and authorised testing for agentic AI and MCP systems. Evidence-backed findings, remediation and retesting.">
   <meta name="robots" content="index,follow">
   <link rel="stylesheet" href="/styles.css">
   <link rel="canonical" href="https://agentrisklayer.com/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="AgentRiskLayer">
+  <meta property="og:title" content="AI Agent Security &amp; Risk Assessment | AgentRiskLayer">
+  <meta property="og:description" content="Human-led AI agent security assessment and authorised testing for agentic AI and MCP systems. Evidence-backed findings, remediation and retesting.">
+  <meta property="og:url" content="https://agentrisklayer.com/">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": "https://agentrisklayer.com/#organization",
+        "name": "AgentRiskLayer",
+        "url": "https://agentrisklayer.com/"
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://agentrisklayer.com/#website",
+        "url": "https://agentrisklayer.com/",
+        "name": "AgentRiskLayer",
+        "publisher": {
+          "@id": "https://agentrisklayer.com/#organization"
+        }
+      },
+      {
+        "@type": "Service",
+        "@id": "https://agentrisklayer.com/#assessment",
+        "name": "AI agent security assessment",
+        "serviceType": "AI agent security and risk assessment",
+        "url": "https://agentrisklayer.com/#service",
+        "description": "Human-led AI agent security assessment and authorised testing for agentic AI and MCP systems. Evidence-backed findings, remediation and retesting.",
+        "provider": {
+          "@id": "https://agentrisklayer.com/#organization"
+        }
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
 <header class="shell header">
@@ -18,8 +56,8 @@
   <section class="shell hero">
     <div class="hero-copy">
       <p class="eyebrow">AI agent security assessment</p>
-      <h1>Secure the agent, not just the prompt.</h1>
-      <p class="lede">AgentRiskLayer assesses AI agents that can use tools, APIs, MCP servers, data and autonomous workflows. We collect evidence, reproduce risk in an authorised boundary, guide remediation and retest the exact affected control.</p>
+      <h1>AI agent security beyond the prompt.</h1>
+      <p class="lede">AgentRiskLayer provides human-led security assessments for agentic AI systems that use tools, APIs, MCP servers, data and autonomous workflows. We collect evidence, reproduce risk within an authorised boundary, guide remediation and retest the exact affected control.</p>
       <div class="actions"><a class="button" href="#request">Request an assessment</a><a class="button ghost" href="#process">See the process</a></div>
       <div class="trustline"><span>Human-led</span><span>Scope agreed first</span><span>No secrets through this site</span></div>
     </div>
@@ -35,7 +73,7 @@
     <div class="split">
       <div><p class="eyebrow">ARL Guardian · Public Preview</p><h2>Map the authority surface before the assessment.</h2></div>
       <div class="stack">
-        <p>Guardian is a local, read-only capability discovery tool for AI-agent repositories. It maps reviewable evidence for MCP, outbound network access, filesystem mutation, process execution, credential references and approval boundaries without running the agent.</p>
+        <p>Guardian is a local, read-only AI agent security tool for capability discovery in agent repositories. It maps reviewable evidence for MCP, outbound network access, filesystem mutation, process execution, credential references and approval boundaries without running the agent.</p>
         <p class="note">Guardian discovers. AgentRiskLayer assesses. Guardian does not decide severity, readiness, finding closure or deployment.</p>
         <div class="actions"><a class="button" href="/guardian.html">Open Guardian</a></div>
       </div>
@@ -43,9 +81,9 @@
   </div></section>
 
   <section class="shell section" id="service">
-    <div class="section-head"><p class="eyebrow">What we assess</p><h2>Security around real agent authority.</h2></div>
+    <div class="section-head"><p class="eyebrow">What we assess</p><h2>AI agent security testing focused on real authority.</h2></div>
     <div class="grid four">
-      <article><h3>Access &amp; permissions</h3><p>Repositories, data stores, credentials, tools and privilege boundaries.</p></article>
+      <article><h3>Access &amp; permissions</h3><p>Repositories, data stores, credentials, tool permissions, MCP security and privilege boundaries.</p></article>
       <article><h3>Instruction attacks</h3><p>Prompt injection, untrusted content, tool-result poisoning and instruction hierarchy.</p></article>
       <article><h3>Actions &amp; approvals</h3><p>High-impact actions, exact approvals, transaction boundaries and constrained targets.</p></article>
       <article><h3>Evidence &amp; recovery</h3><p>Auditability, containment, remediation evidence and exact retesting.</p></article>
