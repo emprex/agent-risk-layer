@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {validateControlReviewRequest,recordTicketControlApplicability,prepareTicketSourceReview,shapeFullLocalControlQueue,canCorrectApplicability}
+import {validateControlReviewRequest,recordTicketControlApplicability,prepareTicketSourceReview,shapeFullLocalControlQueue,canCorrectApplicability,recordedApplicabilityDetail}
   from '../desktop/enkyron-ticket-controls.mjs';
 
 const ticket='3385aa99-e08a-4471-b8e5-9d0b36a8412b';
@@ -150,6 +150,25 @@ test('trusted local full-queue capability is a non-serialisable symbol',async()=
   assert.equal(typeof LOCAL_OPERATOR_FULL_QUEUE,'symbol');
   assert.equal(JSON.stringify({[LOCAL_OPERATOR_FULL_QUEUE]:true}), '{}');
   assert.equal(JSON.parse('{"LOCAL_OPERATOR_FULL_QUEUE":true}')[LOCAL_OPERATOR_FULL_QUEUE], undefined);
+});
+
+test('recorded rationale comes from the latest human revision for every decision',()=>{
+  const reason='Exact saved rationale. '+'a'.repeat(1900);
+  for(const decision of ['applicable','context_required','not_applicable']){
+    assert.deepEqual(recordedApplicabilityDetail({
+      status:decision,reason:'Initial or stale evaluation text',
+      history:[{decision,reason},{decision:'applicable',reason:'Older revision text'}]
+    }),{recorded_applicability:decision,applicability_reason:reason});
+  }
+  assert.deepEqual(recordedApplicabilityDetail({
+    status:'context_required',reason:'Initial evaluation only',history:[]
+  }),{recorded_applicability:null,applicability_reason:'Initial evaluation only'});
+  assert.throws(()=>recordedApplicabilityDetail({
+    status:'context_required',history:[{decision:'context_required',reason:''}]
+  }),/inconsistent canonical applicability revision/);
+  assert.throws(()=>recordedApplicabilityDetail({
+    status:'applicable',history:[{decision:'context_required',reason:'Specific saved rationale.'}]
+  }),/inconsistent canonical applicability revision/);
 });
 
 test('pre-test applicability correction appends a revision only if no downstream activity',()=>{

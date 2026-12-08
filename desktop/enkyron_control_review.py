@@ -239,8 +239,12 @@ class ControlReviewDialog(QDialog):
             return
         if self.busy or not self.context or not self.same_ticket():
             return
-        # Preserve any unsaved individual rationale rather than silently discard it.
-        if self.reason.toPlainText().strip() or self.confirm.isChecked():
+        # A reloaded canonical rationale is not an unsaved individual draft.
+        detail = self.detail or {}
+        recorded = detail.get("recorded_applicability")
+        original = str(detail.get("applicability_reason") or "").strip() if recorded else ""
+        if (self.reason.toPlainText().strip() != original or self.confirm.isChecked()
+                or (recorded and self.decision.currentData() != recorded)):
             self.status.setText("Finish or clear the current individual draft before opening a batch.")
             return
         items = self.context.get("items") or []
@@ -431,9 +435,13 @@ class ControlReviewDialog(QDialog):
         self.detail = None
         self.save.setEnabled(False)
         self.confirm.setChecked(False)
+        self.confirm.setEnabled(True)
+        self.reason.setReadOnly(False)
         self.reason.clear()
         self.info.clear()
         self.facts.clear()
+        self.facts.setEnabled(True)
+        self.decision.setEnabled(True)
         self.decision.setCurrentIndex(0)
         if not current or not self.context or not self.same_ticket():
             return
@@ -459,11 +467,19 @@ class ControlReviewDialog(QDialog):
             self.detail = data
             self.detail_cache[control_id] = data
             self.save.setText("Record human applicability decision")
-            if data.get("stage") == "test" and data.get("correction_allowed") is True:
-                self.decision.setCurrentIndex(
-                    self.decision.findData(data.get("applicability_status"))
-                )
-                self.reason.setPlainText(data.get("applicability_reason", ""))
+            recorded = data.get("recorded_applicability")
+            correction = (data.get("stage") == "test" and
+                          data.get("correction_allowed") is True)
+            reviewable = data.get("stage") == "applicability" or correction
+            if recorded in ("applicable", "not_applicable", "context_required"):
+                self.decision.setCurrentIndex(self.decision.findData(recorded))
+                self.reason.setPlainText(data.get("applicability_reason") or "")
+                self.reason.verticalScrollBar().setValue(0)
+            self.reason.setReadOnly(not reviewable)
+            self.decision.setEnabled(reviewable)
+            self.facts.setEnabled(reviewable)
+            self.confirm.setEnabled(reviewable)
+            if correction:
                 self.save.setText("Record corrected applicability revision")
             self.title.setText("{} · {} (detail {:.1f}s)".format(
                 control_id, data.get("title", ""), time.monotonic() - started_at
@@ -501,7 +517,9 @@ class ControlReviewDialog(QDialog):
                 "Category: " + str(data.get("category", "")),
                 "Stage: " + str(data.get("stage", "")),
                 "Applicability: " + str(data.get("applicability_status", "")),
-                "Recorded explanation: " + str(data.get("applicability_reason", "")),
+                ("Recorded explanation: " if recorded else
+                 "Initial evaluation explanation (not a recorded human review): ")
+                + str(data.get("applicability_reason") or ""),
                 "",
                 "ARL-PREPARED EVIDENCE CHECKLIST · HUMAN VERIFICATION REQUIRED",
                 *proof_lines,
@@ -514,6 +532,7 @@ class ControlReviewDialog(QDialog):
                 "Target SHA: " + str(data.get("target_sha", "")),
                 "ARL has not accepted evidence, approved tests or determined PASS/FAIL.",
             ]))
+            self.info.verticalScrollBar().setValue(0)
             for fact in data.get("confirmed_facts") or []:
                 fact_item = QListWidgetItem(fact)
                 fact_item.setFlags(fact_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -608,7 +627,10 @@ class ControlReviewDialog(QDialog):
             and self.confirm.isChecked()
             and (decision != "not_applicable" or bool(self.selected_facts()))
             and (not correction or
-                 reason != str(detail.get("applicability_reason", "")).strip())
+                 reason != str(detail.get("applicability_reason") or "").strip())
+            and (not detail.get("recorded_applicability") or
+                 decision != detail["recorded_applicability"] or
+                 reason != str(detail.get("applicability_reason") or "").strip())
         )
         self.save.setEnabled(bool(allowed))
 

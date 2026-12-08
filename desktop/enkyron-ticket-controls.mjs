@@ -214,6 +214,20 @@ export function canCorrectApplicability(detail){
     detail[key]===undefined || (Array.isArray(detail[key]) && detail[key].length===0));
 }
 
+// The canonical history distinguishes an actual human review from the
+// initial evaluation, which can also report context_required.
+export function recordedApplicabilityDetail(applicability){
+  const latest=applicability?.history?.[0];
+  if(!latest)return {
+    recorded_applicability:null,
+    applicability_reason:String(applicability?.reason||'')
+  };
+  if(!DECISIONS.has(latest.decision) || typeof latest.reason!=='string' ||
+     latest.reason.trim().length<10 || latest.decision!==applicability.status)
+    refused('inconsistent canonical applicability revision; reload before review');
+  return {recorded_applicability:latest.decision,applicability_reason:latest.reason};
+}
+
 export async function readTicketControlDetail(pool,payload){
   const {ticketId,controlId}=validateControlReviewRequest(payload);
   const {scope,binding}=await canonicalControlBinding(pool,ticketId);
@@ -233,7 +247,7 @@ export async function readTicketControlDetail(pool,payload){
     stage,chain_status:String(detail.chain.chainStatus||'').slice(0,100),
     next_action:String(detail.chain.nextAction||'').slice(0,900),
     applicability_status:String(detail.applicability?.status||'unknown').slice(0,50),
-    applicability_reason:String(detail.applicability?.reason||'').slice(0,1800),
+    ...recordedApplicabilityDetail(detail.applicability),
     correction_allowed:canCorrectApplicability(detail),
     evaluation_digest:String(detail.applicability?.evaluationDigest||''),
     check_objective:String(detail.testDefinition?.objective||'').slice(0,1500),

@@ -418,6 +418,72 @@ class ControlReviewGuiTest(unittest.TestCase):
         self.assertFalse(self.view.batch_button.isEnabled())
         self.assertIsNone(next_pending_control_row(items, "ARL-KB-108"))
 
+    def test_recorded_rationale_visible_consistently_and_no_automatic_revision(self):
+        self.view.show()
+        cases = [
+            ("ARL-KB-001", "test", "applicable", True, "Manual review rationale preserved."),
+            ("ARL-KB-108", "applicability", "context_required", False,
+             "Batch review rationale preserved. Production procedures remain unverified."),
+            ("ARL-KB-002", "evidence", "applicable", False, "Earlier recorded rationale remains visible."),
+            ("ARL-KB-003", "deployment_decision", "not_applicable", False, "Recorded exclusion rationale remains visible."),
+            ("ARL-KB-004", "applicability", None, False, "Initial evaluation text, not a human review."),
+        ]
+        self.view.context = {
+            "snapshot_id": "sys_example", "target_sha": "a" * 40,
+            "items": [{"control_id": cid, "stage": stage, "recorded_applicability": decision}
+                      for cid, stage, decision, _, _ in cases],
+        }
+        for cid, _, _, _, _ in cases:
+            item = QListWidgetItem(cid)
+            item.setData(Qt.ItemDataRole.UserRole, cid)
+            self.view.controls.addItem(item)
+        for row, (cid, stage, decision, correction, reason) in enumerate(cases):
+            with self.subTest(control=cid):
+                self.view.controls.setCurrentRow(row)
+                request = next(call[2] for call in reversed(self.bridge.calls)
+                               if call[0] == "control-detail" and
+                               call[2]["payload"]["control_id"] == cid)
+                request["callback"]({
+                    "available": True, "control_id": cid, "snapshot_id": "sys_example",
+                    "target_sha": "a" * 40, "stage": stage,
+                    "applicability_status": decision or "context_required",
+                    "recorded_applicability": decision, "applicability_reason": reason,
+                    "correction_allowed": correction, "evaluation_digest": "b" * 64,
+                }, None)
+                self.assertEqual(self.view.reason.toPlainText(), reason if decision else "")
+                self.assertEqual(self.view.decision.currentData(), decision)
+                self.assertEqual(self.view.reason.isReadOnly(), stage != "applicability" and not correction)
+                self.assertFalse(self.view.confirm.isChecked())
+                self.assertFalse(self.view.save.isEnabled())
+                self.view.confirm.setChecked(True)
+                self.assertFalse(self.view.save.isEnabled())
+                if decision == "context_required":
+                    self.view.reason.setPlainText(reason + " Newly verified context.")
+                    self.assertTrue(self.view.save.isEnabled())
+                    self.view.reason.setPlainText(reason)
+                    self.assertFalse(self.view.save.isEnabled())
+                self.view.confirm.setChecked(False)
+        self.assertTrue(all(call[0] == "control-detail" for call in self.bridge.calls))
+
+    def test_saved_context_rationale_does_not_block_reviewing_other_controls(self):
+        self.view.show()
+        self.view.context = {
+            "snapshot_id": "sys_example", "target_sha": "a" * 40,
+            "items": [
+                {"control_id": "ARL-KB-107", "stage": "applicability",
+                 "recorded_applicability": "context_required"},
+                {"control_id": "ARL-KB-108", "stage": "applicability"},
+            ],
+        }
+        self.view.detail = {"stage": "applicability", "recorded_applicability": "context_required",
+                            "applicability_reason": "Recorded context rationale."}
+        self.view.decision.setCurrentIndex(self.view.decision.findData("context_required"))
+        self.view.reason.setPlainText("Recorded context rationale.")
+        self.view.open_batch()
+        self.assertIsNotNone(self.view.batch_dialog)
+        self.assertEqual(self.bridge.calls[-1][0], "control-batch-preview")
+        self.view.batch_dialog.reject()
+
     def test_next_pending_wraps_only_after_reaching_end(self):
         from desktop.enkyron_control_review import next_pending_control_row
         items = [
@@ -502,6 +568,7 @@ class ControlReviewGuiTest(unittest.TestCase):
             "snapshot_id": "sys_example", "target_sha": "a" * 40,
             "title": "Personal data", "category": "Governance",
             "stage": "test", "applicability_status": "applicable",
+            "recorded_applicability": "applicable",
             "applicability_reason": "Wrong KB-009 explanation pasted here.",
             "evaluation_digest": "a" * 64,
             "correction_allowed": True,
