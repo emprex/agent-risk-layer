@@ -25,6 +25,7 @@ form?.addEventListener('submit',async(event)=>{
 
     form.reset();
     status.textContent='Assessment request sent. AgentRiskLayer will review the scope and reply by email.';
+    try{window.arlAnalytics?.recordLead();}catch{}
   }catch{
     status.textContent='The request could not be sent. Please try again or email support@agentrisklayer.com.';
   }finally{
