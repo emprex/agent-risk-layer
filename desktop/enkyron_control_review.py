@@ -16,8 +16,40 @@ from PySide6.QtWidgets import (
 )
 
 
+def needs_first_review(entry):
+    return entry.get("stage") == "applicability" and not entry.get("recorded_applicability")
+
+
+def review_progress(items):
+    recorded = sum(e.get("recorded_applicability") in
+                   ("applicable", "not_applicable", "context_required") for e in items)
+    deferred = sum(e.get("stage") == "applicability" and
+                   e.get("recorded_applicability") == "context_required" for e in items)
+    unreviewed = sum(needs_first_review(e) for e in items)
+    test_planning = sum(e.get("stage") == "test" for e in items)
+    return ("Recorded first reviews: {}/{} · Context required (recorded): {} · "
+            "Not yet reviewed: {} · Test planning: {}.").format(
+                recorded, len(items), deferred, unreviewed, test_planning
+            )
+
+
+def control_row_label(entry):
+    stage = entry.get("stage")
+    decision = entry.get("recorded_applicability")
+    if stage == "applicability":
+        state = "CONTEXT REQUIRED · RECORDED" if decision == "context_required" else "NEEDS REVIEW"
+    elif decision == "not_applicable":
+        state = "NOT APPLICABLE · RECORDED"
+    else:
+        state = {"test": "TEST PLANNING", "evidence": "EVIDENCE", "finding": "FINDING",
+                 "remediation": "REMEDIATION", "retest": "RETEST", "approval": "APPROVAL",
+                 "deployment_decision": "DEPLOYMENT DECISION"}.get(stage, "REVIEW")
+    return "{} · [{}] · {}".format(entry.get("control_id", ""), state,
+                                   entry.get("title") or entry.get("control_id", ""))
+
+
 def next_pending_control_row(items, after_control_id):
-    """Next pending KB after the reviewed one; wrap once, never jump backwards early."""
+    """Next first-review KB; recorded context gaps are never silently requeued."""
     if not isinstance(items, list) or not items:
         return None
     anchor = next(
@@ -27,7 +59,7 @@ def next_pending_control_row(items, after_control_id):
     # Skip the current row even if context_required legitimately keeps it pending.
     order = list(range(anchor + 1, len(items))) + list(range(0, anchor))
     return next(
-        (i for i in order if items[i].get("stage") == "applicability"), None
+        (i for i in order if needs_first_review(items[i])), None
     )
 
 
@@ -213,9 +245,10 @@ class ControlReviewDialog(QDialog):
             return
         items = self.context.get("items") or []
         start = max(0, self.controls.currentRow())
-        ids = [x["control_id"] for x in items[start:] if x.get("stage") == "applicability"][:10]
+        ids = [x["control_id"] for x in items[start:] if needs_first_review(x)][:10]
         if not ids:
-            self.status.setText("No pending controls after this selection. Select an earlier pending control if needed.")
+            self.status.setText("No unreviewed controls after this selection. Recorded context gaps are not new reviews. "
+                                "Select an earlier unreviewed control if any remain.")
             return
         dialog = BatchApplicabilityDialog(self, ids)
         self.batch_dialog = dialog
@@ -340,17 +373,12 @@ class ControlReviewDialog(QDialog):
             for entry in items:
                 control_id = str(entry.get("control_id") or "")
                 title = str(entry.get("title") or control_id)
-                label = "{} · {}{}".format(
-                    control_id, title,
-                    " · ARL suggests review" if entry.get("suggested_by_arl") else ""
-                )
-                item = QListWidgetItem(label)
+                item = QListWidgetItem(control_row_label(entry))
                 item.setToolTip(
-                    "{}\\nStage: {}\\n{}".format(
+                    "{}\nStage: {}\nRecorded applicability: {}\n"
+                    "Applicability is not a test verdict.".format(
                         title, stages.get(entry.get("stage"), "Review required"),
-                        "ARL source/architecture suggestion is NOT an applicability decision."
-                        if entry.get("suggested_by_arl")
-                        else "Human applicability review is required."
+                        entry.get("recorded_applicability") or "No recorded revision"
                     )
                 )
                 item.setData(Qt.ItemDataRole.UserRole, control_id)
@@ -369,10 +397,10 @@ class ControlReviewDialog(QDialog):
                     "checklists {:.1f}s, final check {:.1f}s]"
                 ).format(*(timings[key] / 1000 for key in keys))
             self.status.setText(
-                "{} controls · {} need human applicability review · "
-                "{} evidence checklists prepared by ARL. "
-                "Snapshot {}. No tests authorised. Queue loaded in {:.1f}s.{}".format(
-                    data["total"], pending, len(self.preparation_by_id),
+                "{} {} still need applicability resolution. "
+                "{} evidence checklists prepared. No tests authorised. "
+                "Snapshot {}. Queue loaded in {:.1f}s.{}".format(
+                    review_progress(items), pending, len(self.preparation_by_id),
                     data["snapshot_id"], time.monotonic() - started_at, timing_note
                 )
             )
@@ -389,6 +417,10 @@ class ControlReviewDialog(QDialog):
                      if entry.get("control_id") == self.selected_control_id), 0
                 )
             self.controls.setCurrentRow(row)
+            self.batch_button.setEnabled(any(needs_first_review(e) for e in items))
+            if not any(needs_first_review(e) for e in items):
+                self.status.setText(self.status.text() +
+                    " First review pass complete. Close to return to Evidence Requests; resolve recorded context gaps separately.")
 
         self.bridge.call("control-queue", self.ticket_id, callback=loaded)
 
@@ -664,6 +696,9 @@ class ControlReviewDialog(QDialog):
             self.load_queue(select_next=True)
             return
         current_row, item = matches[0]
+        item["recorded_applicability"] = decision
+        if self.controls.item(current_row) is not None:
+            self.controls.item(current_row).setText(control_row_label(item))
         if not remains_pending:
             item["stage"] = next_stage
             stages["applicability"] -= 1
@@ -685,22 +720,16 @@ class ControlReviewDialog(QDialog):
                 seconds, note, stages["applicability"]
             )
         )
+        self.status.setText(self.status.text() + " " + review_progress(items))
         next_row = next_pending_control_row(items, result["control_id"])
         if next_row is None:
-            if stages["applicability"] > 0:
-                # Only the just-recorded, still context_required KB remains.
-                # Force a fresh detail so its new explanation is displayed.
-                self.controls.blockSignals(True)
-                self.controls.setCurrentRow(-1)
-                self.controls.blockSignals(False)
-                self.controls.setCurrentRow(current_row)
-            else:
-                self.controls.setCurrentRow(-1)
-                self.title.setText("All 108 applicability reviews recorded")
-                self.info.setPlainText(
-                    "This completes applicability only. Evidence and control "
-                    "outcomes are still subject to independent verification."
-                )
+            self.batch_button.setEnabled(False)
+            self.controls.blockSignals(True)
+            self.controls.setCurrentRow(-1)
+            self.controls.blockSignals(False)
+            self.controls.setCurrentRow(current_row)
+            self.status.setText(self.status.text() +
+                " First review pass complete. Close to return to Evidence Requests; resolve recorded context gaps separately.")
         else:
             self.controls.setCurrentRow(next_row)
 
@@ -725,6 +754,10 @@ class ControlReviewDialog(QDialog):
             return
         row, item = matches[0]
         item["stage"] = next_stage
+        if result.get("decision") in ("applicable", "not_applicable", "context_required"):
+            item["recorded_applicability"] = result["decision"]
+        if self.controls.item(row) is not None:
+            self.controls.item(row).setText(control_row_label(item))
         if next_stage != "test":
             if not isinstance(stages.get("test"), int) or stages["test"] < 1:
                 self.load_queue()

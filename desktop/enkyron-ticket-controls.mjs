@@ -77,6 +77,7 @@ function safeControlItem(item){
     title:String(item.controlTitle||item.controlId).slice(0,220),
     category:String(item.category||'').slice(0,100),
     suggested_by_arl:item.suggested?.level==='suggested',
+    recorded_applicability:DECISIONS.has(item.recordedApplicability)?item.recordedApplicability:null,
     chain_status:String(item.chainStatus||'unknown').slice(0,100),
     next_action:String(item.nextAction||'').slice(0,500)};
 }

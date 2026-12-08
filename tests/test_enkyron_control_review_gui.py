@@ -394,6 +394,30 @@ class ControlReviewGuiTest(unittest.TestCase):
         self.assertIn("Architecture context still required", self.view.status.text())
         self.assertNotIn("control-queue", [c[0] for c in self.bridge.calls])
 
+    def test_recorded_context_gaps_are_visible_and_not_queued_again(self):
+        from desktop.enkyron_control_review import next_pending_control_row
+        self.view.show()
+        self.view.load_queue()
+        items = [
+            {"control_id": f"ARL-KB-{n:03d}", "title": f"Control {n}",
+             "stage": "test" if n <= 75 else "applicability",
+             "recorded_applicability": "applicable" if n <= 75 else "context_required"}
+            for n in range(1, 109)
+        ]
+        self.bridge.calls[-1][2]["callback"]({
+            "available": True, "total": 108, "items": items,
+            "snapshot_id": "sys_example", "target_sha": "a" * 40,
+            "stages": {"applicability": 33, "test": 75},
+        }, None)
+        self.assertIn("Recorded first reviews: 108/108", self.view.status.text())
+        self.assertIn("Context required (recorded): 33", self.view.status.text())
+        self.assertIn("Not yet reviewed: 0", self.view.status.text())
+        self.assertIn("Test planning: 75", self.view.status.text())
+        self.assertIn("TEST PLANNING", self.view.controls.item(0).text())
+        self.assertIn("CONTEXT REQUIRED · RECORDED", self.view.controls.item(107).text())
+        self.assertFalse(self.view.batch_button.isEnabled())
+        self.assertIsNone(next_pending_control_row(items, "ARL-KB-108"))
+
     def test_next_pending_wraps_only_after_reaching_end(self):
         from desktop.enkyron_control_review import next_pending_control_row
         items = [

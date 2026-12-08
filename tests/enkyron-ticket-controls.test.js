@@ -118,7 +118,8 @@ test('single canonical local read produces exactly 108 validated control stages'
   const items=Array.from({length:108},(_,i)=>({
     controlId:'ARL-KB-'+String(i+1).padStart(3,'0'),
     controlTitle:'Canonical control '+(i+1),
-    currentStage:i<6?'test':'applicability'
+    currentStage:i<6?'test':'applicability',
+    recordedApplicability:i<6?'applicable':i===6?'context_required':null
   }));
   const response={systemSnapshot:{id:scope.snapshot_id},
     total:108,items,hasMore:false,limit:108,offset:0};
@@ -126,6 +127,9 @@ test('single canonical local read produces exactly 108 validated control stages'
   assert.equal(queue.total,108);
   assert.equal(queue.stages.test,6);
   assert.equal(queue.stages.applicability,102);
+  assert.equal(queue.items[0].recorded_applicability,'applicable');
+  assert.equal(queue.items[6].recorded_applicability,'context_required');
+  assert.equal(queue.items[7].recorded_applicability,null);
   assert.equal(queue.snapshot_id,scope.snapshot_id);
   assert.equal(queue.tests_executed,0);
   assert.equal(queue.human_review_required,true);
