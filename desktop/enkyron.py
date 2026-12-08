@@ -44,6 +44,7 @@ if __package__:
     from .enkyron_pilot_lab import PilotLabPanel
     from .enkyron_control_review import ControlReviewDialog
     from .enkyron_scope_review import ScopeReviewDialog
+    from .enkyron_assessment_guide import AssessmentGuide
     from .enkyron_t05_dialog import T05QualificationDialog
     from .enkyron_test_import import HistoricalTestImportDialog
 else:
@@ -59,6 +60,7 @@ else:
     from enkyron_pilot_lab import PilotLabPanel
     from enkyron_control_review import ControlReviewDialog
     from enkyron_scope_review import ScopeReviewDialog
+    from enkyron_assessment_guide import AssessmentGuide
     from enkyron_t05_dialog import T05QualificationDialog
     from enkyron_test_import import HistoricalTestImportDialog
 
@@ -902,6 +904,8 @@ class EnkyronWindow(QMainWindow):
         self.meta.setObjectName("subtle")
         self.meta.setWordWrap(True)
         body.addWidget(self.meta)
+        self.assessment_guide = AssessmentGuide(self)
+        body.addWidget(self.assessment_guide)
 
         self.tabs = QTabWidget()
         body.addWidget(self.tabs, 1)
@@ -21742,6 +21746,7 @@ class EnkyronWindow(QMainWindow):
                     "Active tests remain NOT AUTHORISED."
                     .format(result["revision"])
                 )
+                self.assessment_guide.scope_saved(result)
 
         dialog = ScopeReviewDialog(
             self, self.bridge, ticket_id, on_saved=scope_recorded
@@ -22402,6 +22407,7 @@ class EnkyronWindow(QMainWindow):
         self.ticket_views.setCurrentIndex(1)
         self.current_id = ticket_id
         self.current_ticket = None
+        self.assessment_guide.reset()
         self.ticket_related_mail.setEnabled(True)
         # Restore the control for this ticket, never the previous client's.
         self.record_control.blockSignals(True)
@@ -22511,13 +22517,13 @@ class EnkyronWindow(QMainWindow):
             self.title.setText("{}   |   {}".format(ticket["ticket_number"], ticket["title"]))
             self._refresh_ticket_identity_labels()
             self.scope.setPlainText(
-                "System owner: {}\nTarget: {} ({})\n\n{}".format(
+                "System owner (historical intake): {}\nTarget: {} ({})\n\n{}".format(
                     ticket["system_owner"], ticket["target_reference"],
                     ticket["target_kind"], ticket["scope_text"]
                 )
             )
             self.binding.setPlainText(
-                "Project: {}\nAssessment: {}\nPermission reference (not verified): {}".format(
+                "Project: {}\nAssessment: {}\nIntake permission reference (not verified): {}".format(
                     ticket.get("linked_project_id") or "Not linked — planning ticket",
                     ticket.get("linked_assessment_id") or "Not linked",
                     ticket.get("permission_reference") or "Not provided"
@@ -22632,6 +22638,7 @@ class EnkyronWindow(QMainWindow):
                 self.control_review_button.isEnabled() and
                 ticket.get("ticket_number") == "ARL-2026-000002")
             self.record_button.setEnabled(self.engine_button.isEnabled())
+            self.assessment_guide.load_ticket(ticket, review, data.get("local_operator"))
             self.status.setText("Ticket loaded from PostgreSQL. This is not a security verdict.")
             if self.tabs.currentIndex() == 1:
                 self.load_master()
@@ -22732,6 +22739,7 @@ class EnkyronWindow(QMainWindow):
                     self.master_create.setText("Preview initial Master revision…")
                     return
                 self.load_master()  # Re-read and verify SHA-256 via the existing Master reader.
+                self.assessment_guide.master_saved()
             self.bridge.call("master-init-record", payload=payload, callback=recorded)
             return
 
