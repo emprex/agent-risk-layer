@@ -5,7 +5,10 @@ synthetic PASS, no test authorisation, no invented applicability or evidence.
 """
 from PySide6.QtCore import Qt
 import time
-from desktop.enkyron_control_batch import BatchApplicabilityDialog
+if __package__:
+    from .enkyron_control_batch import BatchApplicabilityDialog
+else:
+    from enkyron_control_batch import BatchApplicabilityDialog
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
     QLabel, QListView, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,

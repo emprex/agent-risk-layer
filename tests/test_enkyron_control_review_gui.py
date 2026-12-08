@@ -6,6 +6,10 @@ Skipped on hosts without PySide6; no PostgreSQL, Git target or external service 
 import os
 import unittest
 import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
@@ -49,6 +53,25 @@ class ControlReviewGuiTest(unittest.TestCase):
         self.view.reject()
         self.view.close()
         self.parent.close()
+
+    def test_direct_desktop_launcher_imports_without_repository_on_pythonpath(self):
+        # The installed desktop shortcut runs the script directly, not as
+        # python -m desktop.enkyron. Exercise that import mode independently
+        # of the repository-root package path used by the Qt smoke suite.
+        directory = Path(__file__).resolve().parents[1] / "desktop"
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "import enkyron; "
+            "from enkyron_control_review import ControlReviewDialog; "
+            "from enkyron_control_batch import BatchApplicabilityDialog; "
+            "assert enkyron.ControlReviewDialog is ControlReviewDialog"
+        )
+        with tempfile.TemporaryDirectory() as working_directory:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", code, str(directory)],
+                cwd=working_directory, capture_output=True, text=True, timeout=20,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_review_window_resizes_and_maximises_without_losing_work(self):
         self.view.show()
