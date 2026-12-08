@@ -4,6 +4,8 @@ import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {readLinkedAssessmentContext} from './enkyron-ticket-assessment.mjs';
 import {intelligenceDigest} from '../src/canonical-intelligence-digest.mjs';
+import {buildCanonicalEvidenceRequirementPlan} from '../src/agent/canonical-evidence-requirement-plan.mjs';
+import {prepareFrozenSourceReview} from '../src/agent/frozen-source-review-preparation.mjs';
 
 const TICKET=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const KB=/^ARL-KB-(?:00[1-9]|0[1-9][0-9]|10[0-8])$/;
@@ -118,6 +120,7 @@ function verifyCandidate(row,master,id){
      stored.sourceType!==row.source_type||
      stored.sourceReference!==row.source_reference||
      stored.verificationState!=='unverified'||
+     stored.limitations!==row.limitations||
      intelligenceDigest(stored)!==row.integrity_digest)
     refuse('candidate descriptor integrity or identity does not match canonical record');
   return existingCriteria(row);
@@ -149,23 +152,75 @@ async function current(pool,id,masterReader,scopeReader) {
   return {scope,master,criteria,latest,reviews};
 }
 
+// Resolve the original numbered criteria against the exact snapshot's KB check.
+// No new T04 candidates are created and the original fingerprints are retained.
+async function prepareRecordedCriteria(pool,data,id){
+  const rows=(await pool.query(
+    `SELECT c.entry_digest,e.content_digest AS knowledge_digest,
+            k.required_evidence_json,k.content_digest AS check_digest
+       FROM control_snapshot_evaluations c
+       JOIN risk_knowledge_entries e ON e.id=c.entry_id
+       JOIN LATERAL (
+         SELECT required_evidence_json,content_digest
+         FROM risk_knowledge_checks WHERE entry_id=c.entry_id ORDER BY id LIMIT 1
+       ) k ON TRUE
+       WHERE c.project_id=$1 AND c.system_snapshot_id=$2 AND c.entry_id=$3`,
+    [data.master.project_id,data.master.snapshot_id,id.control_id])).rows;
+  const check=rows[0];
+  if(rows.length!==1||!HEX.test(check?.entry_digest||'')||
+     check.entry_digest!==check.knowledge_digest||!HEX.test(check.check_digest||''))
+    refuse('canonical criterion definition is missing or has changed');
+  let required=check.required_evidence_json;
+  if(typeof required==='string'){
+    try{required=JSON.parse(required);}catch{refuse('invalid canonical criterion definition');}
+  }
+  if(!Array.isArray(required)||!required.length||required.length>40||
+     required.some(r=>typeof r!=='string'||!r.trim()||r.length>2000))
+    refuse('invalid canonical criterion definition');
+  const plan=buildCanonicalEvidenceRequirementPlan(required);
+  const criteria=data.criteria.map(c=>{
+    const item=plan[c.criterion_number-1];
+    if(!item||item.mode!=='machine_collectable'||!item.collectors.length)
+      refuse('recorded criterion no longer matches the canonical source route');
+    const prior=data.latest.get(c.criterion_number);
+    // An already-recorded human review is restored rather than replaced.
+    const prepared=prior?null:prepareFrozenSourceReview({
+      repositoryPath:data.scope.target_reference,targetSha:data.scope.target_sha,
+      requirement:item.requirement,collectors:item.collectors,readExcerpt:frozenSourceExcerpt
+    });
+    return {...c,requirement:item.requirement,collectors:item.collectors,
+      prepared_review:prepared};
+  });
+  return {criteria,other_requirements:plan.flatMap((item,i)=>
+    item.mode==='machine_collectable'?[]:[{criterion_number:i+1,
+      requirement:item.requirement,route:item.mode}])};
+}
+
 export async function readT05Qualification(pool,input,masterReader,
   scopeReader=readLinkedAssessmentContext){
   const id=validateT05Identity(input);
   const data=await current(pool,id,masterReader,scopeReader);
+  const preparation=await prepareRecordedCriteria(pool,data,id);
+  const after=await scopeReader(pool,id.ticket_id);
+  verifyScope(data.master,after,id);
+  if(after.target_reference!==data.scope.target_reference)
+    refuse('frozen target changed during source review preparation');
   return {available:true,...id,
     project_id:data.master.project_id,
     assessment_id:data.master.assessment_id,
     snapshot_id:data.master.snapshot_id,target_sha:data.master.target_sha,
-    criteria:data.criteria,
+    criteria:preparation.criteria,
+    other_requirements:preparation.other_requirements,
     latest_reviews:[...data.latest.values()].map(r=>({
       id:r.id,criterion_number:r.criterion_number,disposition:r.disposition,
       rationale:r.rationale,limitations:r.limitations,review_digest:r.review_digest,
+      source_path:r.source_path,source_start_line:r.source_start_line,
+      source_end_line:r.source_end_line,
       recorded_by:r.recorded_by,recorded_at:r.recorded_at
     })),
     candidate_verification_state:'unverified',
     evidence_accepted:false,active_tests_executed:0,
-    notice:'T05 is a separate human source-qualification ledger. Existing source metadata remains UNVERIFIED; no control PASS/FAIL.'};
+    notice:'ARL prepared bounded source-review drafts against the existing candidate. No T04 reimport, evidence acceptance or test; human review remains mandatory.'};
 }
 
 export function frozenSourceExcerpt(repo,sha,sourcePath,first,last){

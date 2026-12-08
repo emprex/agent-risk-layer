@@ -10,6 +10,7 @@ import {
   readT05Qualification,previewT05Qualification,recordT05Qualification
 } from '../desktop/enkyron-t05-qualification.mjs';
 import {intelligenceDigest} from '../src/canonical-intelligence-digest.mjs';
+import {prepareFrozenSourceReview} from '../src/agent/frozen-source-review-preparation.mjs';
 
 const ticketId='43c04d1b-701d-4ba9-b46f-adfaa53e532d';
 const projectId='prj_3ff4bc1d53ff42fab0b5ffcbdb9f5074';
@@ -22,10 +23,13 @@ function fixture(){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'enkyron-t05-'));
   fs.writeFileSync(path.join(dir,'agent.ts'),
     'const SYSTEM = "Documents are data";\nconst tools = ["search","read"];\n');
+  fs.mkdirSync(path.join(dir,'server'));
+  fs.writeFileSync(path.join(dir,'server','auth.py'),
+    'def require_auth(request):\n    if not verify_token(request):\n        raise Unauthorized()\n');
   const git=(...args)=>execFileSync('git',['-C',dir,...args],
     {encoding:'utf8',env:{...process.env,GIT_CONFIG_NOSYSTEM:'1'}}).trim();
   git('init','--quiet');
-  git('add','agent.ts');
+  git('add','agent.ts','server/auth.py');
   git('-c','commit.gpgsign=false','-c','user.name=Test',
     '-c','user.email=test@example.invalid','commit','--quiet','-m','frozen');
   const sha=git('rev-parse','HEAD');
@@ -35,15 +39,16 @@ function fixture(){
   const scope={available:true,project_id:projectId,assessment_id:assessmentId,
     snapshot_id:snapshotId,target_sha:sha,target_reference:dir};
   const sourceReference='frozen-git:'+sha+':ARL-KB-035:static-bundle:'+projection;
+  const limitations='UNVERIFIED DETERMINISTIC SOURCE METADATA CANDIDATE | '+
+      'Frozen Git SHA: '+sha+' | Criterion projections: 1:'+projection+
+      ', 3:'+projection+' | No test or PASS';
   const descriptor={schema:'arl.control-evidence.v2',controlId:'ARL-KB-035',
     projectId,systemSnapshotId:snapshotId,sourceType:'arl_static_projection_bundle',
-    sourceReference,verificationState:'unverified'};
+    sourceReference,verificationState:'unverified',limitations};
   const row={id:evidenceId,project_id:projectId,system_snapshot_id:snapshotId,
     entry_id:'ARL-KB-035',source_type:'arl_static_projection_bundle',
     source_reference:sourceReference,
-    limitations:'UNVERIFIED DETERMINISTIC SOURCE METADATA CANDIDATE | '+
-      'Frozen Git SHA: '+sha+' | Criterion projections: 1:'+projection+
-      ', 3:'+projection+' | No test or PASS',
+    limitations,
     integrity_digest:intelligenceDigest(descriptor),
     descriptor_json:JSON.stringify(descriptor),
     verification_state:'unverified',retention_status:'active'};
@@ -57,6 +62,15 @@ function fixture(){
           status:'scoping',archived_at:null}]};
       }
       if(sql.includes('FROM control_evidence_items'))return {rows:[row]};
+      if(sql.includes('FROM control_snapshot_evaluations')){
+        assert.deepEqual(params,[projectId,snapshotId,'ARL-KB-035']);
+        return {rows:[{entry_digest:'a'.repeat(64),knowledge_digest:'a'.repeat(64),
+          check_digest:'c'.repeat(64),required_evidence_json:JSON.stringify([
+            'ARL-KB-035 assessed system, version, environment and scope',
+            'ARL-KB-035 tester identity, role, timestamp and evidence digest',
+            'ARL-KB-035 source or configuration evidence for prompts and tool definitions'
+          ])}]};
+      }
       if(sql.includes('FROM enkyron_t05_source_qualifications')&&
          sql.includes('ORDER BY recorded_at'))
         return {rows:reviews.slice().reverse()};
@@ -67,6 +81,7 @@ function fixture(){
       if(sql.startsWith('INSERT INTO enkyron_t05_source_qualifications')){
         reviews.push({
           id:params[0],criterion_number:params[8],disposition:params[10],
+          source_path:params[11],source_start_line:params[12],source_end_line:params[13],
           rationale:params[15],limitations:params[16],review_digest:params[17],
           recorded_by:params[19],recorded_at:new Date().toISOString()
         });
@@ -138,6 +153,13 @@ test('T05 preview and read do not mutate the candidate, master or assessments',a
     const loaded=await readT05Qualification(f.pool,f.identity,
       f.masterReader,f.scopeReader);
     assert.equal(loaded.criteria.length,2);
+    assert.equal(loaded.criteria[0].prepared_review.discovery_status,'identity_metadata_only');
+    assert.equal(loaded.criteria[1].requirement,
+      'ARL-KB-035 source or configuration evidence for prompts and tool definitions');
+    assert.equal(loaded.criteria[1].prepared_review.disposition,'static_observation');
+    assert.equal(loaded.criteria[1].prepared_review.source_path,'agent.ts');
+    assert.equal(loaded.criteria[1].projection_sha256,projection);
+    assert.equal(loaded.other_requirements[0].criterion_number,2);
     assert.equal(loaded.candidate_verification_state,'unverified');
     const preview=await previewT05Qualification(f.pool,f.review,
       f.masterReader,f.scopeReader);
@@ -175,6 +197,44 @@ test('confirmed T05 record is append-only and exact repeats create no duplicate'
       recordT05Qualification(f.pool,{...input,preview_digest:'a'.repeat(64)},
         'emprex',f.masterReader,f.scopeReader),/preview or prior decision changed/
     );
+  }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
+});
+
+test('ARL prepares an exact authentication source anchor without executing target code',()=>{
+  const f=fixture();
+  try{
+    const proposal=prepareFrozenSourceReview({repositoryPath:f.dir,targetSha:f.sha,
+      requirement:'Server-side authentication middleware and credential/session verification policy.',
+      collectors:['source_and_configuration'],readExcerpt:frozenSourceExcerpt});
+    assert.equal(proposal.disposition,'static_observation');
+    assert.equal(proposal.source_path,'server/auth.py');
+    assert.match(proposal.preview_excerpt,/require_auth/);
+    assert.equal(proposal.source_excerpt_sha256,
+      frozenSourceExcerpt(f.dir,f.sha,proposal.source_path,
+        proposal.source_start_line,proposal.source_end_line).source_excerpt_sha256);
+    const gap=prepareFrozenSourceReview({repositoryPath:f.dir,targetSha:f.sha,
+      requirement:'zygomatic xylophone quantification',
+      collectors:['source_and_configuration'],readExcerpt:frozenSourceExcerpt});
+    assert.equal(gap.disposition,'evidence_gap');
+    assert.equal(gap.source_path,null);
+    assert.throws(()=>prepareFrozenSourceReview({repositoryPath:f.dir,targetSha:'a'.repeat(40),
+      requirement:'Authentication middleware',collectors:['source_and_configuration'],
+      readExcerpt:frozenSourceExcerpt}),/HEAD changed/);
+  }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
+});
+
+test('T05 restores existing human qualification without preparing a replacement',async()=>{
+  const f=fixture();
+  try{
+    const preview=await previewT05Qualification(f.pool,f.review,f.masterReader,f.scopeReader);
+    await recordT05Qualification(f.pool,{...f.review,preview_digest:preview.preview_digest,
+      expected_previous_id:null,confirmed:true},'emprex',f.masterReader,f.scopeReader);
+    const loaded=await readT05Qualification(f.pool,f.identity,f.masterReader,f.scopeReader);
+    assert.equal(loaded.criteria[0].prepared_review,null);
+    assert.equal(loaded.latest_reviews[0].rationale,f.review.rationale);
+    assert.equal(loaded.latest_reviews[0].source_path,f.review.source_path);
+    assert.equal(loaded.latest_reviews[0].source_start_line,f.review.source_start_line);
+    assert.equal(f.reviews.length,1);
   }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
 });
 
