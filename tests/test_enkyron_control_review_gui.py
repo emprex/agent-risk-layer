@@ -5,6 +5,7 @@ Skipped on hosts without PySide6; no PostgreSQL, Git target or external service 
 """
 import os
 import unittest
+import json
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
@@ -13,6 +14,7 @@ try:
         QApplication, QDialog, QDialogButtonBox, QListWidgetItem, QWidget,
     )
     from desktop.enkyron_control_review import ControlReviewDialog
+    from desktop.enkyron_control_batch import BatchApplicabilityDialog, parse_batch_drafts
     HAVE_QT = True
 except ImportError:
     HAVE_QT = False
@@ -74,6 +76,52 @@ class ControlReviewGuiTest(unittest.TestCase):
         self.assertEqual(self.view.reason.toPlainText(), rationale)
         self.assertFalse(self.view.save.isEnabled())
         self.assertEqual(self.bridge.calls, [])
+
+    def test_batch_requires_review_and_preserves_exact_snapshot(self):
+        self.view.show()
+        self.view.context = {"snapshot_id": "sys_synthetic_123", "target_sha": "a" * 40}
+        dialog = BatchApplicabilityDialog(self.view, ["ARL-KB-037", "ARL-KB-038"])
+        dialog.show()
+        self.app.processEvents()
+        operation, _, request = self.bridge.calls[-1]
+        self.assertEqual(operation, "control-batch-preview")
+        rows = [
+            {"control_id": cid, "title": cid, "objective": "Inspect applicable scope.",
+             "snapshot_digest": "c" * 64, "evaluation_digest": "b" * 64,
+             "draft_decision": None, "draft_reason": ""}
+            for cid in ("ARL-KB-037", "ARL-KB-038")
+        ]
+        request["callback"]({"available": True, "snapshot_id": "sys_synthetic_123",
+                             "target_sha": "a" * 40, "snapshot_digest": "c" * 64,
+                             "rows": rows, "skipped": []}, None)
+        drafts = [
+            {"control_id": row["control_id"], "decision": "applicable",
+             "reason": "Specific source-grounded human applicability rationale."}
+            for row in rows
+        ]
+        packet = {"snapshot_id": "sys_synthetic_123", "target_sha": "a" * 40, "rows": drafts}
+        with self.assertRaises(ValueError):
+            parse_batch_drafts(json.dumps({**packet, "target_sha": "f" * 40}),
+                               dialog.snapshot, dialog.sha, set(dialog.rows))
+        dialog.apply_drafts(parse_batch_drafts(json.dumps(packet), dialog.snapshot,
+                                               dialog.sha, set(dialog.rows)))
+        self.assertFalse(dialog.save.isEnabled())
+        dialog.confirm.setChecked(True)
+        self.assertTrue(dialog.save.isEnabled())
+        dialog.rows["ARL-KB-037"][2].setPlainText("Edited specific human rationale for the exact control.")
+        self.assertFalse(dialog.save.isEnabled())
+        dialog.confirm.setChecked(True)
+        dialog.save.click()
+        self.assertEqual(self.bridge.calls[-1][0], "control-batch-save")
+        request = self.bridge.calls[-1][2]
+        self.assertTrue(request["payload"]["confirmed"])
+        self.assertEqual(request["payload"]["snapshot_digest"], "c" * 64)
+        self.assertEqual(len(request["payload"]["rows"]), 2)
+        request["callback"]({"saved": True, "snapshot_id": dialog.snapshot,
+                             "target_sha": dialog.sha, "count": 2,
+                             "control_ids": ["ARL-KB-037", "ARL-KB-038"]}, None)
+        self.assertTrue(dialog.saved)
+        self.assertEqual(dialog.last_recorded, "ARL-KB-038")
 
     def test_full_length_rationale_scrolls_without_hiding_confirmation(self):
         self.view.show()

@@ -46,7 +46,11 @@ class BatchApplicabilityDialog(QDialog):
         self.setWindowTitle("ENKYRON · Batch applicability review")
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.WindowTitleHint |
                             Qt.WindowType.WindowCloseButtonHint | Qt.WindowType.WindowMaximizeButtonHint)
-        self.resize(1180, 790)
+        screen = parent.screen()
+        geometry = screen.availableGeometry() if screen else None
+        self.resize(min(1180, int(geometry.width() * 0.94)) if geometry else 1180,
+                    min(790, int(geometry.height() * 0.92)) if geometry else 720)
+        self.setMinimumSize(720, 460)
         root = QVBoxLayout(self)
         intro = QLabel("Prepare up to 10 controls together. Review and edit each proposal, then confirm the selected rows once. "
                        "Skip any uncertain draft. No PASS/FAIL, evidence acceptance or active test permission.")
@@ -111,7 +115,18 @@ class BatchApplicabilityDialog(QDialog):
                 self.set_busy(False)
                 return
             self.snapshot_digest = data.get("snapshot_digest")
-            for row in data.get("rows", []):
+            source_rows = data.get("rows")
+            if (not isinstance(source_rows, list)
+                    or any(not isinstance(row, dict) or row.get("control_id") not in self.control_ids
+                           or not isinstance(row.get("evaluation_digest"), str)
+                           or len(row["evaluation_digest"]) != 64
+                           or row.get("snapshot_digest") != self.snapshot_digest for row in source_rows)
+                    or len({row["control_id"] for row in source_rows}) != len(source_rows)):
+                self.status.setText("Batch refused: invalid canonical detail.")
+                self.uncertain = True
+                self.set_busy(False)
+                return
+            for row in source_rows:
                 cid = row["control_id"]
                 card = QGroupBox(cid + " · " + row["title"])
                 layout = QVBoxLayout(card)
