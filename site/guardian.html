@@ -3,11 +3,57 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>ARL Guardian | AgentRiskLayer</title>
-  <meta name="description" content="Local, read-only capability discovery for AI-agent repositories.">
+  <title>AI Agent Security Tool &amp; MCP Discovery | ARL Guardian</title>
+  <meta name="description" content="ARL Guardian is a local, read-only AI agent security tool for MCP, network, file, process, credential and approval discovery without running the agent.">
   <meta name="robots" content="index,follow">
   <link rel="stylesheet" href="/styles.css">
   <link rel="canonical" href="https://agentrisklayer.com/guardian.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="AgentRiskLayer">
+  <meta property="og:title" content="AI Agent Security Tool &amp; MCP Discovery | ARL Guardian">
+  <meta property="og:description" content="ARL Guardian is a local, read-only AI agent security tool for MCP, network, file, process, credential and approval discovery without running the agent.">
+  <meta property="og:url" content="https://agentrisklayer.com/guardian.html">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": "https://agentrisklayer.com/#organization",
+        "name": "AgentRiskLayer",
+        "url": "https://agentrisklayer.com/"
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://agentrisklayer.com/#website",
+        "url": "https://agentrisklayer.com/",
+        "name": "AgentRiskLayer",
+        "publisher": {
+          "@id": "https://agentrisklayer.com/#organization"
+        }
+      },
+      {
+        "@type": "WebPage",
+        "@id": "https://agentrisklayer.com/guardian.html#webpage",
+        "name": "AI Agent Security Tool & MCP Discovery | ARL Guardian",
+        "description": "ARL Guardian is a local, read-only AI agent security tool for MCP, network, file, process, credential and approval discovery without running the agent.",
+        "url": "https://agentrisklayer.com/guardian.html",
+        "isPartOf": {
+          "@id": "https://agentrisklayer.com/#website"
+        },
+        "about": {
+          "@type": "SoftwareApplication",
+          "name": "ARL Guardian",
+          "description": "ARL Guardian is a local, read-only AI agent security tool for MCP, network, file, process, credential and approval discovery without running the agent.",
+          "url": "https://agentrisklayer.com/guardian.html",
+          "publisher": {
+            "@id": "https://agentrisklayer.com/#organization"
+          }
+        }
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
 <header class="shell header">
@@ -18,8 +64,8 @@
   <section class="shell hero">
     <div class="hero-copy">
       <p class="eyebrow">ARL Guardian · Public Preview</p>
-      <h1>See what authority your agent repository exposes.</h1>
-      <p class="lede">Guardian scans source locally, without running the agent, and maps reviewable evidence for MCP, network access, filesystem mutation, process execution, credential references and approval boundaries.</p>
+      <h1>A local AI agent security tool for capability discovery.</h1>
+      <p class="lede">Guardian scans source locally, without running the agent. It supports MCP security review by mapping reviewable evidence for MCP, network access, filesystem mutation, process execution, credential references and approval boundaries.</p>
       <div class="actions">
         <a class="button" href="https://raw.githubusercontent.com/emprex/agent-risk-layer/main/public/downloads/agentrisklayer-guardian-0.3.0-rc.5.tgz">Download Guardian RC5</a>
         <a class="button ghost" href="/#request">Request ARL review</a>
