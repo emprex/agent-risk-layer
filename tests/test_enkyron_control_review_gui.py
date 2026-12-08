@@ -18,7 +18,9 @@ try:
         QApplication, QDialog, QDialogButtonBox, QListWidgetItem, QWidget,
     )
     from desktop.enkyron_control_review import ControlReviewDialog
-    from desktop.enkyron_control_batch import BatchApplicabilityDialog, parse_batch_drafts
+    from desktop.enkyron_control_batch import (
+        BatchApplicabilityDialog, ReviewTextWindow, parse_batch_drafts,
+    )
     HAVE_QT = True
 except ImportError:
     HAVE_QT = False
@@ -99,6 +101,70 @@ class ControlReviewGuiTest(unittest.TestCase):
         self.assertEqual(self.view.reason.toPlainText(), rationale)
         self.assertFalse(self.view.save.isEnabled())
         self.assertEqual(self.bridge.calls, [])
+
+    def test_text_window_fits_screen_and_preserves_draft_when_maximised(self):
+        self.view.show()
+        brief = "Architecture context. " * 100
+        window = ReviewTextWindow(self.view, "Local AI", "Long instruction. " * 100,
+                                  brief, "Prepare drafts")
+        # A long label must wrap rather than drive the minimum window width.
+        # Use a realistic instruction length for available-height checks.
+        window.layout().itemAt(0).widget().setText("Long instruction. " * 20)
+        window.show()
+        self.app.processEvents()
+        geometry = window.screen().availableGeometry()
+        self.assertEqual(window.windowModality(), Qt.WindowModality.NonModal)
+        self.assertTrue(window.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint)
+        self.assertLessEqual(window.width(), geometry.width())
+        self.assertLessEqual(window.height(), geometry.height())
+        self.assertTrue(window.rect().contains(window.submit_button.mapTo(
+            window, window.submit_button.rect().bottomRight())))
+        window.expand_button.click()
+        self.app.processEvents()
+        self.assertTrue(window.isMaximized())
+        self.assertEqual(window.text(), brief)
+        window.expand_button.click()
+        self.app.processEvents()
+        self.assertFalse(window.isMaximized())
+        self.assertEqual(window.text(), brief)
+        self.assertEqual(self.bridge.calls, [])
+        window.reject()
+
+    def test_nonmodal_batch_editor_locks_edits_and_cancel_is_read_only(self):
+        self.view.show()
+        self.view.context = {"snapshot_id": "sys_synthetic_123", "target_sha": "a" * 40,
+                             "items": [{"control_id": "ARL-KB-037", "stage": "applicability"}]}
+        self.view.open_batch()
+        dialog = self.view.batch_dialog
+        self.assertIsNotNone(dialog)
+        self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
+        self.assertFalse(self.view.form_scroll.isEnabled())
+        self.assertFalse(self.view.refresh.isEnabled())
+        self.app.processEvents()
+        request = self.bridge.calls[-1][2]
+        row = {"control_id": "ARL-KB-037", "title": "Long title " * 16,
+               "objective": "Review exact target.", "snapshot_digest": "c" * 64,
+               "evaluation_digest": "b" * 64, "draft_decision": None, "draft_reason": ""}
+        request["callback"]({"available": True, "snapshot_id": dialog.snapshot,
+                             "target_sha": dialog.sha, "snapshot_digest": "c" * 64,
+                             "rows": [row], "skipped": []}, None)
+        self.app.processEvents()
+        dialog.request_advice()
+        editor = dialog.text_window
+        self.assertIsInstance(editor, ReviewTextWindow)
+        self.assertTrue(editor.isVisible())
+        self.assertFalse(dialog.scroll.isEnabled())
+        self.assertFalse(dialog.save.isEnabled())
+        self.assertEqual(editor.windowModality(), Qt.WindowModality.NonModal)
+        editor.editor.setPlainText("Unsubmitted source-grounded architecture brief.")
+        editor.reject()
+        self.assertIsNone(dialog.text_window)
+        self.assertTrue(dialog.scroll.isEnabled())
+        self.assertEqual([call[0] for call in self.bridge.calls], ["control-batch-preview"])
+        dialog.reject()
+        self.assertIsNone(self.view.batch_dialog)
+        self.assertTrue(self.view.form_scroll.isEnabled())
+        self.assertTrue(self.view.refresh.isEnabled())
 
     def test_batch_requires_review_and_preserves_exact_snapshot(self):
         self.view.show()

@@ -3,9 +3,83 @@ import json
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QGroupBox, QHBoxLayout, QInputDialog,
-    QLabel, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QGroupBox, QHBoxLayout,
+    QLabel, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
+
+
+class ResizableReviewWindow(QDialog):
+    """Normal top-level window, constrained initially to the current monitor."""
+
+    def __init__(self, parent, title, width=1100, height=720):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setWindowFlags(
+            Qt.WindowType.Window | Qt.WindowType.WindowTitleHint |
+            Qt.WindowType.WindowSystemMenuHint | Qt.WindowType.WindowMinMaxButtonsHint |
+            Qt.WindowType.WindowCloseButtonHint
+        )
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        screen = parent.screen() if parent is not None else QApplication.primaryScreen()
+        geometry = screen.availableGeometry() if screen else None
+        if geometry:
+            w = min(width, max(320, geometry.width() - 64))
+            h = min(height, max(300, geometry.height() - 80))
+            self.setMinimumSize(min(620, w), min(400, h))
+            self.resize(w, h)
+            self.move(geometry.center().x() - w // 2, geometry.center().y() - h // 2)
+        else:
+            self.setMinimumSize(620, 400)
+            self.resize(width, height)
+
+    def maximise_control(self):
+        self.expand_button = QPushButton("Maximise window")
+        self.expand_button.clicked.connect(self.toggle_maximised)
+        return self.expand_button
+
+    def toggle_maximised(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if hasattr(self, "expand_button"):
+            self.expand_button.setText(
+                "Restore window" if self.isMaximized() else "Maximise window"
+            )
+
+
+class ReviewTextWindow(ResizableReviewWindow):
+    """Editable brief or JSON; no static QInputDialog width constraints."""
+
+    def __init__(self, parent, title, instruction, initial="", action="OK"):
+        super().__init__(parent, title, width=960, height=620)
+        root = QVBoxLayout(self)
+        label = QLabel(instruction)
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        root.addWidget(label)
+        self.editor = QPlainTextEdit()
+        self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.editor.setPlainText(initial)
+        root.addWidget(self.editor, 1)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.maximise_control())
+        buttons.addStretch()
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.clicked.connect(self.reject)
+        self.submit_button = QPushButton(action)
+        self.submit_button.setObjectName("primary")
+        self.submit_button.clicked.connect(self.accept)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.submit_button)
+        root.addLayout(buttons)
+        self.editor.setFocus()
+
+    def text(self):
+        return self.editor.toPlainText()
 
 
 def parse_batch_drafts(text, snapshot, sha, allowed_ids):
@@ -29,9 +103,9 @@ def parse_batch_drafts(text, snapshot, sha, allowed_ids):
     return rows
 
 
-class BatchApplicabilityDialog(QDialog):
+class BatchApplicabilityDialog(ResizableReviewWindow):
     def __init__(self, parent, control_ids):
-        super().__init__(parent)
+        super().__init__(parent, "ENKYRON · Batch applicability review", width=1200, height=850)
         self.review = parent
         self.bridge = parent.bridge
         self.control_ids = list(control_ids)
@@ -43,14 +117,7 @@ class BatchApplicabilityDialog(QDialog):
         self.saved = False
         self.uncertain = False
         self.last_recorded = None
-        self.setWindowTitle("ENKYRON · Batch applicability review")
-        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.WindowTitleHint |
-                            Qt.WindowType.WindowCloseButtonHint | Qt.WindowType.WindowMaximizeButtonHint)
-        screen = parent.screen()
-        geometry = screen.availableGeometry() if screen else None
-        self.resize(min(1180, int(geometry.width() * 0.94)) if geometry else 1180,
-                    min(790, int(geometry.height() * 0.92)) if geometry else 720)
-        self.setMinimumSize(720, 460)
+        self.text_window = None
         root = QVBoxLayout(self)
         intro = QLabel("Prepare up to 10 controls together. Review and edit each proposal, then confirm the selected rows once. "
                        "Skip any uncertain draft. No PASS/FAIL, evidence acceptance or active test permission.")
@@ -74,10 +141,14 @@ class BatchApplicabilityDialog(QDialog):
         self.content_layout = QVBoxLayout(self.contents)
         self.scroll.setWidget(self.contents)
         root.addWidget(self.scroll, 1)
-        self.confirm = QCheckBox("I reviewed every non-skipped row and approve its exact applicability decision and rationale.")
+        review_notice = QLabel("Review every non-skipped decision and rationale before recording.")
+        review_notice.setWordWrap(True)
+        root.addWidget(review_notice)
+        self.confirm = QCheckBox("I approve all selected rows after individual review.")
         self.confirm.toggled.connect(self.validate)
         root.addWidget(self.confirm)
         buttons = QHBoxLayout()
+        buttons.addWidget(self.maximise_control())
         buttons.addStretch()
         self.save = QPushButton("Record reviewed batch")
         self.save.setObjectName("primary")
@@ -100,12 +171,40 @@ class BatchApplicabilityDialog(QDialog):
 
     def set_busy(self, busy):
         self.busy = busy
-        self.scroll.setEnabled(not busy)
+        editable = not busy and self.text_window is None and not self.uncertain
+        self.scroll.setEnabled(editable)
         self.close_button.setEnabled(not busy)
-        self.advice.setEnabled(not busy and bool(self.rows) and not self.uncertain)
-        self.paste.setEnabled(not busy and bool(self.rows) and not self.uncertain)
-        self.confirm.setEnabled(not busy and not self.uncertain)
+        self.advice.setEnabled(editable and bool(self.rows))
+        self.paste.setEnabled(editable and bool(self.rows))
+        self.confirm.setEnabled(editable)
         self.validate()
+
+    def open_text_window(self, title, instruction, initial, action, on_accept):
+        if self.busy or self.uncertain or not self.review.same_ticket():
+            return
+        if self.text_window is not None:
+            self.text_window.raise_()
+            self.text_window.activateWindow()
+            return
+        window = ReviewTextWindow(self, title, instruction, initial, action)
+        self.text_window = window
+        self.set_busy(False)
+
+        def finished(code):
+            if self.text_window is not window:
+                return
+            self.text_window = None
+            text = window.text()
+            window.deleteLater()
+            self.set_busy(False)
+            if (code == QDialog.DialogCode.Accepted and self.isVisible()
+                    and self.review.same_ticket() and not self.uncertain):
+                on_accept(text)
+
+        window.finished.connect(finished)
+        window.show()
+        window.raise_()
+        window.activateWindow()
 
     def load(self):
         def loaded(data, error):
@@ -128,8 +227,13 @@ class BatchApplicabilityDialog(QDialog):
                 return
             for row in source_rows:
                 cid = row["control_id"]
-                card = QGroupBox(cid + " · " + row["title"])
+                card = QGroupBox()
                 layout = QVBoxLayout(card)
+                heading = QLabel(cid + " · " + row["title"])
+                heading.setWordWrap(True)
+                heading.setTextFormat(Qt.TextFormat.PlainText)
+                heading.setStyleSheet("font-weight: 600;")
+                layout.addWidget(heading)
                 context = QLabel("Scope: " + ", ".join(row.get("applicability_scope") or ["Review required"])
                                  + "\n" + row.get("objective", ""))
                 context.setWordWrap(True)
@@ -142,7 +246,9 @@ class BatchApplicabilityDialog(QDialog):
                 layout.addWidget(decision)
                 reason = QPlainTextEdit(row.get("draft_reason", ""))
                 reason.setPlaceholderText("Specific rationale or missing architecture information (20–1000 characters).")
-                reason.setMinimumHeight(85)
+                reason.setMinimumHeight(82)
+                reason.setMaximumHeight(132)
+                reason.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
                 layout.addWidget(reason)
                 self.rows[cid] = (row, decision, reason)
                 decision.currentIndexChanged.connect(self.edited)
@@ -171,7 +277,7 @@ class BatchApplicabilityDialog(QDialog):
 
     def validate(self, *_):
         chosen = self.chosen()
-        self.save.setEnabled(not self.busy and not self.uncertain and bool(self.snapshot_digest)
+        self.save.setEnabled(not self.busy and self.text_window is None and not self.uncertain and bool(self.snapshot_digest)
                              and bool(chosen) and self.confirm.isChecked()
                              and all(20 <= len(row["reason"]) <= 1000 for row in chosen))
 
@@ -183,10 +289,13 @@ class BatchApplicabilityDialog(QDialog):
         self.edited()
 
     def paste_drafts(self):
-        raw, ok = QInputDialog.getMultiLineText(self, "Paste proposed decisions",
-            "Paste JSON containing snapshot_id, target_sha and rows (control_id, decision, reason).")
-        if not ok:
-            return
+        self.open_text_window(
+            "ENKYRON · Import proposed decisions",
+            "Paste JSON containing snapshot_id, target_sha and rows (control_id, decision, reason).",
+            "", "Import drafts", self.import_drafts
+        )
+
+    def import_drafts(self, raw):
         try:
             rows = parse_batch_drafts(raw, self.snapshot, self.sha, set(self.rows))
         except (ValueError, TypeError) as error:
@@ -196,13 +305,16 @@ class BatchApplicabilityDialog(QDialog):
         self.status.setText("Imported {} unverified proposals. Review each selected row; nothing recorded.".format(len(rows)))
 
     def request_advice(self):
-        brief, ok = QInputDialog.getMultiLineText(self, "Local AI advisory only",
+        self.open_text_window(
+            "ENKYRON · Local AI architecture brief",
             "Enter a verified, source-grounded architecture brief for this snapshot. "
             "Do not include secrets, credentials or personal data. Only this brief and canonical control metadata "
             "will be sent to the local Ollama service at 127.0.0.1.",
-            getattr(self.review, "batch_architecture_brief", ""))
-        if not ok:
-            return
+            getattr(self.review, "batch_architecture_brief", ""),
+            "Prepare drafts", self.prepare_advice
+        )
+
+    def prepare_advice(self, brief):
         if not 40 <= len(brief.strip()) <= 6500:
             self.status.setText("A source-grounded brief of 40–6500 characters is required.")
             return
@@ -253,10 +365,14 @@ class BatchApplicabilityDialog(QDialog):
 
     def reject(self):
         if not self.busy:
+            if self.text_window is not None:
+                self.text_window.reject()
             super().reject()
 
     def closeEvent(self, event):
         if self.busy:
             event.ignore()
         else:
+            if self.text_window is not None:
+                self.text_window.reject()
             super().closeEvent(event)

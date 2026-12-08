@@ -6,9 +6,9 @@ synthetic PASS, no test authorisation, no invented applicability or evidence.
 from PySide6.QtCore import Qt
 import time
 if __package__:
-    from .enkyron_control_batch import BatchApplicabilityDialog
+    from .enkyron_control_batch import BatchApplicabilityDialog, ResizableReviewWindow
 else:
-    from enkyron_control_batch import BatchApplicabilityDialog
+    from enkyron_control_batch import BatchApplicabilityDialog, ResizableReviewWindow
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
     QLabel, QListView, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
@@ -50,6 +50,7 @@ class ControlReviewDialog(QDialog):
         self.sequence = 0
         self.busy = False
         self.recorded_any = False
+        self.batch_dialog = None
         self.finished.connect(self._refresh_parent_on_close)
         self.setWindowTitle("ENKYRON · 108-control assessment review")
         # Preserve the parent/ticket guard but expose a normal resizable
@@ -200,6 +201,10 @@ class ControlReviewDialog(QDialog):
         # The parent shows the dialog before starting asynchronous IPC.
 
     def open_batch(self):
+        if self.batch_dialog is not None:
+            self.batch_dialog.raise_()
+            self.batch_dialog.activateWindow()
+            return
         if self.busy or not self.context or not self.same_ticket():
             return
         # Preserve any unsaved individual rationale rather than silently discard it.
@@ -213,12 +218,52 @@ class ControlReviewDialog(QDialog):
             self.status.setText("No pending controls after this selection. Select an earlier pending control if needed.")
             return
         dialog = BatchApplicabilityDialog(self, ids)
-        dialog.exec()
-        if dialog.saved or dialog.uncertain:
-            self.recorded_any = self.recorded_any or dialog.saved
-            if dialog.saved:
-                self.selected_control_id = dialog.last_recorded
-            self.load_queue(select_next=dialog.saved)
+        self.batch_dialog = dialog
+        # Independent normal window; prevent simultaneous edits/writes through
+        # the individual review while the batch owns the review interaction.
+        self.controls.setEnabled(False)
+        self.form_scroll.setEnabled(False)
+        self.refresh.setEnabled(False)
+        self.save.setEnabled(False)
+
+        def finished(_code):
+            if self.batch_dialog is not dialog:
+                return
+            self.batch_dialog = None
+            self.controls.setEnabled(True)
+            self.form_scroll.setEnabled(True)
+            self.refresh.setEnabled(not self.busy)
+            if self.same_ticket():
+                if dialog.saved or dialog.uncertain:
+                    self.recorded_any = self.recorded_any or dialog.saved
+                    if dialog.saved:
+                        self.selected_control_id = dialog.last_recorded
+                    self.load_queue(select_next=dialog.saved)
+                else:
+                    self.validate_save()
+            dialog.deleteLater()
+
+        dialog.finished.connect(finished)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def reject(self):
+        if self.batch_dialog is not None:
+            if self.batch_dialog.busy:
+                self.batch_dialog.raise_()
+                return
+            self.batch_dialog.reject()
+        super().reject()
+
+    def closeEvent(self, event):
+        if self.batch_dialog is not None:
+            if self.batch_dialog.busy:
+                event.ignore()
+                self.batch_dialog.raise_()
+                return
+            self.batch_dialog.reject()
+        super().closeEvent(event)
 
     def toggle_maximised(self):
         if self.isMaximized():
@@ -237,7 +282,7 @@ class ControlReviewDialog(QDialog):
         return self.isVisible() and self.parent().current_id == self.ticket_id
 
     def load_queue(self, select_next=False):
-        if self.busy:
+        if self.busy or self.batch_dialog is not None:
             return
         started_at = time.monotonic()
         self.busy = True
@@ -525,7 +570,7 @@ class ControlReviewDialog(QDialog):
                       detail.get("correction_allowed") is True)
         reviewable = detail.get("stage") == "applicability" or correction
         allowed = (
-            not self.busy and self.same_ticket() and reviewable
+            not self.busy and self.batch_dialog is None and self.same_ticket() and reviewable
             and decision in ("applicable", "context_required", "not_applicable")
             and 20 <= len(reason) <= 1800
             and self.confirm.isChecked()
@@ -538,8 +583,9 @@ class ControlReviewDialog(QDialog):
 
     def confirm_decision(self, control, decision, rationale):
         """Review full rationale in a scrollable field; keep Yes/No on screen."""
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Confirm canonical human applicability")
+        dialog = ResizableReviewWindow(self, "Confirm canonical human applicability",
+                                       width=760, height=550)
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
         layout = QVBoxLayout(dialog)
         headline = QLabel(
             "Control: {}\\nDecision: {}\\nSnapshot: {}".format(
@@ -568,16 +614,11 @@ class ControlReviewDialog(QDialog):
         no.clicked.connect(dialog.reject)
         no.setDefault(True)
         no.setFocus()
-        layout.addWidget(buttons)
-        screen = self.screen() or QApplication.primaryScreen()
-        if screen:
-            geometry = screen.availableGeometry()
-            dialog.resize(
-                min(650, max(350, geometry.width() - 100)),
-                min(460, max(260, geometry.height() - 120)),
-            )
-        else:
-            dialog.resize(600, 420)
+        footer = QHBoxLayout()
+        footer.addWidget(dialog.maximise_control())
+        footer.addStretch()
+        footer.addWidget(buttons)
+        layout.addLayout(footer)
         return dialog.exec() == QDialog.DialogCode.Accepted
 
     def _refresh_parent_on_close(self, _code):
