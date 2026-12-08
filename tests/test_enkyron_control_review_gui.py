@@ -48,6 +48,33 @@ class ControlReviewGuiTest(unittest.TestCase):
         self.view.close()
         self.parent.close()
 
+    def test_review_window_resizes_and_maximises_without_losing_work(self):
+        self.view.show()
+        self.app.processEvents()
+        self.assertTrue(self.view.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint)
+        self.assertIs(self.view.parent(), self.parent)
+        self.assertTrue(self.view.same_ticket())
+        self.assertTrue(self.view.controls.wordWrap())
+        self.assertEqual(self.view.controls.textElideMode(), Qt.TextElideMode.ElideNone)
+        self.assertEqual(self.view.detail_splitter.count(), 2)
+        self.assertFalse(self.view.detail_splitter.childrenCollapsible())
+        self.assertTrue(self.view.form_scroll.widgetResizable())
+        self.assertNotIn("miniagent", self.view.reason.placeholderText().lower())
+        rationale = "Specific target architecture evidence, not a test verdict."
+        self.view.reason.setPlainText(rationale)
+        self.view.expand_button.click()
+        self.app.processEvents()
+        self.assertTrue(self.view.isMaximized())
+        self.assertEqual(self.view.expand_button.text(), "Restore window")
+        self.assertEqual(self.view.reason.toPlainText(), rationale)
+        self.assertTrue(self.view.save.isVisible())
+        self.view.expand_button.click()
+        self.app.processEvents()
+        self.assertFalse(self.view.isMaximized())
+        self.assertEqual(self.view.reason.toPlainText(), rationale)
+        self.assertFalse(self.view.save.isEnabled())
+        self.assertEqual(self.bridge.calls, [])
+
     def test_full_length_rationale_scrolls_without_hiding_confirmation(self):
         self.view.show()
         inspection = []

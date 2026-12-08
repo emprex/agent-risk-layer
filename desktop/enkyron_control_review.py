@@ -7,8 +7,8 @@ from PySide6.QtCore import Qt
 import time
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
-    QLabel, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QSplitter,
-    QVBoxLayout, QWidget,
+    QLabel, QListView, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
+    QScrollArea, QSplitter, QVBoxLayout, QWidget,
 )
 
 
@@ -48,8 +48,20 @@ class ControlReviewDialog(QDialog):
         self.recorded_any = False
         self.finished.connect(self._refresh_parent_on_close)
         self.setWindowTitle("ENKYRON · 108-control assessment review")
-        self.resize(1040, 710)
-        self.setMinimumSize(850, 570)
+        # Preserve the parent/ticket guard but expose a normal resizable
+        # window with a working maximize button on the native desktop.
+        self.setWindowFlags(
+            Qt.WindowType.Window | Qt.WindowType.WindowTitleHint |
+            Qt.WindowType.WindowSystemMenuHint |
+            Qt.WindowType.WindowMinMaxButtonsHint |
+            Qt.WindowType.WindowCloseButtonHint
+        )
+        self.setMinimumSize(720, 500)
+        screen = parent.screen() if parent is not None else QApplication.primaryScreen()
+        geometry = screen.availableGeometry() if screen else None
+        width = min(1800, int(geometry.width() * 0.92)) if geometry else 1280
+        height = min(1050, int(geometry.height() * 0.90)) if geometry else 850
+        self.resize(max(720, width), max(500, height))
 
         root = QVBoxLayout(self)
         heading = QLabel("CANONICAL CONTROL APPLICABILITY — HUMAN REVIEW")
@@ -68,14 +80,21 @@ class ControlReviewDialog(QDialog):
         root.addWidget(self.status)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.horizontal_splitter = splitter
+        splitter.setChildrenCollapsible(False)
         self.controls = QListWidget()
         self.controls.setObjectName("enkyronCanonicalControls")
-        self.controls.setMinimumWidth(315)
+        self.controls.setMinimumWidth(240)
+        self.controls.setWordWrap(True)
+        self.controls.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.controls.setResizeMode(QListView.ResizeMode.Adjust)
+        self.controls.setUniformItemSizes(False)
         self.controls.currentItemChanged.connect(self.select_control)
         splitter.addWidget(self.controls)
 
         side = QWidget()
         side_l = QVBoxLayout(side)
+        side_l.setContentsMargins(6, 0, 0, 0)
         self.title = QLabel("Choose a control")
         self.title.setWordWrap(True)
         self.title.setStyleSheet("font-size: 14px; font-weight: bold;")
@@ -83,23 +102,34 @@ class ControlReviewDialog(QDialog):
         self.info = QPlainTextEdit()
         self.info.setReadOnly(True)
         self.info.setPlaceholderText("Canonical control title, workflow stage and test objective")
-        side_l.addWidget(self.info, 3)
+        # Allow the engineer to enlarge the evidence checklist without
+        # clipping the form or the confirmation buttons.
+        self.detail_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.detail_splitter.setChildrenCollapsible(False)
+        self.info.setMinimumHeight(130)
+        self.detail_splitter.addWidget(self.info)
 
-        side_l.addWidget(QLabel("Applicability decision (never a test verdict):"))
+        self.form_scroll = QScrollArea()
+        self.form_scroll.setWidgetResizable(True)
+        self.form_scroll.setMinimumHeight(150)
+        form = QWidget()
+        form_l = QVBoxLayout(form)
+        form_l.setContentsMargins(4, 4, 4, 4)
+        form_l.addWidget(QLabel("Applicability decision (never a test verdict):"))
         self.decision = QComboBox()
         self.decision.addItem("Select a decision…", None)
         self.decision.addItem("Applicable — proceed to evidence/test planning", "applicable")
         self.decision.addItem("Architecture information missing", "context_required")
         self.decision.addItem("Not applicable — confirmed architecture facts required", "not_applicable")
         self.decision.currentIndexChanged.connect(self.validate_save)
-        side_l.addWidget(self.decision)
+        form_l.addWidget(self.decision)
 
         self.facts_heading = QLabel("Confirmed architecture facts for non-applicability:")
-        side_l.addWidget(self.facts_heading)
+        form_l.addWidget(self.facts_heading)
         self.facts = QListWidget()
         self.facts.setMaximumHeight(90)
         self.facts.itemChanged.connect(self.validate_save)
-        side_l.addWidget(self.facts)
+        form_l.addWidget(self.facts)
         self.facts_help = QLabel(
             "Not applicable requires verified architecture facts. "
             "If none are recorded, choose Architecture information missing; "
@@ -107,38 +137,49 @@ class ControlReviewDialog(QDialog):
         )
         self.facts_help.setObjectName("subtle")
         self.facts_help.setWordWrap(True)
-        side_l.addWidget(self.facts_help)
+        form_l.addWidget(self.facts_help)
 
-        side_l.addWidget(QLabel("Specific human rationale (20–1800 characters):"))
+        form_l.addWidget(QLabel("Specific human rationale (20–1800 characters):"))
         self.reason = QPlainTextEdit()
         self.reason.setPlaceholderText(
-            "Explain this control's applicability to the actual miniagent architecture. "
+            "Explain this control's applicability to the current target architecture. "
             "If information is missing, state precisely what must be verified."
         )
-        self.reason.setMaximumHeight(115)
+        self.reason.setMinimumHeight(105)
         self.reason.textChanged.connect(self.validate_save)
-        side_l.addWidget(self.reason)
+        form_l.addWidget(self.reason)
         self.reason_feedback = QLabel(
             "Paste only your human rationale here (20–1800 characters), "
             "not the entire control checklist."
         )
         self.reason_feedback.setWordWrap(True)
         self.reason_feedback.setObjectName("subtle")
-        side_l.addWidget(self.reason_feedback)
+        form_l.addWidget(self.reason_feedback)
         self.confirm = QCheckBox(
             "I reviewed this exact control and confirm this is my own applicability decision."
         )
         self.confirm.toggled.connect(self.validate_save)
-        side_l.addWidget(self.confirm)
+        form_l.addWidget(self.confirm)
+        form_l.addStretch()
+        self.form_scroll.setWidget(form)
+        self.detail_splitter.addWidget(self.form_scroll)
+        self.detail_splitter.setStretchFactor(0, 3)
+        self.detail_splitter.setStretchFactor(1, 2)
+        self.detail_splitter.setSizes([480, 370])
+        side_l.addWidget(self.detail_splitter, 1)
         splitter.addWidget(side)
         splitter.setStretchFactor(0, 2)
-        splitter.setStretchFactor(1, 5)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([int(width * 0.38), int(width * 0.62)])
         root.addWidget(splitter, 1)
 
         buttons = QHBoxLayout()
         self.refresh = QPushButton("Reload canonical control queue")
         self.refresh.clicked.connect(self.load_queue)
         buttons.addWidget(self.refresh)
+        self.expand_button = QPushButton("Maximise window")
+        self.expand_button.clicked.connect(self.toggle_maximised)
+        buttons.addWidget(self.expand_button)
         buttons.addStretch()
         self.save = QPushButton("Record human applicability decision")
         self.save.setObjectName("primary")
@@ -150,6 +191,19 @@ class ControlReviewDialog(QDialog):
         buttons.addWidget(close)
         root.addLayout(buttons)
         # The parent shows the dialog before starting asynchronous IPC.
+
+    def toggle_maximised(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if hasattr(self, "expand_button"):
+            self.expand_button.setText(
+                "Restore window" if self.isMaximized() else "Maximise window"
+            )
 
     def same_ticket(self):
         return self.isVisible() and self.parent().current_id == self.ticket_id
