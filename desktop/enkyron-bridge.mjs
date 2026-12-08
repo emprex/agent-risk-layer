@@ -71,6 +71,7 @@ import { listCompanyTickets, listLinkableTickets, ticketLinkedCompany, linkTicke
 import {listContactTickets,linkContactToTicket,validateContactTicketLink,requireContactId} from './enkyron-crm-contact-tickets.mjs';
 import {assessmentPreflight,linkOrCreateTicketAssessment,readLinkedAssessmentContext} from './enkyron-ticket-assessment.mjs';
 import {readTicketControlQueue,readTicketControlDetail,recordTicketControlApplicability,prepareTicketSourceReview} from './enkyron-ticket-controls.mjs';
+import {closeCanonicalControlDatabase} from './enkyron-control-db-lifecycle.mjs';
 import {prepareTicketControlDossiers,readPreparedTicketControlQueue,collectTicketStaticCandidates} from './enkyron-control-preparation.mjs';
 import {recordKb001StaticEvidence,validateKb001EvidenceRecording} from './enkyron-static-evidence-handoff.mjs';
 import {previewStaticMetadataBatch,recordStaticMetadataBatchChunk,validateStaticMetadataBatchCommit} from './enkyron-static-metadata-batch.mjs';
@@ -427,6 +428,7 @@ async function main() {
       ? '-c default_transaction_read_only=on -c statement_timeout=8000'
       : '-c statement_timeout=8000 -c lock_timeout=3000'
   });
+  let result;
   try {
     await verifyEnkyronUatDatabase(pool, dbTarget);
     if(command==='psa-board'||PSA_LOCAL_WRITES.has(command)){
@@ -442,7 +444,7 @@ async function main() {
          identity?.actor!==os.userInfo().username||identity?.port!=='5432')
         throw new Error('PSA local database identity mismatch');
     }
-    const result =
+    result =
       command === 'tickets' ? await listDeskTickets(pool, arg, os.userInfo().username) :
       command === 'tickets-archived' ? await listDeskTickets(pool, arg, os.userInfo().username, {includeArchived:true}) :
       command === 'tickets-mine' ? await listDeskTickets(pool, arg, os.userInfo().username, {mineOnly:true}) :
@@ -679,8 +681,13 @@ async function main() {
       command === 'ticket-triage-save' ? await recordTicketTriage(pool, payload, os.userInfo().username) :
       command === 'ticket-action-save' ? await recordTicketAction(pool, payload, os.userInfo().username) :
       await saveNote(pool, payload);
-    emit({ ok: true, result });
-  } finally { await pool.end(); }
+  } finally {
+    // The Qt bridge delivers its response after subprocess exit. Release the
+    // canonical ARL pool as well as the Desk pool on success and refusal.
+    try { await closeCanonicalControlDatabase(); }
+    finally { await pool.end(); }
+  }
+  emit({ ok: true, result });
 }
 
 main().catch(error => {

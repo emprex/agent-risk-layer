@@ -186,3 +186,23 @@ test('correction flag is explicitly typed and human confirmation remains mandato
     /Control review/
   );
 });
+
+test('one-shot bridge closes the canonical pool once, without eager import',async()=>{
+  const {createCanonicalControlDatabaseLifecycle}=await import('../desktop/enkyron-control-db-lifecycle.mjs');
+  let opens=0,closes=0;
+  const adapter={async close(){closes++;}};
+  const make=()=>createCanonicalControlDatabaseLifecycle(async()=>{opens++;return adapter;});
+  await make().close();
+  assert.equal(opens,0);
+  assert.equal(closes,0);
+  const used=make();
+  assert.deepEqual(await Promise.all([used.open(),used.open()]),[adapter,adapter]);
+  assert.equal(opens,1);
+  await Promise.all([used.close(),used.close()]);
+  assert.equal(closes,1);
+  await assert.rejects(used.open(),/already closed/);
+  const rejected=createCanonicalControlDatabaseLifecycle(async()=>{throw Error('fixture refused');});
+  await assert.rejects(rejected.open(),/fixture refused/);
+  await rejected.close();
+  assert.equal(closes,1);
+});

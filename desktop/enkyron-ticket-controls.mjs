@@ -2,6 +2,7 @@
 // No artificial scope skips, no test execution, no automatic decisions.
 import {readLinkedAssessmentContext} from './enkyron-ticket-assessment.mjs';
 import {performance} from 'node:perf_hooks';
+import {openCanonicalControlDatabase} from './enkyron-control-db-lifecycle.mjs';
 
 const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const CONTROL=/^ARL-KB-(?:00[1-9]|0[1-9][0-9]|10[0-8])$/;
@@ -49,11 +50,11 @@ export async function canonicalControlBinding(pool,ticketId){
   if(!process.env.DATABASE_URL?.trim())
     refused('canonical PostgreSQL DATABASE_URL is not configured');
   process.env.ARL_LOCAL_MODE='1';
-  const [{enableLocalCliMode},{findExistingLocalAssessmentContext}] = await Promise.all([
-    import('../src/agent/local-cli-mode.mjs'),
-    import('../src/agent/local-assessment-context.mjs')
-  ]);
+  const {enableLocalCliMode}=await import('../src/agent/local-cli-mode.mjs');
   enableLocalCliMode(process.env);
+  // Register the separate canonical pool before subsequent imports/queries.
+  await openCanonicalControlDatabase();
+  const {findExistingLocalAssessmentContext}=await import('../src/agent/local-assessment-context.mjs');
   const binding=await findExistingLocalAssessmentContext(scope.target_reference);
   if(!binding || binding.projectId!==scope.project_id ||
      binding.assessmentId!==scope.assessment_id)
