@@ -5,6 +5,7 @@ synthetic PASS, no test authorisation, no invented applicability or evidence.
 """
 from PySide6.QtCore import Qt
 import time
+from desktop.enkyron_control_batch import BatchApplicabilityDialog
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout,
     QLabel, QListView, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton,
@@ -180,6 +181,9 @@ class ControlReviewDialog(QDialog):
         self.expand_button = QPushButton("Maximise window")
         self.expand_button.clicked.connect(self.toggle_maximised)
         buttons.addWidget(self.expand_button)
+        self.batch_button = QPushButton("Review batch (up to 10)…")
+        self.batch_button.clicked.connect(self.open_batch)
+        buttons.addWidget(self.batch_button)
         buttons.addStretch()
         self.save = QPushButton("Record human applicability decision")
         self.save.setObjectName("primary")
@@ -191,6 +195,27 @@ class ControlReviewDialog(QDialog):
         buttons.addWidget(close)
         root.addLayout(buttons)
         # The parent shows the dialog before starting asynchronous IPC.
+
+    def open_batch(self):
+        if self.busy or not self.context or not self.same_ticket():
+            return
+        # Preserve any unsaved individual rationale rather than silently discard it.
+        if self.reason.toPlainText().strip() or self.confirm.isChecked():
+            self.status.setText("Finish or clear the current individual draft before opening a batch.")
+            return
+        items = self.context.get("items") or []
+        start = max(0, self.controls.currentRow())
+        ids = [x["control_id"] for x in items[start:] if x.get("stage") == "applicability"][:10]
+        if not ids:
+            self.status.setText("No pending controls after this selection. Select an earlier pending control if needed.")
+            return
+        dialog = BatchApplicabilityDialog(self, ids)
+        dialog.exec()
+        if dialog.saved or dialog.uncertain:
+            self.recorded_any = self.recorded_any or dialog.saved
+            if dialog.saved:
+                self.selected_control_id = dialog.last_recorded
+            self.load_queue(select_next=dialog.saved)
 
     def toggle_maximised(self):
         if self.isMaximized():
