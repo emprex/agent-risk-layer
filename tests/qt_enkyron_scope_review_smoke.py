@@ -3,8 +3,9 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import Qt, QPoint
-from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget, QPushButton, QTabWidget, QComboBox
 from desktop.enkyron_scope_review import ScopeReviewDialog
+from desktop.enkyron_assessment_guide import AssessmentGuide
 
 
 TICKET = "3385aa99-e08a-4471-b8e5-9d0b36a8412b"
@@ -174,6 +175,126 @@ class ScopeReviewSmoke(unittest.TestCase):
         self.assertEqual(receipts, [])
         dialog.close()
         owner.close()
+
+
+class GuideBridge:
+    def __init__(self, linked=True, stale=False):
+        self.operations = []
+        self.linked = linked
+        self.stale = stale
+
+    def call(self, action, arg="", payload=None, callback=None):
+        self.operations.append((action, arg, payload))
+        responses = {
+            "crm-ticket-company": {
+                "available": True, "link": {"company_id": "company"} if self.linked else None,
+            },
+            "ticket-scope-review": {
+                "available": True, "ticket_id": TICKET, "project_id": "prj_demo",
+                "assessment_id": "asm_demo", "snapshot_id": "sys_demo",
+                "target_sha": SHA, "tests_authorised": False,
+                "current_revision_binding": not self.stale,
+                "latest": {"decision": "read_only_scope_reviewed", "revision": 1},
+            },
+            "master": {"available": True, "snapshot_id": "sys_demo", "target_sha": SHA},
+            "crm-ticket-options": {
+                "available": True, "items": [{"ticket_id": TICKET,
+                    "ticket_number": "ARL-2026-000002", "client_name": "Synthetic lab"}]
+            },
+            "crm-companies": {"available": True, "items": [
+                {"id": "8fd1222a-131a-4c1e-a386-f07b1b39b627", "name": "Synthetic lab"}
+            ]},
+        }
+        if action not in responses:
+            raise AssertionError("Unexpected write or other operation: " + action)
+        callback(responses[action], None)
+
+
+class GuideWorkspace(QWidget):
+    def __init__(self, bridge):
+        super().__init__()
+        self.current_id = TICKET
+        self.current_ticket = {
+            "id": TICKET, "status": "in_progress", "assigned_to": "emprex",
+            "ticket_number": "ARL-2026-000002", "title": "Synthetic assessment",
+            "client_name": "Synthetic lab", "target_kind": "git",
+            "linked_project_id": "prj_demo", "linked_assessment_id": "asm_demo",
+        }
+        self.nav_index = 1
+        self.navigation = self
+        self.bridge = bridge
+        self.tabs = QTabWidget(self)
+        for _ in range(7):
+            self.tabs.addTab(QWidget(), "Tab")
+        self.scope_review_button = QPushButton(self)
+        self.engine_button = QPushButton(self)
+        self.inspections = 0
+        self.scope_dialogs = 0
+        self.guide = AssessmentGuide(self)
+        self.guide.load_ticket(self.current_ticket,
+            {"id": "review", "request_type": "assessment_request"}, "emprex")
+
+    def currentRow(self):
+        return self.nav_index
+
+    def inspect_engine(self):
+        self.inspections += 1
+
+    def open_technical_scope_review(self):
+        self.scope_dialogs += 1
+
+
+class AssessmentGuideSmoke(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_resume_prepared_assessment_without_duplicate_writes(self):
+        ws = GuideWorkspace(GuideBridge())
+        ws.guide.advance()
+        self.assertEqual(ws.tabs.currentIndex(), 4)
+        self.assertEqual(ws.inspections, 1)
+        self.assertEqual([op[0] for op in ws.bridge.operations],
+                         ["crm-ticket-company", "ticket-scope-review", "master"])
+        ws.close()
+
+    def test_stale_scope_returns_to_review_not_engine(self):
+        ws = GuideWorkspace(GuideBridge(stale=True))
+        ws.guide.advance()
+        self.assertEqual(ws.scope_dialogs, 1)
+        self.assertEqual(ws.inspections, 0)
+        self.assertEqual([op[0] for op in ws.bridge.operations],
+                         ["crm-ticket-company", "ticket-scope-review"])
+        ws.close()
+
+    def test_company_match_does_not_auto_select_or_write(self):
+        ws = GuideWorkspace(GuideBridge(linked=False))
+        ws.guide.advance()
+        self.app.processEvents()
+        dialog = ws.guide.crm_dialog
+        self.assertTrue(dialog.isVisible())
+        choice = dialog.findChild(QComboBox)
+        self.assertIsNone(choice.currentData())
+        self.assertFalse(dialog.findChild(QPushButton, "primary").isEnabled())
+        self.assertEqual([op[0] for op in ws.bridge.operations],
+                         ["crm-ticket-company", "crm-ticket-options", "crm-companies"])
+        dialog.close()
+        ws.close()
+
+    def test_navigation_invalidates_old_response_and_allows_resume(self):
+        ws = GuideWorkspace(GuideBridge())
+        callbacks = []
+        ws.bridge.call = lambda action, arg="", payload=None, callback=None: callbacks.append(callback)
+        ws.guide.advance()
+        self.assertFalse(ws.guide.button.isEnabled())
+        ws.nav_index = 2
+        ws.guide.navigation_changed(2)
+        callbacks[0]({"available": True, "link": {"company_id": "company"}}, None)
+        self.assertEqual(ws.inspections, 0)
+        ws.nav_index = 1
+        ws.guide.navigation_changed(1)
+        self.assertTrue(ws.guide.button.isEnabled())
+        ws.close()
 
 
 if __name__ == "__main__":

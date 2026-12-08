@@ -30,7 +30,7 @@ class AssessmentGuide(QWidget):
         self.label.setWordWrap(True)
         row.addWidget(self.label, 1)
         self.button = QPushButton("Continue assessment")
-        self.button.setObjectName("assessmentGuideContinue")
+        self.button.setObjectName("primary")
         self.button.clicked.connect(self.advance)
         self.button.setEnabled(False)
         row.addWidget(self.button)
@@ -43,6 +43,20 @@ class AssessmentGuide(QWidget):
         self.triage = {}
         self.operator = None
         self.set_action(None, "Checking ticket preparation…")
+
+    def navigation_changed(self, index):
+        # A pending response from a previously visible ticket must never
+        # navigate a different module. Re-enable safe resumption on return.
+        self.generation += 1
+        if index != 1:
+            if self.crm_dialog and self.crm_dialog.isVisible():
+                self.crm_dialog.reject()
+            return
+        current = self.workspace.current_ticket
+        if (self.ticket and current
+                and current.get("id") == self.ticket.get("id")
+                and self.workspace.current_id == self.ticket.get("id")):
+            self.load_ticket(current, self.triage, self.operator)
 
     def set_action(self, action, message, button="Continue assessment"):
         self.action = action

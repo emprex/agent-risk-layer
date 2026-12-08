@@ -6768,6 +6768,8 @@ class EnkyronWindow(QMainWindow):
         self.bridge.call("crm-companies", "", callback=received)
 
     def module_changed(self, index):
+        if hasattr(self, "assessment_guide"):
+            self.assessment_guide.navigation_changed(index)
         # Reuse the CRM data pages without surrounding Mail in CRM controls.
         self.crm_header_panel.setVisible(index != 3)
         self.crm_tabs.tabBar().setVisible(index != 3)
