@@ -41,8 +41,49 @@ function assertScope(ticket,scope,queue) {
     reject('exact current snapshot and 108 canonical prepared controls required');
 }
 
+// Scope reviews are separate immutable documentary records, not test grants.
+// Query existence before reading so older installations remain readable without
+// aborting the recording transaction on a missing relation.
+async function readLatestScopeReview(db,ticketId) {
+  const schema=(await db.query("SELECT to_regclass('enkyron_ticket_scope_reviews') AS scope_table")).rows[0];
+  if(!schema?.scope_table)return {available:false,latest:null};
+  const latest=(await db.query(
+    'SELECT * FROM enkyron_ticket_scope_reviews WHERE ticket_id=$1 ORDER BY revision DESC LIMIT 1',
+    [ticketId])).rows[0]||null;
+  return {available:true,latest};
+}
+
+function scopeReviewLines(ticket,scope,review) {
+  if(!review?.available)return ['- Technical scope review: unavailable (scope-review schema not present or not read).'];
+  const row=review.latest;
+  if(!row)return ['- Technical scope review: no recorded revision.'];
+  const valid=row.ticket_id===ticket.id &&
+    row.project_id===scope.project_id && row.assessment_id===scope.assessment_id &&
+    row.system_snapshot_id===scope.snapshot_id && row.target_sha===scope.target_sha &&
+    Number.isSafeInteger(row.revision) && row.revision>0 && row.id &&
+    ['scope_draft','read_only_scope_reviewed','active_test_authorisation_pending'].includes(row.decision);
+  if(!valid)return ['- Technical scope review: latest revision is stale or mismatched; current scope requires re-review. No historical owner or permission projected.'];
+  const field=(label,key,max)=>'- '+label+': '+(text(row[key],max)||'Not recorded');
+  return [
+    '- Technical scope review: revision '+row.revision+' ('+text(row.id,100)+') — exact current snapshot/SHA.',
+    field('Documentary review state','decision',100),
+    field('Declared technical/system owner (reviewed record)','technical_owner',160),
+    field("Owner's declared authority basis",'owner_authority_basis',1000),
+    field('Included assets / operations','included_scope',3000),
+    field('Excluded assets / operations','excluded_scope',2000),
+    field('Permitted environment (declared)','environment',500),
+    field('Permitted documentary methods','permitted_methods',2000),
+    field('Forbidden methods / restrictions','prohibited_methods',2000),
+    field('Documentary Rules of Engagement / stop conditions','rules_of_engagement',3000),
+    field('Owner permission reference (unverified)','owner_permission_reference',500),
+    field('Accountable review rationale','rationale',1200),
+    field('Scope recorded by (OS principal)','recorded_by',100),
+    '- This scope revision records declarations and human documentary review only; it is NOT an active-test grant or accepted evidence.'
+  ];
+}
+
 /** Pure transformation of canonical, read-only state. Never infers PASS/FAIL. */
-export function buildInitialMaster({ticket,scope,queue,actor}) {
+export function buildInitialMaster({ticket,scope,queue,actor,scopeReview}) {
   checkOperator(ticket,actor);
   assertScope(ticket,scope,queue);
   const rows=[...queue.items].sort((a,b)=>a.control_id.localeCompare(b.control_id));
@@ -81,6 +122,8 @@ export function buildInitialMaster({ticket,scope,queue,actor}) {
     .map(([stage,n])=>stage+': '+n).join(', ');
   const totalRequirements=dossiers.reduce((n,d)=>n+d.required_evidence.length,0);
   const permission=text(ticket.permission_reference,1000);
+  const reviewedScopeLines=scopeReviewLines(ticket,scope,scopeReview);
+  const scope_review_digest=hash(JSON.stringify(reviewedScopeLines));
   const lines=[
     '# ENKYRON — ARL Initial Assessment Master Dossier',
     '',
@@ -98,9 +141,10 @@ export function buildInitialMaster({ticket,scope,queue,actor}) {
     '- Assessment: '+scope.assessment_id,
     '',
     '## 02 — Scope and authorisation',
-    '- Declared ticket scope (not independently approved): '+(text(ticket.scope_text,3000)||'Not recorded'),
-    '- System owner (declared): '+(text(ticket.system_owner,300)||'Not recorded'),
-    '- Permission reference (unverified): '+(permission||'Not recorded'),
+    '- Historical intake — declared ticket scope (not independently approved): '+(text(ticket.scope_text,3000)||'Not recorded'),
+    '- Historical intake — system owner (declared): '+(text(ticket.system_owner,300)||'Not recorded'),
+    '- Historical intake — Permission reference (unverified): '+(permission||'Not recorded'),
+    ...reviewedScopeLines,
     '- Rules of Engagement for active testing: NOT verified by this dossier.',
     '- Active testing: NOT authorised by this dossier.',
     '',
@@ -165,6 +209,7 @@ export function buildInitialMaster({ticket,scope,queue,actor}) {
   return {document_md,document_sha256,control_states:index,
     dossier_key:text(ticket.ticket_number,100),
     preview_digest:document_sha256,
+    scope_review_digest,
     controls_total:108,
     snapshot_id:scope.snapshot_id,
     target_sha:scope.target_sha,
@@ -195,7 +240,8 @@ export async function previewInitialMaster(pool,ticketId,actor,{
   checkOperator(ticket,actor);
   const scope=await scopeReader(pool,ticketId);
   const queue=await queueReader(pool,ticketId);
-  const draft=buildInitialMaster({ticket,scope,queue,actor});
+  const scopeReview=await readLatestScopeReview(pool,ticketId);
+  const draft=buildInitialMaster({ticket,scope,queue,actor,scopeReview});
   if(await exists(pool,scope))
     return {available:false,reason:'Master initialization: dossier already exists; use its existing revision'};
   return {available:true,...draft,
@@ -251,6 +297,13 @@ export async function recordInitialMaster(pool,payload,actor,dependencies={}) {
        config?.assessmentBinding?.assessmentId!==draft.assessment_id ||
        config?.targetBinding?.revision!==draft.target_sha)
       reject('current canonical snapshot binding changed before record');
+    // The scope writer also locks this ticket before appending its revision.
+    // Re-read under that lock: a newly saved or stale scope cannot slip into
+    // a Master whose preview was approved against different scope content.
+    stage='technical scope revision revalidation';
+    const scopeReview=await readLatestScopeReview(client,ticketId);
+    if(hash(JSON.stringify(scopeReviewLines(ticket,draft,scopeReview)))!==draft.scope_review_digest)
+      reject('technical scope changed before record; preview again');
     stage='existing Master collision check';
     if(await exists(client,draft))
       reject('Master already recorded; inspect the existing dossier');

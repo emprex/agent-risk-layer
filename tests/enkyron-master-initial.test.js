@@ -77,6 +77,7 @@ test('read-only preview refuses existing Master and performs zero writes',async(
     reads.push(sql);
     if(sql.includes('FROM arl_workbench_tickets'))return{rows:[ticket]};
     if(sql.includes('FROM assessment_master_dossier_revisions'))return{rows:[]};
+    if(sql.includes('to_regclass'))return{rows:[{scope_table:null}]};
     throw Error('Unexpected query');
   }};
   const deps={scopeReader:async()=>scope,queueReader:async()=>queue};
@@ -188,4 +189,53 @@ test('approved first revision lets PostgreSQL generate identity and commits atom
     });
     assert.ok(failureQueries.includes('ROLLBACK'));
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+const reviewedScope={
+  id:'8fd1222a-131a-4c1e-a386-f07b1b39b627',ticket_id:ticketId,
+  revision:1,project_id:project,assessment_id:assessment,system_snapshot_id:snapshot,
+  target_sha:sha,decision:'read_only_scope_reviewed',
+  technical_owner:'Reviewed local owner',owner_authority_basis:'Local laboratory owner declaration',
+  included_scope:'Source inspection only',excluded_scope:'No upstream systems',
+  environment:'Local test workspace',permitted_methods:'Read-only code review',
+  prohibited_methods:'No active testing',rules_of_engagement:'Stop on any unexpected side effects',
+  owner_permission_reference:'Internal documentary reference',rationale:'Documentary review only',
+  recorded_by:'emprex'
+};
+
+test('Master distinguishes historical intake from exact reviewed documentary scope',()=>{
+  const built=buildInitialMaster({ticket,scope,queue,actor:'emprex',
+    scopeReview:{available:true,latest:reviewedScope}});
+  assert.match(built.document_md,/Historical intake — system owner \(declared\): Internal lab/);
+  assert.match(built.document_md,/Technical scope review: revision 1/);
+  assert.match(built.document_md,/Reviewed local owner/);
+  assert.match(built.document_md,/Internal documentary reference/);
+  assert.match(built.document_md,/Active testing: NOT authorised/);
+  const stale=buildInitialMaster({ticket,scope,queue,actor:'emprex',
+    scopeReview:{available:true,latest:{...reviewedScope,target_sha:'f'.repeat(40)}}});
+  assert.match(stale.document_md,/stale or mismatched/);
+  assert.doesNotMatch(stale.document_md,/Reviewed local owner|Internal documentary reference/);
+  assert.notEqual(stale.preview_digest,built.preview_digest);
+  const revised=buildInitialMaster({ticket,scope,queue,actor:'emprex',
+    scopeReview:{available:true,latest:{...reviewedScope,revision:2}}});
+  assert.notEqual(revised.preview_digest,built.preview_digest);
+});
+
+test('preview reads the latest scope and rejects stale approval before transaction',async()=>{
+  let row=reviewedScope;
+  const pool={query:async(sql)=>{
+    if(sql.includes('FROM arl_workbench_tickets'))return{rows:[ticket]};
+    if(sql.includes('to_regclass'))return{rows:[{scope_table:'enkyron_ticket_scope_reviews'}]};
+    if(sql.includes('FROM enkyron_ticket_scope_reviews'))return{rows:[row]};
+    if(sql.includes('FROM assessment_master_dossier_revisions'))return{rows:[]};
+    throw Error('Unexpected query');
+  },connect:async()=>{throw Error('must not enter write transaction');}};
+  const deps={scopeReader:async()=>scope,queueReader:async()=>queue};
+  const draft=await previewInitialMaster(pool,ticketId,'emprex',deps);
+  assert.match(draft.document_md,/Reviewed local owner/);
+  row={...row,revision:2};
+  await assert.rejects(recordInitialMaster(pool,{
+    ticket_id:ticketId,confirmed:true,preview_digest:draft.preview_digest,
+    snapshot_id:snapshot,target_sha:sha
+  },'emprex',deps),/preview is stale/);
 });

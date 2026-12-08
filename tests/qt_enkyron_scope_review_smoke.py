@@ -98,6 +98,30 @@ class ScopeReviewSmoke(unittest.TestCase):
         dialog.close()
         owner.close()
 
+    def test_new_scope_defaults_are_proposals_not_authorisation(self):
+        owner = Owner()
+        bridge = Bridge()
+        dialog = ScopeReviewDialog(owner, bridge, TICKET)
+        dialog.show()
+        dialog.load()
+        self.app.processEvents()
+        self.assertIn(SHA, dialog.fields["included_scope"].toPlainText())
+        self.assertIn("No target execution", dialog.fields["prohibited_methods"].toPlainText())
+        self.assertEqual(dialog.fields["technical_owner"].text(), "")
+        self.assertEqual(dialog.fields["owner_authority_basis"].toPlainText(), "")
+        self.assertEqual(dialog.fields["owner_permission_reference"].text(), "")
+        self.assertEqual(dialog.decision.currentData(), "scope_draft")
+        self.assertFalse(dialog.confirm.isChecked())
+        dialog.fields["included_scope"].setPlainText("Operator-specific reviewed scope")
+        dialog.confirm.setChecked(True)
+        dialog.apply_read_only_template()
+        self.assertEqual(dialog.fields["included_scope"].toPlainText(),
+                         "Operator-specific reviewed scope")
+        self.assertFalse(dialog.confirm.isChecked())
+        self.assertEqual(len(bridge.operations), 1)
+        dialog.close()
+        owner.close()
+
     def test_verified_save_closes_only_this_form_and_notifies_ticket(self):
         owner = Owner()
         bridge = SavingBridge({
