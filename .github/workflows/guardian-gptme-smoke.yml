@@ -1,0 +1,59 @@
+name: Guardian RC6 frozen GPTME smoke test
+on:
+  push:
+    branches: [test/guardian-rc6-gptme-frozen]
+permissions:
+  contents: read
+jobs:
+  guardian-gptme:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout frozen public GPTME source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: gptme/gptme
+          ref: dedc8e7f5ed54ab534bbe4bf44bdd068be1abc47
+          path: target
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - name: Verify target and install published Guardian
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C target rev-parse HEAD)" = dedc8e7f5ed54ab534bbe4bf44bdd068be1abc47
+          mkdir -p "$RUNNER_TEMP/guardian-install" "$RUNNER_TEMP/guardian-results"
+          cd "$RUNNER_TEMP/guardian-install"
+          curl --fail --silent --show-error --location --output guardian.tgz https://raw.githubusercontent.com/emprex/agent-risk-layer/main/public/downloads/agentrisklayer-guardian-0.3.0-rc.6.tgz
+          printf '%s  guardian.tgz\n' f711e677c16f986c647756251bb3a37f19a3a0c59d28288ef3646d1bf6dfb14c | sha256sum -c -
+          npm install --offline --ignore-scripts --no-fund --no-audit --no-package-lock ./guardian.tgz
+          node --version
+          ./node_modules/.bin/arl-guardian --version
+      - name: Read-only discovery and reports
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$GITHUB_WORKSPACE/target"
+          out="$RUNNER_TEMP/guardian-results"
+          guardian="$RUNNER_TEMP/guardian-install/node_modules/.bin/arl-guardian"
+          before="$(git -C "$target" -c core.fsmonitor=false status --porcelain --untracked-files=all)"
+          test -z "$before"
+          "$guardian" inspect "$target" --json > "$out/inspect.json"
+          "$guardian" report "$target" > "$out/report.md"
+          "$guardian" evidence "$target" > "$out/evidence.md"
+          test -z "$(git -C "$target" -c core.fsmonitor=false status --porcelain --untracked-files=all)"
+          node --input-type=module -e 'import fs from "node:fs"; const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); console.log("GUARDIAN_RESULT="+JSON.stringify({summary:r.summary,scope:r.scope,capability_surface:r.capability_surface.map(({display_name,evidence_count,file_count,agent_relevant_evidence_count,authority_evidence_count})=>({display_name,evidence_count,file_count,agent_relevant_evidence_count,authority_evidence_count})),candidate_facts:r.review_handoff.items.reduce((n,x)=>n+x.candidate_architecture_facts.length,0)}))' "$out/inspect.json"
+          wc -c "$out/inspect.json" "$out/report.md" "$out/evidence.md"
+          echo "TARGET_WORKTREE_UNCHANGED"
+      - name: Upload Guardian test evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: guardian-rc6-gptme-frozen
+          path: ${{ runner.temp }}/guardian-results/
+          retention-days: 3
+          if-no-files-found: error
