@@ -2906,6 +2906,9 @@ class EnkyronWindow(QMainWindow):
 
     def set_local_mail_read(self, mailbox, thread_id, unread):
         """Persist confirmed read status in NEMORYTH; keep reader/draft intact."""
+        if (os.environ.get("ENKYRON_UAT_DATABASE") == "enkyron_uat_enk06"
+                and os.environ.get("ENKYRON_UAT_GUARD") == "ENK06_SYNTHETIC_ONLY"):
+            return
         def received(data, error):
             if (error or not isinstance(data, dict)
                     or data.get("unread") is not bool(unread)):
