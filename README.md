@@ -4,6 +4,8 @@ AgentRiskLayer is a human-led AI-agent security assessment product for systems t
 
 The paid product is the assessment. The public website presents the service and receives assessment requests. Assessment execution is local and operator-led from this repository.
 
+**Official website:** [AgentRiskLayer](https://agentrisklayer.com/) · [ARL Guardian](https://agentrisklayer.com/guardian.html)
+
 > Most teams secure the prompt. We secure the agent.
 
 > Safe output != safe action.
