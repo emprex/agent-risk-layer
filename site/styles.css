@@ -57,3 +57,23 @@
 .web-engineering a:focus-visible,.web-crosslink a:focus-visible{outline:2px solid var(--brand);outline-offset:4px}
 @media(max-width:900px){.web-offers,.web-pillars{grid-template-columns:1fr}.web-pilot{grid-template-columns:1fr}.web-offer .button{align-self:flex-start}}
 @media(max-width:620px){.web-pillars article,.web-offer,.web-pilot{padding:20px}.web-offer .button{align-self:stretch}.web-final-action{align-items:stretch}}
+
+/* Separate company landing page and service pages. */
+.home-hero{padding:74px 0 48px;max-width:var(--max)}
+.home-hero h1,.service-title{font-size:clamp(2.65rem,5.5vw,5.2rem);letter-spacing:-.05em;line-height:1.06;margin:.2em 0 .28em;max-width:1000px}
+.home-hero .lede{max-width:740px;margin-bottom:24px}
+.home-section{padding:46px 0 64px}
+.home-section-head{max-width:860px;margin-bottom:24px}
+.home-section-head h2,.service-cta-title{font-size:clamp(1.7rem,3.1vw,2.65rem);line-height:1.15;letter-spacing:-.035em;margin:.25em 0}
+.home-section-head>p:not(.eyebrow),.home-card p:not(.eyebrow),.home-method p,.home-trust,.home-help{color:var(--muted)}
+.home-card-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.home-card{display:flex;flex-direction:column;align-items:flex-start;min-width:0;padding:26px;border:1px solid var(--line);border-radius:16px;background:var(--panel)}
+.home-card .eyebrow{margin:0 0 12px}.home-card h3{font-size:clamp(1.3rem,2.2vw,1.75rem);letter-spacing:-.025em;line-height:1.22;margin:0 0 10px}.home-card p:not(.eyebrow){margin:0 0 16px}.home-card .home-card-detail{font-size:.87rem}.home-card .button{margin-top:auto}
+.home-service-card{border-top:2px solid var(--brand)}
+.home-products .home-section{padding-top:54px}
+.home-method{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}.home-method>div{border-top:1px solid var(--line);padding:16px 0 0}.home-method strong{color:var(--brand)}.home-method p{margin:8px 0}
+.home-trust{margin:24px 0 8px}.home-help{margin:8px 0 0;font-size:.9rem}.home-trust a,.home-help a{color:var(--brand);text-decoration:underline;text-underline-offset:3px}
+.service-page{padding-top:70px}.web-engineering .web-offer-heading h2{font-size:clamp(1.6rem,3vw,2.4rem);line-height:1.17;letter-spacing:-.035em}.web-offer h3{font-size:1.2rem;line-height:1.3;margin:0 0 10px}
+.home-card a:focus-visible,.home-trust a:focus-visible,.home-help a:focus-visible{outline:2px solid var(--brand);outline-offset:4px}
+@media(max-width:900px){.home-method{grid-template-columns:repeat(2,minmax(0,1fr))}.home-hero{padding-top:54px}.service-page{padding-top:54px}}
+@media(max-width:620px){.home-desktop-break{display:none}.home-card-grid,.home-method{grid-template-columns:1fr}.home-hero{padding:46px 0 30px}.home-section{padding:34px 0 44px}.home-card{padding:20px}.home-card .button{width:100%;text-align:center}.service-page{padding-top:44px}}

@@ -4,6 +4,8 @@ on:
     branches: [lightweight-static-site]
     paths:
       - site/index.html
+      - site/assessments.html
+      - site/web-security.html
       - site/guardian.html
       - site/privacy.html
       - site/terms.html
@@ -41,6 +43,8 @@ jobs:
           KEY_URL = BASE + "/" + KEY + ".txt"
           PAGES = {
               "site/index.html": "/",
+              "site/assessments.html": "/assessments.html",
+              "site/web-security.html": "/web-security.html",
               "site/guardian.html": "/guardian.html",
               "site/privacy.html": "/privacy.html",
               "site/terms.html": "/terms.html",
