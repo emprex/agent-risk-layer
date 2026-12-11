@@ -25,33 +25,22 @@
   <section class="shell home-hero" aria-labelledby="research-title">
     <p class="eyebrow">AgentRiskLayer Research</p>
     <h1 id="research-title">Independent security research.</h1>
-    <p class="lede">We investigate how intelligent systems, emerging cryptographic technologies and security controls behave in practice. Our research is grounded in reproducible experiments, documented evidence and explicit limitations.</p>
-    <div class="trustline"><span>Experimental research</span><span>Evidence-led analysis</span><span>Transparent limitations</span></div>
+    <p class="lede">Research in AI agent security, post-quantum cryptography and digital evidence.</p>
   </section>
   <section class="shell home-section" id="current-research" aria-labelledby="current-research-title">
-    <div class="home-section-head"><p class="eyebrow">Current research programme</p><h2 id="current-research-title">Post-quantum cryptography</h2><p>Understanding the practical implications of quantum-resistant cryptography for secure communications and system design.</p></div>
+    <div class="home-section-head"><h2 id="current-research-title">Post-quantum cryptography</h2></div>
     <article class="case-study" id="arl-pqc-001">
       <div class="research-feature">
         <div>
-          <p class="eyebrow">ARL-PQC-001 &middot; Working paper &middot; Research in progress</p>
+          <p class="eyebrow">ARL-PQC-001 &middot; Working paper</p>
           <h3 class="research-feature-title">Understanding Post-Quantum Cryptography</h3>
           <p><strong>From Modular Arithmetic to Computational Hardness</strong></p>
-          <p class="case-date">Guillaume Strohecker &middot; AgentRiskLayer Ltd &middot; Version 0.9.2 &middot; Public release: <time datetime="2026-12-11">11 December 2026</time></p>
-          <p>This independent mathematical and experimental study investigates the foundations underlying ML-KEM-768 and ML-DSA-65. From modular equations and noisy systems to Gaussian elimination, finite-field rank and computational complexity, follow the research through worked examples, mathematical derivations and recorded Python experiments.</p>
-          <div class="actions"><a class="button" href="/research/post-quantum-cryptography.html">Read the working paper online</a><a class="button ghost" href="/research/pqc-chapter-11.html">Read Chapter 11</a></div>
-          <p class="research-reading-note">11 chapters &middot; Full online reading edition &middot; No downloads or registration required.</p>
+          <p class="case-date">Guillaume Strohecker &middot; Version 0.9.2 &middot; <time datetime="2026-12-11">11 December 2026</time></p>
+          <p>What makes a cryptographic secret difficult to recover when the algorithm and public information are known? This study explores the mathematical foundations of ML-KEM and ML-DSA through worked examples and Python experiments.</p>
+          <div class="actions"><a class="button" href="/research/post-quantum-cryptography.html">Read the publication</a></div>
         </div>
         <figure class="research-feature-figure"><img src="/research/assets/cell-000-illustration-1.png" alt="Two-dimensional lattice and fundamental parallelogram, original research illustration" width="984" height="451"><figcaption>Illustration from the original manuscript</figcaption></figure>
       </div>
-      <div class="case-method">
-        <div><h3>Established results</h3><p>The worked noisy-system example reduces the candidate set from 121 to 33, 9, 2 and 1 under successive observations. Chapter 11 derives q<sup>n−r</sup> solutions for a consistent unrestricted n-variable system of rank r over a prime field of size q, and the dense forward-update count 2(n<sup>3</sup>−n)/3 for the stated full-rank square-system model.</p></div>
-        <div><h3>Computational verification</h3><p>On 11 December 2026, all 21 code cells executed in a fresh local Python kernel. EXP-MATH-007 passed 12 fixed solver cases, 729 exhaustive systems over F<sub>3</sub> and 256 over F<sub>2</sub>, and rejected four invalid moduli. EXP-MATH-008 matched the predicted counted operations and recovered the chosen secret in eight tested dimensions. Counts are not wall-clock benchmarks.</p></div>
-      </div>
-      <h3>Explore the complete manuscript</h3>
-      <p>Read every chapter directly in your browser, including the original illustrations, mathematical expressions, worked exercises, solutions, Python source code and recorded experiment outputs. Use the chapter navigation to move through the research at your own pace. The online edition does not execute the notebook or require you to install anything.</p>
-      <p><a href="/research/pqc-methodology.html">Research methodology</a> &middot; <a href="/research/pqc-references.html">Revision record and references</a></p>
-      <p class="case-limit"><strong>Research boundary:</strong> Part I is still in progress. The next chapter covers probability and error distributions, followed by norms, distances, linear combinations and bases. Lattice-based cryptography and the detailed study of ML-KEM and ML-DSA remain planned within this manuscript. These finite mathematical experiments are not cryptanalysis of the standardised algorithms, a cryptographic security proof or an implementation-security assessment. The notebook has not been independently peer-reviewed.</p>
-      <p class="fineprint">Primary references: <a href="https://doi.org/10.6028/NIST.FIPS.203">NIST FIPS 203</a>, <a href="https://doi.org/10.6028/NIST.FIPS.204">NIST FIPS 204</a> and <a href="https://doi.org/10.1145/1060590.1060603">Regev, Learning With Errors (2005)</a>.</p>
     </article>
   </section>
   <section class="band" id="technical-notes"><div class="shell home-section" aria-labelledby="technical-notes-title">
