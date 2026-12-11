@@ -44,15 +44,29 @@
   </section>
   <section class="shell home-section" id="current-research" aria-labelledby="current-research-title">
     <div class="home-section-head"><p class="eyebrow">Current research programme</p><h2 id="current-research-title">Post-quantum cryptography</h2><p>Understanding the practical implications of quantum-resistant cryptography for secure communications and system design.</p></div>
-    <article class="case-study">
-      <p class="eyebrow">Research in progress &middot; December 2026</p>
-      <h3>ML-KEM, ML-DSA and hybrid TLS 1.3: an experimental study</h3>
-      <p>Our laboratory study examines key establishment, digital signatures and hybrid TLS negotiation in a controlled Linux environment. It explores the mathematical assumptions behind the algorithms, implementation behaviour, interoperability and the practical costs of post-quantum adoption.</p>
-      <div class="case-method">
-        <div><h3>Research questions</h3><p>How do ML-KEM and ML-DSA behave during normal and altered exchanges? What changes when post-quantum algorithms are integrated into TLS? Which security properties can be observed experimentally?</p></div>
-        <div><h3>Method</h3><p>Controlled experiments with documented software versions, test conditions and measurements. Implementation observations are distinguished from mathematical security arguments.</p></div>
+    <article class="case-study" id="arl-pqc-001">
+      <p class="eyebrow">ARL-PQC-001 &middot; Working paper &middot; Research in progress</p>
+      <h3>Understanding Post-Quantum Cryptography</h3>
+      <p><strong>From Modular Arithmetic to Computational Hardness</strong></p>
+      <p class="case-date">Guillaume Strohecker &middot; AgentRiskLayer Ltd &middot; Notebook revision 0.9.2, <time datetime="2026-12-07">7 December 2026</time> &middot; Public release: <time datetime="2026-12-11">11 December 2026</time></p>
+      <h3>Abstract</h3>
+      <p>This independent mathematical and experimental study investigates the foundations underlying ML-KEM-768 and ML-DSA-65. The current revision develops modular arithmetic, noisy modular systems, secret identifiability, Gaussian elimination, finite-field rank and algorithmic complexity. Mathematical derivations, worked examples and executable Python checks distinguish the number of compatible secrets from the cost of a specified recovery algorithm.</p>
+      <div class="case-metrics" aria-label="Scope and verification of notebook revision 0.9.2">
+        <div class="case-metric"><strong>11</strong><span>Chapters recorded</span></div>
+        <div class="case-metric"><strong>21</strong><span>Code cells executed</span></div>
+        <div class="case-metric"><strong>985</strong><span>Exhaustive small-system checks</span></div>
+        <div class="case-metric"><strong>8</strong><span>Dimensions checked in operation-count experiment</span></div>
       </div>
-      <p class="case-limit"><strong>Publication status:</strong> work in progress. A working paper and supporting experimental material will be listed here after review. No cryptographic security proof, customer assessment or certification is claimed.</p>
+      <div class="case-method">
+        <div><h3>Established results</h3><p>The worked noisy-system example reduces the candidate set from 121 to 33, 9, 2 and 1 under successive observations. Chapter 11 derives q<sup>n−r</sup> solutions for a consistent unrestricted n-variable system of rank r over a prime field of size q, and the dense forward-update count 2(n<sup>3</sup>−n)/3 for the stated full-rank square-system model.</p></div>
+        <div><h3>Computational verification</h3><p>On 11 December 2026, all 21 code cells executed in a fresh local Python kernel. EXP-MATH-007 passed 12 fixed solver cases, 729 exhaustive systems over F<sub>3</sub> and 256 over F<sub>2</sub>, and rejected four invalid moduli. EXP-MATH-008 matched the predicted counted operations and recovered the chosen secret in eight tested dimensions. Counts are not wall-clock benchmarks.</p></div>
+      </div>
+      <h3>Download the original research notebook</h3>
+      <p>The complete versioned Jupyter notebook includes the manuscript through Section 11.9, equations, figures, exercises, solutions, code and recorded outputs. Run it in JupyterLab with Python and Matplotlib; interactive widgets are optional. No operational private keys or network access are needed for these mathematical experiments.</p>
+      <div class="actions"><a class="button" href="/research/Post_Quantum_Cryptography_v0.9.2.ipynb" download>Download working paper v0.9.2 (.ipynb)</a><a class="button ghost" href="/research/Post_Quantum_Cryptography_v0.9.2.ipynb.sha256" download>SHA-256 checksum</a></div>
+      <p class="fineprint" style="overflow-wrap:anywhere">Original file SHA-256: <code>2f5f441a98904290a75e52720e6f928228dcf457003939c7e0f18ab5ec9c2277</code></p>
+      <p class="case-limit"><strong>Research boundary:</strong> Part I is still in progress. The next chapter covers probability and error distributions, followed by norms, distances, linear combinations and bases. Lattice-based cryptography and the detailed study of ML-KEM and ML-DSA remain planned within this manuscript. These finite mathematical experiments are not cryptanalysis of the standardised algorithms, a cryptographic security proof or an implementation-security assessment. The notebook has not been independently peer-reviewed.</p>
+      <p class="fineprint">Primary references: <a href="https://doi.org/10.6028/NIST.FIPS.203">NIST FIPS 203</a>, <a href="https://doi.org/10.6028/NIST.FIPS.204">NIST FIPS 204</a> and <a href="https://doi.org/10.1145/1060590.1060603">Regev, Learning With Errors (2005)</a>.</p>
     </article>
   </section>
   <section class="band" id="technical-notes"><div class="shell home-section" aria-labelledby="technical-notes-title">
