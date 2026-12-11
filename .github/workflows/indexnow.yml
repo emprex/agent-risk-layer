@@ -1,0 +1,114 @@
+name: IndexNow - published static pages
+on:
+  push:
+    branches: [lightweight-static-site]
+    paths:
+      - site/index.html
+      - site/guardian.html
+      - site/privacy.html
+      - site/terms.html
+      - site/technology.html
+      - .github/workflows/indexnow.yml
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify published bytes before notifying IndexNow
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import time
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          HOST = "agentrisklayer.com"
+          BASE = "https://" + HOST
+          KEY = "9adba8a0874f43d490465f01a0015954"
+          KEY_URL = BASE + "/" + KEY + ".txt"
+          PAGES = {
+              "site/index.html": "/",
+              "site/guardian.html": "/guardian.html",
+              "site/privacy.html": "/privacy.html",
+              "site/terms.html": "/terms.html",
+              "site/technology.html": "/technology.html",
+          }
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          http = urllib.request.build_opener(NoRedirect())
+
+          def get(url):
+              request = urllib.request.Request(
+                  url, headers={"Cache-Control": "no-cache", "Accept-Encoding": "identity"}
+              )
+              try:
+                  with http.open(request, timeout=8) as response:
+                      return response.status, response.read(2 * 1024 * 1024 + 1)
+              except urllib.error.HTTPError as error:
+                  return error.code, b""
+
+          changed = set(subprocess.check_output(
+              ["git", "diff", "--name-only", "--no-renames", os.environ["BEFORE_SHA"],
+               os.environ["GITHUB_SHA"], "--", *PAGES],
+              text=True,
+          ).splitlines())
+          selected = [p for p in PAGES if p in changed]
+          # A workflow-only change validates the deployment without sending URLs.
+          verify = selected or [p for p in PAGES if Path(p).is_file()]
+          expected = {
+              p: Path(p).read_bytes() if Path(p).is_file() else None for p in verify
+          }
+          deadline = time.monotonic() + 240
+          while True:
+              try:
+                  status, body = get(KEY_URL)
+                  ready = status == 200 and body == KEY.encode()
+                  for p, content in expected.items():
+                      status, body = get(BASE + PAGES[p])
+                      matches = (status in (404, 410) if content is None
+                                 else status == 200 and body == content)
+                      ready = ready and matches
+                  if ready:
+                      break
+              except (OSError, urllib.error.URLError):
+                  pass
+              if time.monotonic() >= deadline:
+                  raise SystemExit("Live content or key does not match; no URLs submitted.")
+              time.sleep(8)
+
+          if not selected:
+              print("Validation only: public key and static pages match; no URLs submitted.")
+              raise SystemExit(0)
+
+          urls = [BASE + PAGES[p] for p in selected]
+          data = json.dumps({
+              "host": HOST,
+              "key": KEY,
+              "keyLocation": KEY_URL,
+              "urlList": urls,
+          }).encode()
+          request = urllib.request.Request(
+              "https://api.indexnow.org/indexnow", data=data, method="POST",
+              headers={"Content-Type": "application/json; charset=utf-8"},
+          )
+          with http.open(request, timeout=20) as response:
+              if response.status not in (200, 202):
+                  raise SystemExit("Unexpected IndexNow response: " + str(response.status))
+              print("IndexNow HTTP", response.status, ":", ", ".join(urls))
+          PY
