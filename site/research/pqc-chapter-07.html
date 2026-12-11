@@ -1,0 +1,322 @@
+<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>7 · Recovery from noisy modular systems | Understanding Post-Quantum Cryptography | AgentRiskLayer</title><meta name="description" content="Read AgentRiskLayer’s independent research working paper on the mathematics underlying post-quantum cryptography. Version 0.9.2, 7 · Recovery from noisy modular systems."><meta name="robots" content="index,follow"><link rel="canonical" href="https://agentrisklayer.com/research/pqc-chapter-07.html"><meta property="og:type" content="article"><meta property="og:title" content="7 · Recovery from noisy modular systems | Understanding Post-Quantum Cryptography"><meta property="og:url" content="https://agentrisklayer.com/research/pqc-chapter-07.html"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/navigation.css"><link rel="stylesheet" href="/research/reader.css"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "name": "7 · Recovery from noisy modular systems | Understanding Post-Quantum Cryptography", "url": "https://agentrisklayer.com/research/pqc-chapter-07.html", "inLanguage": "en-GB", "author": {"@type": "Person", "name": "Guillaume Strohecker", "affiliation": {"@type": "Organization", "name": "AgentRiskLayer Ltd"}}, "datePublished": "2026-12-11", "version": "0.9.2", "isPartOf": {"@type": "WebSite", "name": "AgentRiskLayer Research", "url": "https://agentrisklayer.com/research.html"}}</script></head><body><a class="skip-reader" href="#paper">Skip to publication</a><header class="arl-site-header"><div class="arl-site-shell arl-site-header-inner"><a class="arl-site-brand" href="/" aria-label="AgentRiskLayer home">AgentRiskLayer</a><nav class="arl-site-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html" aria-current="location">Research</a><a class="arl-site-cta" href="/#request">Request an assessment</a></nav></div></header><main class="reader-shell"><div class="reader-breadcrumb"><a href="/research.html">Research Centre</a> <span aria-hidden="true">/</span> <a href="/research/post-quantum-cryptography.html">ARL-PQC-001</a> <span aria-hidden="true">/</span> 7 · Recovery from noisy modular systems</div><div class="reader-layout"><aside class="reader-sidebar"><div class="reader-sidebar-inner"><p class="mini-label">ARL-PQC-001 · v0.9.2</p><p class="reader-sidebar-title">Understanding Post-Quantum Cryptography</p><nav class="chapter-nav" aria-label="Research chapters"><a  href="/research/post-quantum-cryptography.html">Overview</a><a  href="/research/pqc-methodology.html">Research methodology</a><a  href="/research/pqc-chapter-01.html">1 · Introduction</a><a  href="/research/pqc-chapter-02.html">2 · Modular arithmetic</a><a  href="/research/pqc-chapter-03.html">3 · Modular multiplicative inverse</a><a  href="/research/pqc-chapter-04.html">4 · Introducing mathematical noise</a><a  href="/research/pqc-chapter-05.html">5 · From ambiguity to computational hardness</a><a  href="/research/pqc-chapter-06.html">6 · Secret dimensions and vector representation</a><a aria-current="page" href="/research/pqc-chapter-07.html">7 · Recovery from noisy modular systems</a><a  href="/research/pqc-chapter-08.html">8 · Multiple observations and secret recovery</a><a  href="/research/pqc-chapter-09.html">9 · Preliminary conclusion and scope</a><a  href="/research/pqc-chapter-10.html">10 · Computational complexity</a><a  href="/research/pqc-chapter-11.html">11 · Algorithmic complexity</a><a  href="/research/pqc-references.html">Revisions &amp; references</a></nav></div></aside><article id="paper" class="reader-paper"><p class="paper-kicker">AgentRiskLayer Research · 7 · Recovery from noisy modular systems</p><div class="notebook-cell" data-cell="59"><h1 id="section-59-1">7 Recovery from noisy modular systems</h1><nav class="on-page" aria-label="In this chapter"><p class="mini-label">In this chapter</p><a href="#section-60-1">7.1 Public information and the recovery objective</a><a href="#section-61-1">7.2 Worked recovery by elimination</a><a href="#section-62-1">7.3 A general recovery formula</a><a href="#section-63-1">7.4 Complete candidate set and verification</a><a href="#section-64-1">7.5 Why the enumeration is complete</a><a href="#section-66-1">7.6 Computational cross-check and interpretation</a></nav>
+</div>
+<div class="notebook-cell" data-cell="60"><h3 id="section-60-1">7.1 Public information and the recovery objective</h3>
+<p>Return to the main example of Section 6.4. Forget the actual secret and errors for the purpose of the recovery calculation. We know</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>A</mi><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>2</mn></mtd><mtd><mn>5</mn></mtd></mtr><mtr><mtd><mn>4</mn></mtd><mtd><mn>2</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>,</mo><mstyle scriptlevel="0"><mspace width="2em"></mspace></mstyle><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">b</mi></mrow><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>3</mn></mtd></mtr><mtr><mtd><mn>10</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>,</mo><mstyle scriptlevel="0"><mspace width="2em"></mspace></mstyle><mi>q</mi><mo>=</mo><mn>11</mn></math></div>
+<p>The unknowns are <strong>s</strong> = (x, y) and <strong>e</strong> = (e<sub>1</sub>, e<sub>2</sub>), with each error belonging to E = {−1, 0, 1}. The public matrix equation expands into two scalar equations:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">{</mo><mtable columnalign="left left" columnspacing="1em" rowspacing=".2em"><mtr><mtd><mn>2</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>5</mn><mo>×</mo><mi>y</mi><mo>+</mo><msub><mi>e</mi><mn>1</mn></msub><mo>≡</mo><mn>3</mn></mtd></mtr><mtr><mtd><mn>4</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>2</mn><mo>×</mo><mi>y</mi><mo>+</mo><msub><mi>e</mi><mn>2</mn></msub><mo>≡</mo><mn>10</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE" fence="true" stretchy="true" symmetric="true"></mo></mrow><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>There are 121 unrestricted secret pairs and 9 allowed error pairs. Our objective is to find every secret that is consistent with both observations. A candidate is called <strong>feasible</strong> if at least one allowed error vector makes the equations true. A feasible candidate is not necessarily the original secret. No probability distribution or additional observation is assumed in this recovery model.</p>
+</div>
+<div class="notebook-cell" data-cell="61"><h3 id="section-61-1">7.2 Worked recovery by elimination</h3>
+<p>Choose the first error hypothesis e<sub>1</sub> = e<sub>2</sub> = 0. We are not assuming it is true; we are examining what secret would be consistent with it. With these errors the two equations become</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">{</mo><mtable columnalign="left left" columnspacing="1em" rowspacing=".2em"><mtr><mtd><mn>2</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>5</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mn>3</mn></mtd></mtr><mtr><mtd><mn>4</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>2</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mn>10</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE" fence="true" stretchy="true" symmetric="true"></mo></mrow><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>We need to find two unknowns. The elimination method combines the equations so that one unknown disappears. The second equation has coefficient 4 in front of x. If we multiply the first equation by −2, its coefficient of x becomes −4 and the two terms will cancel when added.</p>
+<p><strong>Step 1. Multiply the first equation by</strong> −2<strong>.</strong></p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mo>−</mo><mn>4</mn><mo>×</mo><mi>x</mi><mo>−</mo><mn>10</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mo>−</mo><mn>6</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p><strong>Step 2. Add the second equation.</strong></p>
+<p>Every line below is a congruence modulo 11:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mo>−</mo><mn>4</mn><mo>×</mo><mi>x</mi><mo>−</mo><mn>10</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mo>−</mo><mn>6</mn></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>4</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>2</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mn>10</mn></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>0</mn><mo>−</mo><mn>8</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mn>4</mn></math></div>
+<p>The x terms cancel. We are left with one equation for y alone.</p>
+<p><strong>Step 3. Solve for</strong> y<strong>.</strong></p>
+<p>The coefficient −8 is congruent to 3 modulo 11, since −8 + 11 = 3. So</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>3</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mn>4</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>The inverse of 3 modulo 11 is 4. Multiplying both sides by 4 gives</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>12</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mn>16</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>Reduce the coefficient 12 to 1 and the result 16 to 5. Thus y ≡ 5 (mod 11).</p>
+<p><strong>Step 4. Substitute</strong> y = 5 <strong>into the first equation.</strong></p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>2</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>5</mn><mo>×</mo><mn>5</mn><mo>≡</mo><mn>3</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>2</mn><mo>×</mo><mi>x</mi><mo>≡</mo><mn>3</mn><mo>−</mo><mn>25</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>2</mn><mo>×</mo><mi>x</mi><mo>≡</mo><mo>−</mo><mn>22</mn><mo>≡</mo><mn>0</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>The inverse of 2 modulo 11 is 6, so x ≡ 6 × 0 ≡ 0 (mod 11). Our candidate is (x, y) = (0, 5).</p>
+<p><strong>Step 5. Check both original public results.</strong></p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>A</mi><mo>×</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>0</mn></mtd></mtr><mtr><mtd><mn>5</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>+</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>0</mn></mtd></mtr><mtr><mtd><mn>0</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>25</mn></mtd></mtr><mtr><mtd><mn>10</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>≡</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>3</mn></mtd></mtr><mtr><mtd><mn>10</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>The candidate is valid for the chosen error hypothesis. It is not the original secret (3, 4), even though it reproduces the public data exactly modulo 11. The observer cannot discard it using the two observations alone.</p>
+</div>
+<div class="notebook-cell" data-cell="62"><h3 id="section-62-1">7.3 A general recovery formula</h3>
+<p>Repeating the entire elimination for each of the nine possible errors would be unnecessary. We can perform the elimination once with the error values left as symbols. First subtract the errors from the public results:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">{</mo><mtable columnalign="left left" columnspacing="1em" rowspacing=".2em"><mtr><mtd><mn>2</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>5</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mn>3</mn><mo>−</mo><msub><mi>e</mi><mn>1</mn></msub></mtd></mtr><mtr><mtd><mn>4</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>2</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mn>10</mn><mo>−</mo><msub><mi>e</mi><mn>2</mn></msub></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE" fence="true" stretchy="true" symmetric="true"></mo></mrow><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>Be careful about signs. If e<sub>1</sub> = −1, then 3 −e<sub>1</sub> = 3 −(−1) = 4, not 2.</p>
+<p><strong>Step 1. Multiply the first equation by</strong> −2 <strong>and add the second.</strong></p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mo>−</mo><mn>4</mn><mo>×</mo><mi>x</mi><mo>−</mo><mn>10</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mo>−</mo><mn>6</mn><mo>+</mo><mn>2</mn><mo>×</mo><msub><mi>e</mi><mrow data-mjx-texclass="ORD"><mn>1</mn></mrow></msub><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>4</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>2</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mn>10</mn><mo>−</mo><msub><mi>e</mi><mrow data-mjx-texclass="ORD"><mn>2</mn></mrow></msub><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>Adding gives</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mo>−</mo><mn>8</mn><mo>×</mo><mi>y</mi><mo>≡</mo><mn>4</mn><mo>+</mo><mn>2</mn><mo>×</mo><msub><mi>e</mi><mn>1</mn></msub><mo>−</mo><msub><mi>e</mi><mn>2</mn></msub><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p><strong>Step 2. Solve for</strong> y <strong>in terms of the errors.</strong></p>
+<p>Again −8 ≡ 3 (mod 11) and the inverse of 3 is 4. Therefore</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi><mo>≡</mo><mn>4</mn><mo>×</mo><mo stretchy="false">(</mo><mn>4</mn><mo>+</mo><mn>2</mn><mo>×</mo><msub><mi>e</mi><mn>1</mn></msub><mo>−</mo><msub><mi>e</mi><mn>2</mn></msub><mo stretchy="false">)</mo><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi><mo>≡</mo><mn>16</mn><mo>+</mo><mn>8</mn><mo>×</mo><msub><mi>e</mi><mn>1</mn></msub><mo>−</mo><mn>4</mn><mo>×</mo><msub><mi>e</mi><mn>2</mn></msub><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi><mo>≡</mo><mn>5</mn><mo>−</mo><mn>3</mn><mo>×</mo><msub><mi>e</mi><mn>1</mn></msub><mo>−</mo><mn>4</mn><mo>×</mo><msub><mi>e</mi><mn>2</mn></msub><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>In the last line we reduced 16 to 5 and 8 to −3. Both reductions preserve congruence modulo 11. We use the shorter signed coefficient to simplify the formula.</p>
+<p><strong>Step 3. Substitute the formula for</strong> y <strong>to find</strong> x<strong>.</strong></p>
+<p>From the first equation, 2 × x ≡ 3 −e<sub>1</sub> −5 × y (mod 11). Multiply by the inverse of 2, which is 6:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>≡</mo><mn>6</mn><mo>×</mo><mo stretchy="false">(</mo><mn>3</mn><mo>−</mo><msub><mi>e</mi><mn>1</mn></msub><mo>−</mo><mn>5</mn><mo>×</mo><mi>y</mi><mo stretchy="false">)</mo><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>≡</mo><mn>6</mn><mo>×</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mn>3</mn><mo>−</mo><msub><mi>e</mi><mn>1</mn></msub><mo>−</mo><mn>5</mn><mo>×</mo><mo stretchy="false">(</mo><mn>5</mn><mo>−</mo><mn>3</mn><mo>×</mo><msub><mi>e</mi><mn>1</mn></msub><mo>−</mo><mn>4</mn><mo>×</mo><msub><mi>e</mi><mn>2</mn></msub><mo stretchy="false">)</mo><mo data-mjx-texclass="CLOSE">)</mo></mrow><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>≡</mo><mn>6</mn><mo>×</mo><mo stretchy="false">(</mo><mo>−</mo><mn>22</mn><mo>+</mo><mn>14</mn><mo>×</mo><msub><mi>e</mi><mn>1</mn></msub><mo>+</mo><mn>20</mn><mo>×</mo><msub><mi>e</mi><mn>2</mn></msub><mo stretchy="false">)</mo><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>≡</mo><mo>−</mo><mn>132</mn><mo>+</mo><mn>84</mn><mo>×</mo><msub><mi>e</mi><mn>1</mn></msub><mo>+</mo><mn>120</mn><mo>×</mo><msub><mi>e</mi><mn>2</mn></msub><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>≡</mo><mo>−</mo><mn>4</mn><mo>×</mo><msub><mi>e</mi><mn>1</mn></msub><mo>−</mo><msub><mi>e</mi><mn>2</mn></msub><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>The last line follows because −132 ≡ 0, 84 ≡ −4 and 120 ≡ −1 modulo 11. We now have the two reusable formulas:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>≡</mo><mo>−</mo><mn>4</mn><mo>×</mo><msub><mi>e</mi><mn>1</mn></msub><mo>−</mo><msub><mi>e</mi><mn>2</mn></msub><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi><mo>≡</mo><mn>5</mn><mo>−</mo><mn>3</mn><mo>×</mo><msub><mi>e</mi><mn>1</mn></msub><mo>−</mo><mn>4</mn><mo>×</mo><msub><mi>e</mi><mn>2</mn></msub><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>For example, if we hypothesise (e<sub>1</sub>, e<sub>2</sub>) = (−1, 1), then</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>≡</mo><mo>−</mo><mn>4</mn><mo>×</mo><mo stretchy="false">(</mo><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo>−</mo><mn>1</mn><mo>≡</mo><mn>3</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi><mo>≡</mo><mn>5</mn><mo>−</mo><mn>3</mn><mo>×</mo><mo stretchy="false">(</mo><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo>−</mo><mn>4</mn><mo>×</mo><mn>1</mn><mo>≡</mo><mn>4</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>This hypothesis reproduces the original secret. But other hypotheses also produce valid candidates, as the next table shows.</p>
+</div>
+<div class="notebook-cell" data-cell="63"><h3 id="section-63-1">7.4 Complete candidate set and verification</h3>
+<p>For each of the nine possible error pairs, use the formulas above and write the canonical residues of x and y. The last column shows the exact integer vector before modular reduction.</p>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th>Hypothesis</th>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>e</mi><mn>1</mn></msub></math></th>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>e</mi><mn>2</mn></msub></math></th>
+<th>Secret <math xmlns="http://www.w3.org/1998/Math/MathML"><mo stretchy="false">(</mo><mi>x</mi><mo>,</mo><mi>y</mi><mo stretchy="false">)</mo></math></th>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>A</mi><mo>×</mo><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">s</mi></mrow><mo>+</mo><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">e</mi></mrow></math></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>-1</td>
+<td>-1</td>
+<td>(5, 1)</td>
+<td>(14, 21)</td>
+</tr>
+<tr>
+<td>2</td>
+<td>-1</td>
+<td>0</td>
+<td>(4, 8)</td>
+<td>(47, 32)</td>
+</tr>
+<tr>
+<td>3</td>
+<td>-1</td>
+<td>1</td>
+<td>(3, 4)</td>
+<td>(25, 21)</td>
+</tr>
+<tr>
+<td>4</td>
+<td>0</td>
+<td>-1</td>
+<td>(1, 9)</td>
+<td>(47, 21)</td>
+</tr>
+<tr>
+<td>5</td>
+<td>0</td>
+<td>0</td>
+<td>(0, 5)</td>
+<td>(25, 10)</td>
+</tr>
+<tr>
+<td>6</td>
+<td>0</td>
+<td>1</td>
+<td>(10, 1)</td>
+<td>(25, 43)</td>
+</tr>
+<tr>
+<td>7</td>
+<td>1</td>
+<td>-1</td>
+<td>(8, 6)</td>
+<td>(47, 43)</td>
+</tr>
+<tr>
+<td>8</td>
+<td>1</td>
+<td>0</td>
+<td>(7, 2)</td>
+<td>(25, 32)</td>
+</tr>
+<tr>
+<td>9</td>
+<td>1</td>
+<td>1</td>
+<td>(6, 9)</td>
+<td>(58, 43)</td>
+</tr>
+</tbody>
+</table></div>
+<p>Table 5. All permitted error hypotheses, with the corresponding secret candidate and unreduced verification vector.</p>
+<p>For example, hypothesis 2 gives (x, y) = (4, 8) and (e<sub>1</sub>, e<sub>2</sub>) = (−1, 0). The verification is</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>2</mn><mo>×</mo><mn>4</mn><mo>+</mo><mn>5</mn><mo>×</mo><mn>8</mn><mo>−</mo><mn>1</mn></mtd></mtr><mtr><mtd><mn>4</mn><mo>×</mo><mn>4</mn><mo>+</mo><mn>2</mn><mo>×</mo><mn>8</mn><mo>+</mo><mn>0</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>47</mn></mtd></mtr><mtr><mtd><mn>32</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow></math></div>
+<p>Since 47 = 4 × 11 + 3 and 32 = 2 × 11 + 10, the result reduces to (3, 10), the required public vector. Every row of the table has the same property. Hypothesis 3 happens to reproduce the original secret; without more information the observer has no reason to select that row as uniquely correct.</p>
+<p><img alt="Figure 1: nine feasible secrets" decoding="async" loading="lazy" src="/research/assets/cell-062-illustration-1.png"/></p>
+<p>Figure 1. Nine feasible secrets among 121 canonical pairs. Blue marks the other feasible candidates; green marks the original secret, known only to the designer. This coordinate grid is not yet an LWE attack lattice.</p>
+</div>
+<div class="notebook-cell" data-cell="64"><h3 id="section-64-1">7.5 Why the enumeration is complete</h3>
+<p>We have found nine candidates, but how do we know we did not miss another one? We need to establish that each allowed error vector has exactly one corresponding secret. We do that by showing that our matrix is invertible.</p>
+<p>A square matrix is invertible if it has an inverse matrix which reverses its multiplication. The identity matrix is the matrix equivalent of the number 1:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>I</mi><mn>2</mn></msub><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>1</mn></mtd><mtd><mn>0</mn></mtd></mtr><mtr><mtd><mn>0</mn></mtd><mtd><mn>1</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow></math></div>
+<p>For any two-coordinate column, multiplying by I<sub>2</sub> leaves it unchanged. For example,</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>I</mi><mn>2</mn></msub><mo>×</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mi>x</mi></mtd></mtr><mtr><mtd><mi>y</mi></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>1</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>0</mn><mo>×</mo><mi>y</mi></mtd></mtr><mtr><mtd><mn>0</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>1</mn><mo>×</mo><mi>y</mi></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mi>x</mi></mtd></mtr><mtr><mtd><mi>y</mi></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow></math></div>
+<p>The inverse of A, written A<sup>−1</sup>, satisfies A<sup>−1</sup> × A ≡ A × A<sup>−1</sup> ≡ I<sub>2</sub> (mod 11). In a prime-modulus arithmetic system, also called a finite field, a square matrix is invertible if and only if its determinant is nonzero modulo the prime. A field is an arithmetic system supporting addition, subtraction, multiplication and division by nonzero elements under the usual field laws. For prime moduli, our proof in Section 3.4 established the required existence of nonzero multiplicative inverses.</p>
+<p>For a two-by-two matrix the determinant is defined as</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mo data-mjx-texclass="OP" movablelimits="true">det</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr><mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>=</mo><mi>a</mi><mo>×</mo><mi>d</mi><mo>−</mo><mi>b</mi><mo>×</mo><mi>c</mi></math></div>
+<p>In our example,</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mo data-mjx-texclass="OP" movablelimits="true">det</mo><mi>A</mi><mo>=</mo><mn>2</mn><mo>×</mo><mn>2</mn><mo>−</mo><mn>5</mn><mo>×</mo><mn>4</mn><mo>=</mo><mn>4</mn><mo>−</mo><mn>20</mn><mo>=</mo><mo>−</mo><mn>16</mn><mo>≡</mo><mn>6</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>The determinant has residue 6, whose inverse is 2, because 6 × 2 = 12 ≡ 1 (mod 11). For a two-by-two matrix with invertible determinant, the inverse is calculated by exchanging the diagonal entries, negating the other two entries, and multiplying every entry by the modular inverse of the determinant:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>A</mi><mrow data-mjx-texclass="ORD"><mo>−</mo><mn>1</mn></mrow></msup><mo>≡</mo><mn>2</mn><mo>×</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>2</mn></mtd><mtd><mo>−</mo><mn>5</mn></mtd></mtr><mtr><mtd><mo>−</mo><mn>4</mn></mtd><mtd><mn>2</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>≡</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>4</mn></mtd><mtd><mn>1</mn></mtd></mtr><mtr><mtd><mn>3</mn></mtd><mtd><mn>4</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>Why does that rule work? Multiplying a two-by-two matrix by the exchanged-and-negated matrix produces the determinant on both diagonal entries and zero elsewhere; multiplying by its inverse gives the identity. In our particular case, we can check the result directly:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>A</mi><mo>×</mo><msup><mi>A</mi><mrow data-mjx-texclass="ORD"><mo>−</mo><mn>1</mn></mrow></msup><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>23</mn></mtd><mtd><mn>22</mn></mtd></mtr><mtr><mtd><mn>22</mn></mtd><mtd><mn>12</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>≡</mo><msub><mi>I</mi><mn>2</mn></msub><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>The same product in the reverse order also reduces to the identity:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>A</mi><mrow data-mjx-texclass="ORD"><mo>−</mo><mn>1</mn></mrow></msup><mo>×</mo><mi>A</mi><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>12</mn></mtd><mtd><mn>22</mn></mtd></mtr><mtr><mtd><mn>22</mn></mtd><mtd><mn>23</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>≡</mo><msub><mi>I</mi><mn>2</mn></msub><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>For any fixed error vector, subtract it and multiply by the inverse:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">s</mi></mrow><mo>≡</mo><msup><mi>A</mi><mrow data-mjx-texclass="ORD"><mo>−</mo><mn>1</mn></mrow></msup><mo>×</mo><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">b</mi></mrow><mo>−</mo><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">e</mi></mrow><mo stretchy="false">)</mo><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>This formula determines exactly one canonical secret. Distinct allowed error vectors are also distinct modulo 11. If two different errors produced the same secret, subtracting their two public equations would give congruent errors, a contradiction. Therefore the nine allowed error vectors produce nine different secrets. We have not missed any. The remaining 121 −9 = 112 secret pairs are incompatible.</p>
+<p>The conclusion depends on the chosen invertible square matrix and unrestricted secret space. It does not give a general candidate-count formula for arbitrary rectangular systems or real LWE instances.</p>
+</div>
+<div class="notebook-cell" data-cell="65"><h4 id="section-65-1">Exercise 6. Recovering the alternative example</h4>
+<p>Return to the public data from Exercise 5:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>A</mi><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>3</mn></mtd><mtd><mn>1</mn></mtd></mtr><mtr><mtd><mn>2</mn></mtd><mtd><mn>4</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>,</mo><mstyle scriptlevel="0"><mspace width="2em"></mspace></mstyle><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">b</mi></mrow><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>10</mn></mtd></mtr><mtr><mtd><mn>4</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>,</mo><mstyle scriptlevel="0"><mspace width="2em"></mspace></mstyle><mi>q</mi><mo>=</mo><mn>11</mn></math></div>
+<p>Find the determinant, check invertibility, solve for the zero-error candidate by elimination, and derive general formulas for x, y in terms of u = e<sub>1</sub> and v = e<sub>2</sub>. List all nine candidates and locate the original secret.</p>
+<p><strong>Worked solution.</strong> The determinant is 3 × 4 −1 × 2 = 10, whose inverse is 10 modulo 11 because 10 × 10 = 100 = 9 × 11 + 1. The matrix is invertible. With zero errors the equations are 3 × x + y ≡ 10 and 2 × x + 4 × y ≡ 4, both modulo 11. The first gives y ≡ 10 −3 × x. Substitute it into the second:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>2</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>4</mn><mo>×</mo><mo stretchy="false">(</mo><mn>10</mn><mo>−</mo><mn>3</mn><mo>×</mo><mi>x</mi><mo stretchy="false">)</mo><mo>≡</mo><mn>4</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mo>−</mo><mn>10</mn><mo>×</mo><mi>x</mi><mo>≡</mo><mo>−</mo><mn>36</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>≡</mo><mn>8</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>The last step uses −10 ≡ 1 and −36 ≡ 8 modulo 11. Then y ≡ 10 −3 × 8 ≡ −14 ≡ 8 (mod 11). The zero-error candidate is (8, 8).</p>
+<p>For the general errors, the first equation yields y ≡ 10 −u −3 × x (mod 11). The second is 2 × x + 4 × y ≡ 4 −v (mod 11). Substitution gives</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>2</mn><mo>×</mo><mi>x</mi><mo>+</mo><mn>4</mn><mo>×</mo><mo stretchy="false">(</mo><mn>10</mn><mo>−</mo><mi>u</mi><mo>−</mo><mn>3</mn><mo>×</mo><mi>x</mi><mo stretchy="false">)</mo><mo>≡</mo><mn>4</mn><mo>−</mo><mi>v</mi><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mo>−</mo><mn>10</mn><mo>×</mo><mi>x</mi><mo>≡</mo><mo>−</mo><mn>36</mn><mo>+</mo><mn>4</mn><mo>×</mo><mi>u</mi><mo>−</mo><mi>v</mi><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>≡</mo><mn>8</mn><mo>+</mo><mn>4</mn><mo>×</mo><mi>u</mi><mo>−</mo><mi>v</mi><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>Substituting this expression into the first equation gives</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi><mo>≡</mo><mn>10</mn><mo>−</mo><mi>u</mi><mo>−</mo><mn>3</mn><mo>×</mo><mo stretchy="false">(</mo><mn>8</mn><mo>+</mo><mn>4</mn><mo>×</mo><mi>u</mi><mo>−</mo><mi>v</mi><mo stretchy="false">)</mo><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi><mo>≡</mo><mo>−</mo><mn>14</mn><mo>−</mo><mn>13</mn><mo>×</mo><mi>u</mi><mo>+</mo><mn>3</mn><mo>×</mo><mi>v</mi><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi><mo>≡</mo><mn>8</mn><mo>−</mo><mn>2</mn><mo>×</mo><mi>u</mi><mo>−</mo><mn>8</mn><mo>×</mo><mi>v</mi><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>Because the matrix is invertible, each error pair produces exactly one secret. The following table lists the canonical residues from these formulas.</p>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>u</mi></math></th>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>v</mi></math></th>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math></th>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi></math></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>-1</td>
+<td>-1</td>
+<td>5</td>
+<td>7</td>
+</tr>
+<tr>
+<td>-1</td>
+<td>0</td>
+<td>4</td>
+<td>10</td>
+</tr>
+<tr>
+<td>-1</td>
+<td>1</td>
+<td>3</td>
+<td>2</td>
+</tr>
+<tr>
+<td>0</td>
+<td>-1</td>
+<td>9</td>
+<td>5</td>
+</tr>
+<tr>
+<td>0</td>
+<td>0</td>
+<td>8</td>
+<td>8</td>
+</tr>
+<tr>
+<td>0</td>
+<td>1</td>
+<td>7</td>
+<td>0</td>
+</tr>
+<tr>
+<td>1</td>
+<td>-1</td>
+<td>2</td>
+<td>3</td>
+</tr>
+<tr>
+<td>1</td>
+<td>0</td>
+<td>1</td>
+<td>6</td>
+</tr>
+<tr>
+<td>1</td>
+<td>1</td>
+<td>0</td>
+<td>9</td>
+</tr>
+</tbody>
+</table></div>
+<p>The original secret (2, 3) appears for (u, v) = (1, −1). Check the public vector: 3 × 2 + 1 × 3 + 1 = 10 and 2 × 2 + 4 × 3 −1 = 15 ≡ 4 (mod 11). Retain this table for Exercise 7.</p>
+<p><strong>What this establishes.</strong> An invertible matrix lets us convert a fixed error hypothesis into a unique secret candidate. It does not identify which error hypothesis is the actual one.</p>
+</div>
+<div class="notebook-cell" data-cell="66"><h3 id="section-66-1">7.6 Computational cross-check and interpretation</h3>
+<p><strong>Verification record: EXP-MATH-002.</strong> We can verify the nine main candidates by a different procedure: test every secret pair and every error pair, using the original equations rather than elimination. This is finite enumeration, not a cryptanalytic benchmark. There are 121 × 9 = 1 089 pairs of secret and error vectors to test.</p>
+<p>The following Python code implements that direct check. The function <code>product</code> produces all ordered combinations from its input sets. In Python, <code>*</code> denotes multiplication and  <code>%</code> computes the remainder. The <code>assert</code> statements stop the program if the computed results do not match the expected mathematical result.</p>
+<p><strong>How to read and use this cell.</strong> The outer <code>product(range(11), repeat=2)</code> generates 121 ordered secret pairs; the inner <code>product(E, repeat=2)</code> generates nine error pairs. The two expressions in <code>r</code> evaluate the original equations modulo 11. If both results match the public vector (3, 10), the tuple <code>(u, v, x, y)</code> enters the set <code>actual</code>. The set <code>expected</code> is calculated using the formulas from Section 7.3 instead. The three assertions compare both sets, verify that there are nine matching tuples, and verify that all nine secrets are distinct. The expected printed result is 9. This is a finite cross-check of one example; no timing or general hardness claim is made.</p>
+</div>
+<div class="notebook-cell" data-cell="67"><details class="source-code"><summary>Python experiment <span>View source</span></summary><pre><code>from itertools import product
+
+E = (-1, 0, 1)
+actual = set()
+for x, y in product(range(11), repeat=2):
+    for u, v in product(E, repeat=2):
+        r = ((2*x + 5*y + u) % 11,
+             (4*x + 2*y + v) % 11)
+        if r == (3, 10):
+            actual.add((u, v, x, y))
+
+expected = {(u, v, (-4*u-v) % 11,
+             (5-3*u-4*v) % 11)
+            for u, v in product(E, repeat=2)}
+assert actual == expected
+assert len(actual) == 9
+assert len({(x, y) for u, v, x, y in actual}) == 9
+print(len(actual))</code></pre></details><div class="recorded-output"><p class="mini-label">Recorded output</p><pre>9
+</pre></div></div>
+<div class="notebook-cell" data-cell="68"><p>The verified output is <code>9</code>. The code finds exactly nine distinct feasible secrets and agrees with the formulas. This is a deterministic arithmetic cross-check, not a statistical experiment or an independent external reproduction.</p>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th>Quantity</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Unrestricted candidate secrets</td>
+<td>121</td>
+</tr>
+<tr>
+<td>Permitted error vectors</td>
+<td>9</td>
+</tr>
+<tr>
+<td>Feasible secrets after two observations</td>
+<td>9</td>
+</tr>
+<tr>
+<td>Incompatible secrets</td>
+<td>112</td>
+</tr>
+<tr>
+<td>Original secret</td>
+<td>(3, 4)</td>
+</tr>
+<tr>
+<td>Unique identifiability from these data</td>
+<td>No</td>
+</tr>
+</tbody>
+</table></div>
+<p>Table 6. Summary of the main two-observation recovery problem.</p>
+<p>We have not established a probability of guessing the original secret. Without a distribution for secrets and errors, the nine feasible candidates need not be equally likely. Next we examine whether further observations can remove that uncertainty about which candidates are possible.</p>
+</div><nav class="chapter-pagination" aria-label="Previous and next chapters"><a class="chapter-link" href="/research/pqc-chapter-06.html"><small>Previous</small>6 · Secret dimensions and vector representation</a><a class="chapter-link next" href="/research/pqc-chapter-08.html"><small>Next chapter</small>8 · Multiple observations and secret recovery →</a></nav></article></div></main><footer class="arl-site-footer"><div class="arl-site-shell arl-site-footer-inner"><div><a class="arl-site-brand" href="/">AgentRiskLayer</a><p>Human-led security engineering.</p></div><nav class="arl-site-footer-nav" aria-label="Footer"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html" aria-current="location">Research</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">Contact</a></nav></div></footer></body></html>

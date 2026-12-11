@@ -1,0 +1,11 @@
+/* Research Centre publication feature. Scoped to this page. */
+.research-feature{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:30px;align-items:center}
+.case-study .research-feature-title{font-size:clamp(1.65rem,3vw,2.5rem);line-height:1.16;letter-spacing:-.03em;margin:.2em 0 .5em}
+.research-feature .case-date{margin:12px 0 18px}
+.research-feature .actions{margin:22px 0 12px}
+.case-study .research-reading-note{font-size:.84rem;margin:8px 0 0;color:var(--muted)}
+.research-feature-figure{margin:0;min-width:0}
+.research-feature-figure img{display:block;width:100%;height:auto;background:white;border:1px solid var(--line);border-radius:10px}
+.research-feature-figure figcaption{font-size:.78rem;color:var(--muted);margin-top:8px;text-align:center}
+.case-study .research-feature a.button{color:inherit;text-decoration:none}.case-study .research-feature a.button:not(.ghost){color:#07120f}
+@media(max-width:780px){.research-feature{grid-template-columns:1fr;gap:18px}.research-feature-figure{max-width:580px}}

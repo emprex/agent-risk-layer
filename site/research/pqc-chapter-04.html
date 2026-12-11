@@ -1,0 +1,85 @@
+<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>4 · Introducing mathematical noise | Understanding Post-Quantum Cryptography | AgentRiskLayer</title><meta name="description" content="Read AgentRiskLayer’s independent research working paper on the mathematics underlying post-quantum cryptography. Version 0.9.2, 4 · Introducing mathematical noise."><meta name="robots" content="index,follow"><link rel="canonical" href="https://agentrisklayer.com/research/pqc-chapter-04.html"><meta property="og:type" content="article"><meta property="og:title" content="4 · Introducing mathematical noise | Understanding Post-Quantum Cryptography"><meta property="og:url" content="https://agentrisklayer.com/research/pqc-chapter-04.html"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/navigation.css"><link rel="stylesheet" href="/research/reader.css"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "name": "4 · Introducing mathematical noise | Understanding Post-Quantum Cryptography", "url": "https://agentrisklayer.com/research/pqc-chapter-04.html", "inLanguage": "en-GB", "author": {"@type": "Person", "name": "Guillaume Strohecker", "affiliation": {"@type": "Organization", "name": "AgentRiskLayer Ltd"}}, "datePublished": "2026-12-11", "version": "0.9.2", "isPartOf": {"@type": "WebSite", "name": "AgentRiskLayer Research", "url": "https://agentrisklayer.com/research.html"}}</script></head><body><a class="skip-reader" href="#paper">Skip to publication</a><header class="arl-site-header"><div class="arl-site-shell arl-site-header-inner"><a class="arl-site-brand" href="/" aria-label="AgentRiskLayer home">AgentRiskLayer</a><nav class="arl-site-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html" aria-current="location">Research</a><a class="arl-site-cta" href="/#request">Request an assessment</a></nav></div></header><main class="reader-shell"><div class="reader-breadcrumb"><a href="/research.html">Research Centre</a> <span aria-hidden="true">/</span> <a href="/research/post-quantum-cryptography.html">ARL-PQC-001</a> <span aria-hidden="true">/</span> 4 · Introducing mathematical noise</div><div class="reader-layout"><aside class="reader-sidebar"><div class="reader-sidebar-inner"><p class="mini-label">ARL-PQC-001 · v0.9.2</p><p class="reader-sidebar-title">Understanding Post-Quantum Cryptography</p><nav class="chapter-nav" aria-label="Research chapters"><a  href="/research/post-quantum-cryptography.html">Overview</a><a  href="/research/pqc-methodology.html">Research methodology</a><a  href="/research/pqc-chapter-01.html">1 · Introduction</a><a  href="/research/pqc-chapter-02.html">2 · Modular arithmetic</a><a  href="/research/pqc-chapter-03.html">3 · Modular multiplicative inverse</a><a aria-current="page" href="/research/pqc-chapter-04.html">4 · Introducing mathematical noise</a><a  href="/research/pqc-chapter-05.html">5 · From ambiguity to computational hardness</a><a  href="/research/pqc-chapter-06.html">6 · Secret dimensions and vector representation</a><a  href="/research/pqc-chapter-07.html">7 · Recovery from noisy modular systems</a><a  href="/research/pqc-chapter-08.html">8 · Multiple observations and secret recovery</a><a  href="/research/pqc-chapter-09.html">9 · Preliminary conclusion and scope</a><a  href="/research/pqc-chapter-10.html">10 · Computational complexity</a><a  href="/research/pqc-chapter-11.html">11 · Algorithmic complexity</a><a  href="/research/pqc-references.html">Revisions &amp; references</a></nav></div></aside><article id="paper" class="reader-paper"><p class="paper-kicker">AgentRiskLayer Research · 4 · Introducing mathematical noise</p><div class="notebook-cell" data-cell="40"><h1 id="section-40-1">4 Introducing mathematical noise</h1>
+<p>In this context, <strong>noise</strong> means a deliberately introduced mathematical error, not a computer malfunction or an approximation caused by rounding. We add an unknown integer e to a modular calculation. Return to our previous equation, but now change it to</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>5</mn><mo>×</mo><mi>x</mi><mo>+</mo><mi>e</mi><mo>≡</mo><mn>3</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo><mi>e</mi><mo>∈</mo><mi>E</mi><mo>=</mo><mo fence="false" stretchy="false">{</mo><mo>−</mo><mn>1</mn><mo>,</mo><mn>0</mn><mo>,</mo><mn>1</mn><mo fence="false" stretchy="false">}</mo><mo>.</mo></math></div>
+<p>The observer knows the coefficient 5, the modulus 11, the result 3 and the permitted error values. The observer does not know either x or the actual e.</p>
+<p><strong>Step 1. Move the unknown error to the right.</strong></p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>5</mn><mo>×</mo><mi>x</mi><mo>≡</mo><mn>3</mn><mo>−</mo><mi>e</mi><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p><strong>Step 2. Multiply by the inverse of 5.</strong></p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>9</mn><mo>×</mo><mn>5</mn><mo>×</mo><mi>x</mi><mo>≡</mo><mn>9</mn><mo>×</mo><mo stretchy="false">(</mo><mn>3</mn><mo>−</mo><mi>e</mi><mo stretchy="false">)</mo><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>Because 9 × 5 ≡ 1 (mod 11),</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>≡</mo><mn>9</mn><mo>×</mo><mo stretchy="false">(</mo><mn>3</mn><mo>−</mo><mi>e</mi><mo stretchy="false">)</mo><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>This is not yet a single numerical answer. It is a formula that gives the secret candidate corresponding to a chosen error value. There are only three permitted errors, so we can test all three.</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>e</mi><mo>=</mo><mo>−</mo><mn>1</mn><mo>:</mo><mi>x</mi><mo>≡</mo><mn>9</mn><mo>×</mo><mo stretchy="false">(</mo><mn>3</mn><mo>−</mo><mo stretchy="false">(</mo><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo stretchy="false">)</mo><mo>≡</mo><mn>36</mn><mo>≡</mo><mn>3</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>e</mi><mo>=</mo><mn>0</mn><mo>:</mo><mi>x</mi><mo>≡</mo><mn>9</mn><mo>×</mo><mo stretchy="false">(</mo><mn>3</mn><mo>−</mo><mn>0</mn><mo stretchy="false">)</mo><mo>≡</mo><mn>27</mn><mo>≡</mo><mn>5</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo></math></div>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>e</mi><mo>=</mo><mn>1</mn><mo>:</mo><mi>x</mi><mo>≡</mo><mn>9</mn><mo>×</mo><mo stretchy="false">(</mo><mn>3</mn><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo>≡</mo><mn>18</mn><mo>≡</mo><mn>7</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>The canonical secret candidates are 3, 5 and 7. Check each one in the original equation.</p>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th>Error <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>e</mi></math></th>
+<th>Candidate <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math></th>
+<th>Calculate <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>5</mn><mo>×</mo><mi>x</mi><mo>+</mo><mi>e</mi></math></th>
+<th>Remainder</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>-1</td>
+<td>3</td>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mn>5</mn><mo>×</mo><mn>3</mn><mo>−</mo><mn>1</mn><mo>=</mo><mn>14</mn></math></td>
+<td>3</td>
+</tr>
+<tr>
+<td>0</td>
+<td>5</td>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mn>5</mn><mo>×</mo><mn>5</mn><mo>+</mo><mn>0</mn><mo>=</mo><mn>25</mn></math></td>
+<td>3</td>
+</tr>
+<tr>
+<td>1</td>
+<td>7</td>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mn>5</mn><mo>×</mo><mn>7</mn><mo>+</mo><mn>1</mn><mo>=</mo><mn>36</mn></math></td>
+<td>3</td>
+</tr>
+</tbody>
+</table></div>
+<p>Table 2. Three different secrets produce the same public result when the error can vary.</p>
+</div>
+<div class="notebook-cell" data-cell="41"><h3 id="section-41-1">4.1 What has actually been established?</h3>
+<p>Without noise, the public equation determined one secret residue. With the unknown noise, the same public result is compatible with three secret residues. None of them can be excluded using that single observation and the stated constraints alone. This is mathematical ambiguity, not computational hardness. We found the candidates with just three calculations. We also do not know which is most probable, because we have not specified how the secret or error is chosen.</p>
+<p>The example introduces a central idea of Learning With Errors (LWE) [3], but it is not a formal LWE instance drawn from a cryptographic input distribution.</p>
+</div>
+<div class="notebook-cell" data-cell="42"><h4 id="section-42-1">Exercise 3a. Recovering scalar candidates</h4>
+<p>Solve 7 × x ≡ 4 (mod 11). Then consider 7 × x + e<sub>1</sub> ≡ 4 (mod 11), where e<sub>1</sub> ∈E. Find all permitted secret candidates and their corresponding errors.</p>
+<p><strong>Worked solution.</strong> The inverse of 7 modulo 11 is 8. Without an error,</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>≡</mo><mn>8</mn><mo>×</mo><mn>4</mn><mo>≡</mo><mn>32</mn><mo>≡</mo><mn>10</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>With an unknown error, x ≡ 8 × (4 −e<sub>1</sub>) (mod 11).</p>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>e</mi><mn>1</mn></msub></math></th>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math></th>
+<th>Calculation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>-1</td>
+<td>7</td>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mn>8</mn><mo>×</mo><mn>5</mn><mo>=</mo><mn>40</mn><mo>=</mo><mn>3</mn><mo>×</mo><mn>11</mn><mo>+</mo><mn>7</mn></math></td>
+</tr>
+<tr>
+<td>0</td>
+<td>10</td>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mn>8</mn><mo>×</mo><mn>4</mn><mo>=</mo><mn>32</mn><mo>=</mo><mn>2</mn><mo>×</mo><mn>11</mn><mo>+</mo><mn>10</mn></math></td>
+</tr>
+<tr>
+<td>1</td>
+<td>2</td>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mn>8</mn><mo>×</mo><mn>3</mn><mo>=</mo><mn>24</mn><mo>=</mo><mn>2</mn><mo>×</mo><mn>11</mn><mo>+</mo><mn>2</mn></math></td>
+</tr>
+</tbody>
+</table></div>
+<p>Verification: 7 × 7 −1 = 48, 7 × 10 + 0 = 70, and 7 × 2 + 1 = 15. Each has remainder 4 modulo 11.</p>
+<p><strong>What this establishes.</strong> An error hypothesis determines one candidate in an invertible scalar equation. The original secret need not be identifiable from one observation.</p>
+</div><nav class="chapter-pagination" aria-label="Previous and next chapters"><a class="chapter-link" href="/research/pqc-chapter-03.html"><small>Previous</small>3 · Modular multiplicative inverse</a><a class="chapter-link next" href="/research/pqc-chapter-05.html"><small>Next chapter</small>5 · From ambiguity to computational hardness →</a></nav></article></div></main><footer class="arl-site-footer"><div class="arl-site-shell arl-site-footer-inner"><div><a class="arl-site-brand" href="/">AgentRiskLayer</a><p>Human-led security engineering.</p></div><nav class="arl-site-footer-nav" aria-label="Footer"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html" aria-current="location">Research</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">Contact</a></nav></div></footer></body></html>

@@ -1,0 +1,291 @@
+<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Understanding Post-Quantum Cryptography | AgentRiskLayer</title><meta name="description" content="Read AgentRiskLayer’s independent research working paper on the mathematics underlying post-quantum cryptography. Version 0.9.2, Overview."><meta name="robots" content="index,follow"><link rel="canonical" href="https://agentrisklayer.com/research/post-quantum-cryptography.html"><meta property="og:type" content="article"><meta property="og:title" content="Understanding Post-Quantum Cryptography"><meta property="og:url" content="https://agentrisklayer.com/research/post-quantum-cryptography.html"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/navigation.css"><link rel="stylesheet" href="/research/reader.css"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "ScholarlyArticle", "name": "Understanding Post-Quantum Cryptography", "url": "https://agentrisklayer.com/research/post-quantum-cryptography.html", "inLanguage": "en-GB", "author": {"@type": "Person", "name": "Guillaume Strohecker", "affiliation": {"@type": "Organization", "name": "AgentRiskLayer Ltd"}}, "datePublished": "2026-12-11", "version": "0.9.2", "isPartOf": {"@type": "WebSite", "name": "AgentRiskLayer Research", "url": "https://agentrisklayer.com/research.html"}}</script></head><body><a class="skip-reader" href="#paper">Skip to publication</a><header class="arl-site-header"><div class="arl-site-shell arl-site-header-inner"><a class="arl-site-brand" href="/" aria-label="AgentRiskLayer home">AgentRiskLayer</a><nav class="arl-site-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html" aria-current="location">Research</a><a class="arl-site-cta" href="/#request">Request an assessment</a></nav></div></header><main class="reader-shell"><div class="reader-breadcrumb"><a href="/research.html">Research Centre</a> <span aria-hidden="true">/</span> <a href="/research/post-quantum-cryptography.html">ARL-PQC-001</a> <span aria-hidden="true">/</span> Overview</div><div class="reader-layout"><aside class="reader-sidebar"><div class="reader-sidebar-inner"><p class="mini-label">ARL-PQC-001 · v0.9.2</p><p class="reader-sidebar-title">Understanding Post-Quantum Cryptography</p><nav class="chapter-nav" aria-label="Research chapters"><a aria-current="page" href="/research/post-quantum-cryptography.html">Overview</a><a  href="/research/pqc-methodology.html">Research methodology</a><a  href="/research/pqc-chapter-01.html">1 · Introduction</a><a  href="/research/pqc-chapter-02.html">2 · Modular arithmetic</a><a  href="/research/pqc-chapter-03.html">3 · Modular multiplicative inverse</a><a  href="/research/pqc-chapter-04.html">4 · Introducing mathematical noise</a><a  href="/research/pqc-chapter-05.html">5 · From ambiguity to computational hardness</a><a  href="/research/pqc-chapter-06.html">6 · Secret dimensions and vector representation</a><a  href="/research/pqc-chapter-07.html">7 · Recovery from noisy modular systems</a><a  href="/research/pqc-chapter-08.html">8 · Multiple observations and secret recovery</a><a  href="/research/pqc-chapter-09.html">9 · Preliminary conclusion and scope</a><a  href="/research/pqc-chapter-10.html">10 · Computational complexity</a><a  href="/research/pqc-chapter-11.html">11 · Algorithmic complexity</a><a  href="/research/pqc-references.html">Revisions &amp; references</a></nav></div></aside><article id="paper" class="reader-paper"><p class="paper-kicker">AgentRiskLayer Research · Overview</p><div class="notebook-cell" data-cell="1"><h1 id="section-1-1">Understanding Post-Quantum Cryptography</h1>
+<p class="paper-subtitle">From Modular Arithmetic to Computational Hardness</p><div class="paper-byline"><strong>Guillaume Strohecker</strong><span>AgentRiskLayer Ltd · London</span><span>Version 0.9.2 · December 2026</span></div><p class="reader-note">Online reading edition of the original notebook. All experiments below are recorded results; no Python runs in your browser. Working paper · not independently peer-reviewed.</p><div class="reader-start"><a class="reader-cta" href="/research/pqc-methodology.html">Start reading</a><a class="reader-cta secondary" href="/research/pqc-chapter-11.html">Latest chapter</a></div>
+<p><strong>ML-KEM-768 / ML-DSA-65</strong><br/>
+An independent mathematical and experimental study</p>
+<p><strong>Working paper — notebook revision 0.9.2 (in progress) · 7 December 2026</strong><br/>
+Extended mathematical foundations · Not independently peer-reviewed</p>
+<p><img alt="Original cover illustration: two-dimensional lattice and fundamental parallelogram" decoding="async" loading="lazy" src="/research/assets/cell-000-illustration-1.png"/></p>
+<p><em>Illustrative two-dimensional lattice and fundamental parallelogram.</em></p>
+<h3 id="section-1-2">About this notebook edition</h3>
+<p>This is the working, executable edition of our independent study. It preserves the 57-page version 0.8 PDF as the publication baseline and includes the subsequent lessons through Section 11.9. The equations and data tables are editable in Markdown/LaTeX; the original conceptual illustrations are embedded. The PDF remains unchanged.</p>
+<p>Read each section in order: <strong>understand → demonstrate → practise → verify → document → progress</strong>. Exercises are followed immediately by worked solutions. Code cells supplement the mathematics, rather than replace it. Use JupyterLab’s Table of Contents panel to navigate. Select an individual code cell and press Ctrl + Enter to reproduce its output, or use <strong>Kernel → Restart Kernel and Run All Cells</strong> to repeat the notebook checks. The plots use Matplotlib; optional interactive controls fall back to static plots when ipywidgets is unavailable. Run the notebook from the beginning for the chapter-wide checks in Section 11.8. No network access or private keys are required.</p>
+<p><strong>Current position:</strong> Chapters 1–11 are recorded, including the general prime-field solver and the chapter conclusion. The next lesson is <strong>12 Probability Theory and Error Distributions</strong>. Part I is not yet complete. Parts II–X are a research plan, not completed chapters. Bell States is a separate quantum-learning notebook; ARGYRON is a separate development project.</p>
+</div>
+<div class="notebook-cell" data-cell="2"><details class="original-contents"><summary>Original manuscript contents and source page references</summary><h2 id="section-2-1">Contents</h2>
+<p>Original manuscript structure with source page references, extended with the current notebook chapters. The JupyterLab Table of Contents panel provides direct navigation. Sections labelled planned have not yet been written.</p>
+<ul>
+<li><strong>How to read this book</strong> — source p. iv<ul>
+<li>The notation used throughout — source p. iv</li>
+</ul>
+</li>
+<li><strong>Research roadmap</strong> — source p. v</li>
+<li><strong>Abstract</strong> — source p. 1</li>
+<li><strong>Research methodology</strong> — source p. 1<ul>
+<li>Research objective and questions — source p. 1</li>
+<li>Scope and security models — source p. 1</li>
+<li>Status of claims — source p. 2</li>
+<li>Research procedure — source p. 2</li>
+<li>Research propositions and evaluation — source p. 2</li>
+<li>Experimental protocol — source p. 3</li>
+<li>Measurement and interpretation — source p. 3</li>
+<li>Environment, reproducibility and evidence — source p. 4</li>
+<li>Literature, ethics and publication — source p. 4</li>
+</ul>
+</li>
+<li><strong>Introduction</strong> — source p. 5</li>
+<li><strong>Modular arithmetic</strong> — source p. 5<ul>
+<li>Division and remainders — source p. 5</li>
+<li>The meaning of modulo and congruence — source p. 5</li>
+<li>Negative numbers and centred residues — source p. 6</li>
+</ul>
+</li>
+<li><strong>The modular multiplicative inverse</strong> — source p. 7<ul>
+<li>What an inverse means — source p. 7</li>
+<li>Finding the inverse by hand — source p. 7</li>
+<li>Using the inverse to solve an equation — source p. 8</li>
+<li>When does an inverse exist? — source p. 9</li>
+<li>The extended Euclidean algorithm — source p. 10</li>
+<li>Why this matters for our research — source p. 12</li>
+</ul>
+</li>
+<li><strong>Introducing mathematical noise</strong> — source p. 12<ul>
+<li>What has actually been established? — source p. 13</li>
+</ul>
+</li>
+<li><strong>From ambiguity to computational hardness</strong> — source p. 14<ul>
+<li>A second public observation — source p. 14</li>
+<li>Towards Learning With Errors — source p. 15</li>
+</ul>
+</li>
+<li><strong>Secret dimensions and vector representation</strong> — source p. 16<ul>
+<li>From one number to a vector — source p. 16</li>
+<li>Counting the candidate space — source p. 17</li>
+<li>Rows, columns and matrix–vector multiplication — source p. 18</li>
+<li>Constructing a public vector — source p. 19</li>
+</ul>
+</li>
+<li><strong>Recovery from noisy modular systems</strong> — source p. 21<ul>
+<li>Public information and the recovery objective — source p. 21</li>
+<li>Worked recovery by elimination — source p. 21</li>
+<li>A general recovery formula — source p. 22</li>
+<li>Complete candidate set and verification — source p. 23</li>
+<li>Why the enumeration is complete — source p. 25</li>
+<li>Computational cross-check and interpretation — source p. 27</li>
+</ul>
+</li>
+<li><strong>Multiple observations and secret recovery</strong> — source p. 29<ul>
+<li>Adding a third and a fourth observation — source p. 29</li>
+<li>Candidate sets and geometric representation — source p. 31</li>
+<li>Computational cross-check and interpretation — source p. 32</li>
+<li>Uniqueness versus computational cost — source p. 34</li>
+</ul>
+</li>
+<li><strong>Preliminary conclusion and scope</strong> — source p. 35</li>
+<li><strong>Computational complexity: from noiseless to noisy systems</strong> — source p. 36<ul>
+<li>Reading a matrix and multiplying it by a vector — source p. 36</li>
+<li>System A: recover a secret without noise — source p. 38</li>
+<li>System B: introduce unknown errors — source p. 41</li>
+<li>What changes when we eliminate an unknown? — source p. 42</li>
+<li>Enumerating and checking the nine candidates — source p. 43</li>
+<li>A reproducible check of the complete candidate set — source p. 45</li>
+<li>Search space and computational cost — source p. 47</li>
+<li>Polynomial and exponential growth — source p. 48</li>
+<li>What we know, and the next mathematical question — source p. 50</li>
+</ul>
+</li>
+<li><strong>11 Algorithmic Complexity</strong> — notebook extension<ul>
+<li>11.1 Gaussian Elimination — 3 × 3 Systems</li>
+<li>11.2 Counting Arithmetic Operations</li>
+<li>11.3 Big-O Notation</li>
+<li>11.4 Cubic Computational Complexity</li>
+<li>11.5 Matrix Rank</li>
+<li>11.6 Independent and Dependent Equations</li>
+<li>11.7 Free Variables and Solution Counting</li>
+<li>11.8 Computational Verification</li>
+<li>11.9 Scientific Conclusion</li>
+</ul>
+</li>
+<li><strong>12 Probability Theory and Error Distributions</strong> (next; planned)</li>
+<li><strong>13 Vector Norms and Distances</strong> (planned)</li>
+<li><strong>14 Linear Combinations and Bases</strong> (planned)</li>
+<li><strong>Revision record</strong> — source p. 51</li>
+<li><strong>References</strong> — source p. 51</li>
+</ul>
+</details></div>
+<div class="notebook-cell" data-cell="3"><h2 id="section-3-1">How to read this book</h2>
+<p>This is a mathematical learning journey, not a collection of formulas to memorise. You do not need to know lattice theory or advanced algebra to begin. We build those ideas from familiar arithmetic, then use them to explain what a public observer can and cannot learn about a cryptographic secret.</p>
+<p>Every worked example follows the same rhythm: introduce the question, define the notation, show the calculation one step at a time, check the result and explain what it means. Try each exercise before reading its solution. The solutions are placed directly after the exercises so that you can continue without turning to another chapter. Where a computation adds educational or scientific value, a code cell follows the worked mathematics, with an explanation of its inputs, expected output and limitations. A numerical check supports a proof; it does not replace it. Not every elementary exercise needs its own program.</p>
+</div>
+<div class="notebook-cell" data-cell="4"><h2 id="section-4-1">The notation used throughout</h2>
+<p>We use the same mathematical symbols throughout this book. The multiplication sign is always × when a product is written explicitly. We do not alternate between a dot and a cross. We may omit a coefficient of 1 because multiplication by 1 leaves a number unchanged; it is written explicitly when it helps explain a calculation. The letter x is an unknown number, not a multiplication sign. In Python code only, multiplication is written with the required programming symbol <code>*</code>.</p>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th>Symbol</th>
+<th>Meaning and example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mo>×</mo></math></td>
+<td>Multiplication, including matrix–vector products (Section 6).</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mo>=</mo></math></td>
+<td>Exact equality: <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>15</mn><mo>=</mo><mn>11</mn><mo>+</mo><mn>4</mn></math>.</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mo>≡</mo></math></td>
+<td>Congruence: <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>15</mn><mo>≡</mo><mn>4</mn><mspace width="0.444em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math>; the integers are not equal.</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mspace width="0.444em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mi>q</mi><mo stretchy="false">)</mo></math></td>
+<td>The modulus specifies the arithmetic system.</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><msup><mi>a</mi><mrow data-mjx-texclass="ORD"><mo>−</mo><mn>1</mn></mrow></msup></math></td>
+<td>Multiplicative inverse of <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>a</mi></math> in the stated modular system, when it exists.</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>,</mo><mi>y</mi></math></td>
+<td>Unknown scalar numbers.</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">s</mi></mrow><mo>,</mo><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">b</mi></mrow><mo>,</mo><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">e</mi></mrow></math></td>
+<td>Column vectors: secret, public result and error, respectively.</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>A</mi></math></td>
+<td>Public matrix.</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>n</mi><mo>,</mo><mi>m</mi></math></td>
+<td>Number of secret coordinates and observations, respectively.</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>E</mi></math></td>
+<td>Permitted error values; here <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>E</mi><mo>=</mo><mo fence="false" stretchy="false">{</mo><mo>−</mo><mn>1</mn><mo>,</mo><mn>0</mn><mo>,</mo><mn>1</mn><mo fence="false" stretchy="false">}</mo></math>.</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mo>∈</mo></math></td>
+<td>Belongs to a set: <math xmlns="http://www.w3.org/1998/Math/MathML"><mn>0</mn><mo>∈</mo><mi>E</mi></math>.</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mrow data-mjx-texclass="ORD"><mi mathvariant="double-struck">Z</mi></mrow><mi>q</mi></msub></math></td>
+<td>Residue classes modulo <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>q</mi></math>, represented by 0 through <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>q</mi><mo>−</mo><mn>1</mn></math>.</td>
+</tr>
+<tr>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mo>≈</mo></math></td>
+<td>Approximate equality for rounded quantities.</td>
+</tr>
+</tbody>
+</table></div>
+<p>These symbols are explained again when first used. Section 6 introduces vectors and matrices from the beginning.</p>
+</div>
+<div class="notebook-cell" data-cell="5"><h2 id="section-5-1">Research roadmap</h2>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Subject</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>Research methodology</td>
+<td>Established; living chapter</td>
+</tr>
+<tr>
+<td>I</td>
+<td>Mathematical foundations</td>
+<td>In progress; Chapters 1–11 recorded; Chapters 12–14 remain</td>
+</tr>
+<tr>
+<td>II</td>
+<td>Lattice-based cryptography</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>III</td>
+<td>Quantum computing</td>
+<td>Planned; separate Bell States learning notebook exists</td>
+</tr>
+<tr>
+<td>IV</td>
+<td>ML-KEM</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>V</td>
+<td>ML-DSA</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>VI</td>
+<td>Cryptanalysis</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>VII</td>
+<td>Experimental research</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>VIII</td>
+<td>Implementation security</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>IX</td>
+<td>Practical applications</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>X</td>
+<td>Conclusions</td>
+<td>Planned</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Current stopping point.</strong> Chapter 11 is now complete: Gaussian elimination, operation counting, asymptotic complexity, rank, consistency, free variables, the general solution count, and computational verification. Chapter 12 is next. Part I remains in progress.</p>
+<h3 id="section-5-2">Part I — learning programme</h3>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th>Chapter</th>
+<th>Learning sequence</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>11 Algorithmic Complexity</td>
+<td>11.1 Gaussian elimination; 11.2 operation counting; 11.3 Big-O; 11.4 cubic field-operation complexity; 11.5 rank; 11.6 independent/dependent equations; 11.7 free variables and number of solutions; 11.8 computational verification; 11.9 conclusion</td>
+<td>Complete in working manuscript; reviewed and computationally cross-checked</td>
+</tr>
+<tr>
+<td>12 Probability Theory and Error Distributions</td>
+<td>Random experiments, probabilities, random variables, discrete and conditional distributions, expectation, variance and standard deviation, uniform and binomial distributions, centred error distributions</td>
+<td>Next; planned</td>
+</tr>
+<tr>
+<td>13 Vector Norms and Distances</td>
+<td>Length, Euclidean norm, distance, other norms as needed, geometric interpretation and worked examples</td>
+<td>Planned</td>
+</tr>
+<tr>
+<td>14 Linear Combinations and Bases</td>
+<td>Span, linear independence, bases, dimension and change of basis; bridge from vector spaces to integer combinations</td>
+<td>Planned</td>
+</tr>
+</tbody>
+</table></div>
+<p>The chapter numbers 12–14 reflect our agreed working sequence; the roadmap remains evolvable if research requires it. Part II will then introduce Euclidean lattices, lattice bases, SVP and CVP, LWE, module variants and polynomial-ring foundations. Parts III–X remain as shown above. Do not confuse the mathematical error in LWE with noise in physical quantum hardware.</p>
+<p><strong>Revision scope.</strong> Revision 0.9.2 builds on version 0.9.1. It completes Sections 11.7–11.9, adds the general prime-field solver and verification records EXP-MATH-006–008, and adds targeted early arithmetic and noisy-candidate checks. Earlier manuscript material and illustrations are retained. No new cryptanalytic or implementation-security result is claimed.</p>
+<p><strong>Study principle.</strong> Understand, demonstrate, practise, verify, document, progress.</p>
+</div>
+<div class="notebook-cell" data-cell="6"><h2 id="section-6-1">Abstract</h2>
+<p>This independent study investigates the mathematics and eventual practical security assessment of ML-KEM-768 and ML-DSA-65. The present manuscript develops the foundations through small modular equations and systems with unknown errors. It explains how several candidate secrets can satisfy public information, how additional observations can remove ambiguity, and why unique identifiability is different from computational efficiency. A controlled comparison of noiseless and noisy linear systems introduces algorithmic cost and the difference between polynomial and exponential growth. The study now derives the exact dense forward-elimination update count, proves its tight cubic growth under the field-operation model, and derives the number of solutions of a consistent unrestricted finite-field system from its rank. A general prime-field solver is cross-checked against direct enumeration and an instrumented operation counter. Worked examples and exact-integer Python checks support the finite results; the general identities follow from mathematical arguments. Neither the mathematical results nor the finite experiments establish the security or insecurity of either standardised algorithm. The research methodology defines the requirements for later theoretical analysis, experiments and implementation evaluation.</p>
+</div><nav class="chapter-pagination" aria-label="Previous and next chapters"><a class="chapter-link" href="/research.html"><small>Back to</small>Research Centre</a><a class="chapter-link next" href="/research/pqc-methodology.html"><small>Next chapter</small>Research methodology →</a></nav></article></div></main><footer class="arl-site-footer"><div class="arl-site-shell arl-site-footer-inner"><div><a class="arl-site-brand" href="/">AgentRiskLayer</a><p>Human-led security engineering.</p></div><nav class="arl-site-footer-nav" aria-label="Footer"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html" aria-current="location">Research</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">Contact</a></nav></div></footer></body></html>

@@ -1,0 +1,83 @@
+<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Research methodology | Understanding Post-Quantum Cryptography | AgentRiskLayer</title><meta name="description" content="Read AgentRiskLayer’s independent research working paper on the mathematics underlying post-quantum cryptography. Version 0.9.2, Research methodology."><meta name="robots" content="index,follow"><link rel="canonical" href="https://agentrisklayer.com/research/pqc-methodology.html"><meta property="og:type" content="article"><meta property="og:title" content="Research methodology | Understanding Post-Quantum Cryptography"><meta property="og:url" content="https://agentrisklayer.com/research/pqc-methodology.html"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/navigation.css"><link rel="stylesheet" href="/research/reader.css"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "name": "Research methodology | Understanding Post-Quantum Cryptography", "url": "https://agentrisklayer.com/research/pqc-methodology.html", "inLanguage": "en-GB", "author": {"@type": "Person", "name": "Guillaume Strohecker", "affiliation": {"@type": "Organization", "name": "AgentRiskLayer Ltd"}}, "datePublished": "2026-12-11", "version": "0.9.2", "isPartOf": {"@type": "WebSite", "name": "AgentRiskLayer Research", "url": "https://agentrisklayer.com/research.html"}}</script></head><body><a class="skip-reader" href="#paper">Skip to publication</a><header class="arl-site-header"><div class="arl-site-shell arl-site-header-inner"><a class="arl-site-brand" href="/" aria-label="AgentRiskLayer home">AgentRiskLayer</a><nav class="arl-site-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html" aria-current="location">Research</a><a class="arl-site-cta" href="/#request">Request an assessment</a></nav></div></header><main class="reader-shell"><div class="reader-breadcrumb"><a href="/research.html">Research Centre</a> <span aria-hidden="true">/</span> <a href="/research/post-quantum-cryptography.html">ARL-PQC-001</a> <span aria-hidden="true">/</span> Research methodology</div><div class="reader-layout"><aside class="reader-sidebar"><div class="reader-sidebar-inner"><p class="mini-label">ARL-PQC-001 · v0.9.2</p><p class="reader-sidebar-title">Understanding Post-Quantum Cryptography</p><nav class="chapter-nav" aria-label="Research chapters"><a  href="/research/post-quantum-cryptography.html">Overview</a><a aria-current="page" href="/research/pqc-methodology.html">Research methodology</a><a  href="/research/pqc-chapter-01.html">1 · Introduction</a><a  href="/research/pqc-chapter-02.html">2 · Modular arithmetic</a><a  href="/research/pqc-chapter-03.html">3 · Modular multiplicative inverse</a><a  href="/research/pqc-chapter-04.html">4 · Introducing mathematical noise</a><a  href="/research/pqc-chapter-05.html">5 · From ambiguity to computational hardness</a><a  href="/research/pqc-chapter-06.html">6 · Secret dimensions and vector representation</a><a  href="/research/pqc-chapter-07.html">7 · Recovery from noisy modular systems</a><a  href="/research/pqc-chapter-08.html">8 · Multiple observations and secret recovery</a><a  href="/research/pqc-chapter-09.html">9 · Preliminary conclusion and scope</a><a  href="/research/pqc-chapter-10.html">10 · Computational complexity</a><a  href="/research/pqc-chapter-11.html">11 · Algorithmic complexity</a><a  href="/research/pqc-references.html">Revisions &amp; references</a></nav></div></aside><article id="paper" class="reader-paper"><p class="paper-kicker">AgentRiskLayer Research · Research methodology</p><div class="notebook-cell" data-cell="7"><h1 id="section-7-1">0 Research methodology</h1><nav class="on-page" aria-label="In this chapter"><p class="mini-label">In this chapter</p><a href="#section-8-1">0.1 Research objective and questions</a><a href="#section-9-1">0.2 Scope and security models</a><a href="#section-10-1">0.3 Status of claims</a><a href="#section-11-1">0.4 Research procedure</a><a href="#section-12-1">0.5 Research propositions and evaluation</a><a href="#section-13-1">0.6 Experimental protocol</a><a href="#section-14-1">0.7 Measurement and interpretation</a><a href="#section-15-1">0.8 Environment, reproducibility and evidence</a><a href="#section-16-1">0.9 Literature, ethics and publication</a></nav>
+</div>
+<div class="notebook-cell" data-cell="8"><h3 id="section-8-1">0.1 Research objective and questions</h3>
+<p>Our starting question is simple to state: if a public observer knows the algorithm, the public key and the messages exchanged, what prevents that observer from recovering a secret or creating a valid signature without the signing key?</p>
+<p>The aim is to understand the mathematics, not merely to call a cryptographic library. We will also investigate how cryptographic security depends on the algorithm, implementation and protocol. Readers include learners returning to mathematics and cybersecurity practitioners seeking a defensible technical explanation. Originality will be claimed only if established through evidence and comparison with existing research.</p>
+<p>Five questions guide the investigation:</p>
+<ol>
+<li><p>What mathematical problems and probability distributions underlie the two constructions?</p>
+</li>
+<li><p>What is known about the resources required to solve those problems, and under what assumptions?</p>
+</li>
+<li><p>How do legitimate encapsulation, decapsulation, signing and verification work? What makes them correct?</p>
+</li>
+<li><p>How can implementations and protocols preserve or undermine the intended security properties?</p>
+</li>
+<li><p>Which post-quantum controls are useful for AI agent systems, and what evidence would support their assessment?</p>
+</li>
+</ol>
+</div>
+<div class="notebook-cell" data-cell="9"><h3 id="section-9-1">0.2 Scope and security models</h3>
+<p>ML-KEM-768 and ML-DSA-65 are the principal parameter sets, as specified by NIST FIPS 203 and FIPS 204 [1, 2]. Earlier Kyber and Dilithium documents provide historical context; they must not be treated as identical to the final standards. Classical and quantum attacks will be examined under explicit resource and threat assumptions.</p>
+<p>A key-encapsulation mechanism (KEM) allows parties to establish a shared secret using public communications. A digital signature allows a verifier to check whether a message and signature are consistent with a public verification key. The mechanisms have different purposes and therefore different definitions of security.</p>
+<p>For the KEM, we will later study IND-CCA (indistinguishability under chosen-ciphertext attack): in a specified security game, can an adversary distinguish a challenge shared secret from a random one, given the permitted access to a decapsulation oracle? For signatures, we will study EUF-CMA (existential unforgeability under chosen-message attack): can an adversary create a valid signature on a new message after obtaining signatures on messages of its choice? These are introductory descriptions; precise security games and restrictions will be defined later. Private-key recovery is not the only way a construction might fail. Protocol authentication, key management and implementation leakage also require separate analysis.</p>
+</div>
+<div class="notebook-cell" data-cell="10"><h3 id="section-10-1">0.3 Status of claims</h3>
+<p>Every important claim must identify the kind of support it has. A definition fixes the meaning of a term. A proof establishes a mathematical statement under stated hypotheses. A literature result must be traced to a source. A security assumption is a proposition on which an argument relies, not an unconditional theorem. An experiment records an observed outcome under defined conditions. An interpretation explains the outcome and must acknowledge limitations. Open questions remain open.</p>
+<p>A security reduction relates two problems in a stated direction under stated assumptions. It is not a proof that either problem is unconditionally hard. A finite experiment is not a general mathematical proof.</p>
+</div>
+<div class="notebook-cell" data-cell="11"><h3 id="section-11-1">0.4 Research procedure</h3>
+<p>Each mathematical topic starts with definitions and assumptions, then a fully worked example. Where computation answers a relevant question, we construct an experiment, compare its outputs with a prediction, a specification or a different calculation, and record its result and limitations. A derivation alone is sufficient when no measurement is needed. Exercises allow the reader to practise the same concept before moving forward.</p>
+</div>
+<div class="notebook-cell" data-cell="12"><h3 id="section-12-1">0.5 Research propositions and evaluation</h3>
+<p>These five propositions guide the work. They have different logical status and are not all untested empirical hypotheses.</p>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th>Proposition</th>
+<th>Evidence and evaluation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>P1. Ambiguity</td>
+<td>An unknown error can admit several secrets. Demonstrate by derivation and finite enumeration; examine how extra observations constrain them.</td>
+</tr>
+<tr>
+<td>P2. Recovery cost</td>
+<td>Parameter changes can alter the cost of a specified solver under a specified input distribution. Compare operation counts, success rates and resources; do not generalise to every possible solver.</td>
+</tr>
+<tr>
+<td>P3. Correctness</td>
+<td>Legitimate operations must satisfy the specified correctness conditions. Derive conditions and test shared-secret agreement, signature verification and specified malformed-input behaviour. Justify any failure-probability bounds.</td>
+</tr>
+<tr>
+<td>P4. Implementation security</td>
+<td>Conformance does not establish implementation or protocol security. Test selected attack surfaces under a documented threat model and controls.</td>
+</tr>
+<tr>
+<td>P5. Agent security</td>
+<td>Post-quantum mechanisms may address defined confidentiality or authenticity threats to agent communications. Compare a baseline and proposed design, and assess residual risk.</td>
+</tr>
+</tbody>
+</table></div>
+</div>
+<div class="notebook-cell" data-cell="13"><h3 id="section-13-1">0.6 Experimental protocol</h3>
+<p>Before a confirmatory experiment, define the research question, hypothesis or expected result, input distribution, parameters, variables, controls, baseline, success criterion, stopping rule and planned analysis. Exploratory experiments are allowed, but must be identified as such. Date and justify protocol changes.</p>
+<p>Assign each experiment a stable identifier. Record the procedure, hardware and software, code revision, inputs, outputs, execution status and deviations. Retain failed runs, negative results and timeouts. When studying recovery, distinguish the actual original secret from a candidate that merely satisfies the public constraints.</p>
+</div>
+<div class="notebook-cell" data-cell="14"><h3 id="section-14-1">0.7 Measurement and interpretation</h3>
+<p>For computational comparisons, report dimension, modulus, observation count, secret and error distributions and other input-size parameters. Use identical conditions unless a difference is the variable being investigated. Record run counts, timing method, hardware and software versions. Distinguish wall-clock time, CPU time, memory and counted mathematical operations. Report variability and appropriate uncertainty, and justify the number of trials.</p>
+<p>A timeout is a censored observation, not an infinite runtime. Finite timing measurements cannot by themselves establish an asymptotic complexity class. Test vectors and correctness tests provide evidence about the inputs tested, not proof of universal conformance or security. If independent trials yield no failures, report the number of trials and any justified statistical upper bound; do not claim a zero failure probability. A small number of correct decapsulations cannot demonstrate an extremely small theoretical failure probability.</p>
+<p>An unsuccessful attack establishes only that the tested attack did not succeed for its stated instance, conditions and budget. It does not rule out other attacks. Resource estimates must state the attack model and any extrapolation assumptions.</p>
+</div>
+<div class="notebook-cell" data-cell="15"><h3 id="section-15-1">0.8 Environment, reproducibility and evidence</h3>
+<p>The planned environment is Debian Linux, Python for mathematical models, an existing local Kali Linux virtual machine for authorised testing, and suitable cryptographic libraries. Actual versions, build options and configuration will be recorded for each experiment. Educational code is not production cryptography. Fixed seeds may help reproduce toy examples; operational keys require appropriate secure randomness. No operational private keys, credentials or sensitive data will be published.</p>
+<p>Preserve code, commands, configuration, input-generation method, raw output and analysis. File hashes may help check integrity, but do not by themselves establish authenticity or provenance. A separate calculation in the same environment is a cross-check, not independent external reproduction. ARGYRON may later assist with orchestration and explanation, but its assertions are not scientific evidence unless supported by verified underlying results. This mathematical project is separate from its development.</p>
+</div>
+<div class="notebook-cell" data-cell="16"><h3 id="section-16-1">0.9 Literature, ethics and publication</h3>
+<p>Use primary scientific publications and normative standards. Record the relevant version, section or theorem and applicable errata. The official NIST publication pages for FIPS 203 and FIPS 204 list potential updates; these must be reviewed when we study the standard algorithms in detail. The present bibliography starts with those standards and Regev’s foundational LWE paper [3].</p>
+<p>Perform practical security tests only on explicitly authorised systems, within agreed laboratory boundaries. Never reuse deliberately weak test keys operationally. Follow responsible disclosure for potential implementation vulnerabilities. Seek independent technical review before describing the work as externally validated. Document corrections and separate completed results from plans. There is no fixed page limit. At this point, the manuscript reports only the elementary mathematical results and their computational cross-checks; later experiments remain prospective within this manuscript.</p>
+</div>
+<div class="notebook-cell" data-cell="17"><p class="part-divider">Part I — Mathematical Foundations</p>
+</div><nav class="chapter-pagination" aria-label="Previous and next chapters"><a class="chapter-link" href="/research/post-quantum-cryptography.html"><small>Previous</small>Overview</a><a class="chapter-link next" href="/research/pqc-chapter-01.html"><small>Next chapter</small>1 · Introduction →</a></nav></article></div></main><footer class="arl-site-footer"><div class="arl-site-shell arl-site-footer-inner"><div><a class="arl-site-brand" href="/">AgentRiskLayer</a><p>Human-led security engineering.</p></div><nav class="arl-site-footer-nav" aria-label="Footer"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html" aria-current="location">Research</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">Contact</a></nav></div></footer></body></html>

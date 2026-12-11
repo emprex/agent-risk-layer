@@ -1,0 +1,307 @@
+<!doctype html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>8 · Multiple observations and secret recovery | Understanding Post-Quantum Cryptography | AgentRiskLayer</title><meta name="description" content="Read AgentRiskLayer’s independent research working paper on the mathematics underlying post-quantum cryptography. Version 0.9.2, 8 · Multiple observations and secret recovery."><meta name="robots" content="index,follow"><link rel="canonical" href="https://agentrisklayer.com/research/pqc-chapter-08.html"><meta property="og:type" content="article"><meta property="og:title" content="8 · Multiple observations and secret recovery | Understanding Post-Quantum Cryptography"><meta property="og:url" content="https://agentrisklayer.com/research/pqc-chapter-08.html"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/navigation.css"><link rel="stylesheet" href="/research/reader.css"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "name": "8 · Multiple observations and secret recovery | Understanding Post-Quantum Cryptography", "url": "https://agentrisklayer.com/research/pqc-chapter-08.html", "inLanguage": "en-GB", "author": {"@type": "Person", "name": "Guillaume Strohecker", "affiliation": {"@type": "Organization", "name": "AgentRiskLayer Ltd"}}, "datePublished": "2026-12-11", "version": "0.9.2", "isPartOf": {"@type": "WebSite", "name": "AgentRiskLayer Research", "url": "https://agentrisklayer.com/research.html"}}</script></head><body><a class="skip-reader" href="#paper">Skip to publication</a><header class="arl-site-header"><div class="arl-site-shell arl-site-header-inner"><a class="arl-site-brand" href="/" aria-label="AgentRiskLayer home">AgentRiskLayer</a><nav class="arl-site-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html" aria-current="location">Research</a><a class="arl-site-cta" href="/#request">Request an assessment</a></nav></div></header><main class="reader-shell"><div class="reader-breadcrumb"><a href="/research.html">Research Centre</a> <span aria-hidden="true">/</span> <a href="/research/post-quantum-cryptography.html">ARL-PQC-001</a> <span aria-hidden="true">/</span> 8 · Multiple observations and secret recovery</div><div class="reader-layout"><aside class="reader-sidebar"><div class="reader-sidebar-inner"><p class="mini-label">ARL-PQC-001 · v0.9.2</p><p class="reader-sidebar-title">Understanding Post-Quantum Cryptography</p><nav class="chapter-nav" aria-label="Research chapters"><a  href="/research/post-quantum-cryptography.html">Overview</a><a  href="/research/pqc-methodology.html">Research methodology</a><a  href="/research/pqc-chapter-01.html">1 · Introduction</a><a  href="/research/pqc-chapter-02.html">2 · Modular arithmetic</a><a  href="/research/pqc-chapter-03.html">3 · Modular multiplicative inverse</a><a  href="/research/pqc-chapter-04.html">4 · Introducing mathematical noise</a><a  href="/research/pqc-chapter-05.html">5 · From ambiguity to computational hardness</a><a  href="/research/pqc-chapter-06.html">6 · Secret dimensions and vector representation</a><a  href="/research/pqc-chapter-07.html">7 · Recovery from noisy modular systems</a><a aria-current="page" href="/research/pqc-chapter-08.html">8 · Multiple observations and secret recovery</a><a  href="/research/pqc-chapter-09.html">9 · Preliminary conclusion and scope</a><a  href="/research/pqc-chapter-10.html">10 · Computational complexity</a><a  href="/research/pqc-chapter-11.html">11 · Algorithmic complexity</a><a  href="/research/pqc-references.html">Revisions &amp; references</a></nav></div></aside><article id="paper" class="reader-paper"><p class="paper-kicker">AgentRiskLayer Research · 8 · Multiple observations and secret recovery</p><div class="notebook-cell" data-cell="69"><h1 id="section-69-1">8 Multiple observations and secret recovery</h1><nav class="on-page" aria-label="In this chapter"><p class="mini-label">In this chapter</p><a href="#section-70-1">8.1 Adding a third and a fourth observation</a><a href="#section-72-1">8.2 Candidate sets and geometric representation</a><a href="#section-73-1">8.3 Computational cross-check and interpretation</a><a href="#section-79-1">Notebook verification — Candidate filtering and geometry</a><a href="#section-81-1">8.4 Uniqueness versus computational cost</a></nav>
+</div>
+<div class="notebook-cell" data-cell="70"><h3 id="section-70-1">8.1 Adding a third and a fourth observation</h3>
+<p>The main example has left nine feasible secrets. We now add observations generated from the same original secret (3, 4), with the same modulus 11 and the same allowed error set. The observer still does not know the original secret or the actual errors.</p>
+<p><strong>Third observation.</strong> The designer chooses the new public row (1, 1) and the error e<sub>3</sub> = 0. Multiplying the row by the original secret gives 1 × 3 + 1 × 4 = 7, so the public result is 7. The observer sees</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>+</mo><mi>y</mi><mo>+</mo><msub><mi>e</mi><mn>3</mn></msub><mo>≡</mo><mn>7</mn><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>The coefficients of x and y are both 1; we omit multiplication by 1 because it leaves a number unchanged. To test a candidate, calculate the error that would make the new equation true:</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>e</mi><mn>3</mn></msub><mo>≡</mo><mn>7</mn><mo>−</mo><mi>x</mi><mo>−</mo><mi>y</mi><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>The error belongs to E only if its residue is one of 10, 0, 1. Equivalently, its centred representative must be −1, 0, 1. A negative centred error is acceptable; a centred error of magnitude greater than 1 is not.</p>
+<p>For example, (x, y) = (5, 1) gives 7 −5 −1 = 1, which is allowed. The candidate survives. By contrast, (10, 1) gives 7 −10 −1 = −4, which is not congruent to any allowed error. That candidate is excluded. We apply the same check to every candidate:</p>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math></th>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi></math></th>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>+</mo><mi>y</mi></math></th>
+<th>Centred <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>e</mi><mn>3</mn></msub></math></th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>5</td>
+<td>1</td>
+<td>6</td>
+<td>1</td>
+<td>Keep</td>
+</tr>
+<tr>
+<td>4</td>
+<td>8</td>
+<td>12</td>
+<td>-5</td>
+<td>Reject</td>
+</tr>
+<tr>
+<td>3</td>
+<td>4</td>
+<td>7</td>
+<td>0</td>
+<td>Keep</td>
+</tr>
+<tr>
+<td>1</td>
+<td>9</td>
+<td>10</td>
+<td>-3</td>
+<td>Reject</td>
+</tr>
+<tr>
+<td>0</td>
+<td>5</td>
+<td>5</td>
+<td>2</td>
+<td>Reject</td>
+</tr>
+<tr>
+<td>10</td>
+<td>1</td>
+<td>11</td>
+<td>-4</td>
+<td>Reject</td>
+</tr>
+<tr>
+<td>8</td>
+<td>6</td>
+<td>14</td>
+<td>4</td>
+<td>Reject</td>
+</tr>
+<tr>
+<td>7</td>
+<td>2</td>
+<td>9</td>
+<td>-2</td>
+<td>Reject</td>
+</tr>
+<tr>
+<td>6</td>
+<td>9</td>
+<td>15</td>
+<td>3</td>
+<td>Reject</td>
+</tr>
+</tbody>
+</table></div>
+<p>Table 7. The third observation restricts the nine candidates to two. For example,</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mn>7</mn><mo>−</mo><mn>14</mn><mo>=</mo><mo>−</mo><mn>7</mn><mo>≡</mo><mn>4</mn><mo stretchy="false">(</mo><mrow data-mjx-texclass="ORD"><mi data-mjx-auto-op="false">mod</mi></mrow><mn>11</mn><mo stretchy="false">)</mo><mo>.</mo></math></div>
+<p>Only (5, 1) and (3, 4) survive. Each remains consistent with all three observations.</p>
+<p><strong>Fourth observation.</strong> The designer chooses the public row (1, 0) and the error e<sub>4</sub> = 0. Multiplying the row by the original secret gives 1× 3 + 0× 4 = 3. The new public equation is</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>+</mo><msub><mi>e</mi><mn>4</mn></msub><mo>≡</mo><mn>3</mn><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>It depends only on the first secret coordinate, because the coefficient of y is zero. The observer tests the two remaining candidates:</p>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th>Candidate</th>
+<th>Required <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>e</mi><mn>4</mn></msub></math></th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>(5, 1)</td>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mn>3</mn><mo>−</mo><mn>5</mn><mo>=</mo><mo>−</mo><mn>2</mn></math></td>
+<td>Reject</td>
+</tr>
+<tr>
+<td>(3, 4)</td>
+<td><math xmlns="http://www.w3.org/1998/Math/MathML"><mn>3</mn><mo>−</mo><mn>3</mn><mo>=</mo><mn>0</mn></math></td>
+<td>Keep</td>
+</tr>
+</tbody>
+</table></div>
+<p>The error −2 is not allowed. The only remaining secret is (3, 4), the original secret. In this constructed example the four observations uniquely determine it.</p>
+<p>Notice how the size of the matrix changes. Initially it had two rows and two columns. The two new observations add two rows, but no new secret coordinates. We now have</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>A</mi><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>2</mn></mtd><mtd><mn>5</mn></mtd></mtr><mtr><mtd><mn>4</mn></mtd><mtd><mn>2</mn></mtd></mtr><mtr><mtd><mn>1</mn></mtd><mtd><mn>1</mn></mtd></mtr><mtr><mtd><mn>1</mn></mtd><mtd><mn>0</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow><mo>,</mo><mstyle scriptlevel="0"><mspace width="2em"></mspace></mstyle><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">b</mi></mrow><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">(</mo><mtable columnspacing="1em" rowspacing="4pt"><mtr><mtd><mn>3</mn></mtd></mtr><mtr><mtd><mn>10</mn></mtd></mtr><mtr><mtd><mn>7</mn></mtd></mtr><mtr><mtd><mn>3</mn></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">)</mo></mrow></math></div>
+<p>The relation is <strong>b</strong> ≡ A × <strong>s</strong> + <strong>e</strong> (mod 11). The matrix has size 4 × 2, the secret still has two coordinates and the error vector has four coordinates, one for each public observation. The rows and errors were deliberately chosen to illustrate the filtering process. They were not sampled from a formal LWE distribution.</p>
+</div>
+<div class="notebook-cell" data-cell="71"><h4 id="section-71-1">Exercise 7. Adding constraints without restarting</h4>
+<p>Start with the nine candidates from Exercise 6. Add the constraints</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi><mo>+</mo><mi>y</mi><mo>+</mo><msub><mi>e</mi><mn>3</mn></msub><mo>≡</mo><mn>5</mn><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo><mo>,</mo><mstyle scriptlevel="0"><mspace width="2em"></mspace></mstyle><mi>x</mi><mo>+</mo><msub><mi>e</mi><mn>4</mn></msub><mo>≡</mo><mn>1</mn><mspace width="1em"></mspace><mo stretchy="false">(</mo><mi>mod</mi><mspace width="0.333em"></mspace><mn>11</mn><mo stretchy="false">)</mo></math></div>
+<p>where both errors belong to E. Find the candidates after the third observation and then after the fourth. Why is solving the original system again unnecessary? Would an identical repetition of the fourth observation eliminate any further candidates?</p>
+<p><strong>Worked solution.</strong> For the third observation, the required error is 5−x−y modulo 11. For the fourth, it is 1 −x modulo 11. The table gives centred representatives of both errors. A candidate must satisfy the third observation before it can survive the fourth stage.</p>
+<div aria-label="Scrollable research table" class="table-scroll" role="region" tabindex="0"><table>
+<thead>
+<tr>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math></th>
+<th><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>y</mi></math></th>
+<th>Required <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>e</mi><mn>3</mn></msub></math></th>
+<th>Required <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>e</mi><mn>4</mn></msub></math></th>
+<th>Survives</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>5</td>
+<td>7</td>
+<td>4</td>
+<td>-4</td>
+<td>Neither stage</td>
+</tr>
+<tr>
+<td>4</td>
+<td>10</td>
+<td>2</td>
+<td>-3</td>
+<td>Neither stage</td>
+</tr>
+<tr>
+<td>3</td>
+<td>2</td>
+<td>0</td>
+<td>-2</td>
+<td>Third only</td>
+</tr>
+<tr>
+<td>9</td>
+<td>5</td>
+<td>2</td>
+<td>3</td>
+<td>Neither stage</td>
+</tr>
+<tr>
+<td>8</td>
+<td>8</td>
+<td>0</td>
+<td>4</td>
+<td>Third only</td>
+</tr>
+<tr>
+<td>7</td>
+<td>0</td>
+<td>-2</td>
+<td>5</td>
+<td>Neither stage</td>
+</tr>
+<tr>
+<td>2</td>
+<td>3</td>
+<td>0</td>
+<td>-1</td>
+<td>Both</td>
+</tr>
+<tr>
+<td>1</td>
+<td>6</td>
+<td>-2</td>
+<td>0</td>
+<td>Neither stage</td>
+</tr>
+<tr>
+<td>0</td>
+<td>9</td>
+<td>-4</td>
+<td>1</td>
+<td>Neither stage</td>
+</tr>
+</tbody>
+</table></div>
+<p>The third observation leaves (3, 2), (8, 8) and (2, 3). The fourth leaves only (2, 3), the original secret of the alternative example. The count decreases from 9 to 3 to 1. The earlier candidates were already checked against the first two equations, so we can filter them instead of restarting. Repeating an identical constraint changes nothing: the remaining candidate already satisfies it.</p>
+<p><strong>What this establishes.</strong> An observation restricts the feasible set. It need not reveal the secret immediately, and a redundant observation may provide no new constraint at all.</p>
+</div>
+<div class="notebook-cell" data-cell="72"><h3 id="section-72-1">8.2 Candidate sets and geometric representation</h3>
+<p>We can describe the same reasoning in set notation. Let C<sub>j</sub> be the set of all secret vectors consistent with the first <math xmlns="http://www.w3.org/1998/Math/MathML"><mi>j</mi></math> observations. For the main example, <math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>C</mi><mn>0</mn></msub><mo>=</mo><msubsup><mrow data-mjx-texclass="ORD"><mi mathvariant="double-struck">Z</mi></mrow><mrow data-mjx-texclass="ORD"><mn>11</mn></mrow><mn>2</mn></msubsup></math> because no observations have yet been imposed. For any proposed secret <strong>s</strong>, row <strong>a</strong><sub>i</sub> and public result b<sub>i</sub>, the required error is the remainder of b<sub>i</sub> −<strong>a</strong><sub>i</sub> × <strong>s</strong> modulo 11. Therefore</p>
+<div class="equation"><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>C</mi><mi>j</mi></msub><mo>=</mo><mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">{</mo><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">s</mi></mrow><mo>∈</mo><msubsup><mrow data-mjx-texclass="ORD"><mi mathvariant="double-struck">Z</mi></mrow><mrow data-mjx-texclass="ORD"><mn>11</mn></mrow><mrow data-mjx-texclass="ORD"><mn>2</mn></mrow></msubsup><mo>:</mo><mtable columnalign="left" columnspacing="1em" rowspacing="4pt"><mtr><mtd><mo stretchy="false">(</mo><msub><mi>b</mi><mi>i</mi></msub><mo>−</mo><msub><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">a</mi></mrow><mi>i</mi></msub><mo>×</mo><mrow data-mjx-texclass="ORD"><mi mathvariant="bold">s</mi></mrow><mo stretchy="false">)</mo><mo lspace="thickmathspace" rspace="thickmathspace">mod</mo><mn>11</mn><mo>∈</mo><mo fence="false" stretchy="false">{</mo><mn>10</mn><mo>,</mo><mn>0</mn><mo>,</mo><mn>1</mn><mo fence="false" stretchy="false">}</mo></mtd></mtr><mtr><mtd><mtext>for every </mtext><mi>i</mi><mo>=</mo><mn>1</mn><mo>,</mo><mo>…</mo><mo>,</mo><mi>j</mi></mtd></mtr></mtable><mo data-mjx-texclass="CLOSE">}</mo></mrow></math></div>
+<p>The braces define a set: include a candidate only when the stated condition is true. The colon means “such that”. Adding an observation imposes one more condition, so every member of C<sub>j+1</sub> must already be a member of C<sub>j</sub>. We write C<sub>j+1</sub> ⊆C<sub>j</sub>; the symbol ⊆ means “is a subset of or equal to”. The number of candidates cannot increase. It can remain the same if the new constraint is redundant. If all observations were generated using the same original secret and allowed errors, the original secret stays in every set.</p>
+<p>For our main example, the candidate counts are 121, 33, 9, 2, 1. Why is the first count after an observation 33? The first public equation is 2 × x + 5 × y + e<sub>1</sub> ≡ 3 (mod 11). For each of the 11 possible values of y and each of the three error choices, the inverse of 2 gives exactly one x. Different error choices give different x for a fixed y. Hence there are exactly</p>
+<p>11 × 3 = 33 feasible pairs. The remaining counts follow from the calculations in Sections 7 and 8.</p>
+<p><img alt="Figure 2: successive constraints" decoding="async" loading="lazy" src="/research/assets/cell-071-illustration-1.png"/></p>
+<p>Figure 2. Successive constraints on the same 121-point residue grid. Blue: feasible. Green: original secret. Grey: excluded. The coordinates increase from left to right and bottom to top.</p>
+<p>The final grid contains only the original secret. These grids illustrate candidate filtering, not an attack lattice.</p>
+</div>
+<div class="notebook-cell" data-cell="73"><h3 id="section-73-1">8.3 Computational cross-check and interpretation</h3>
+<p><strong>Verification record: EXP-MATH-003.</strong> Instead of enumerating both secrets and errors separately, we can test a proposed secret by calculating its required error for each public row. This checks the same constraints with a different enumeration procedure.</p>
+<p><strong>How to read and use this cell.</strong> Each triple in <code>rows</code> represents the two coefficients and public result for one observation. The set <code>C</code> initially contains every pair. The loop retains a pair only when <code>(b-a*x-c*y) % q</code> belongs to the allowed residues. <code>counts.append</code> records how many remain after each observation. The assertions check the complete sequence and final secret. Expected output: <code>[121, 33, 9, 2, 1] [(3, 4)]</code>. Keep the original data when reproducing this verification.</p>
+</div>
+<div class="notebook-cell" data-cell="74"><details class="source-code"><summary>Python experiment <span>View source</span></summary><pre><code>from itertools import product
+
+q = 11
+allowed = {10, 0, 1}
+rows = [(2, 5, 3), (4, 2, 10),
+        (1, 1, 7), (1, 0, 3)]
+C = set(product(range(q), repeat=2))
+counts = [len(C)]
+for a, c, b in rows:
+    C = {(x, y) for x, y in C
+         if (b-a*x-c*y) % q in allowed}
+    counts.append(len(C))
+assert counts == [121, 33, 9, 2, 1]
+assert C == {(3, 4)}
+print(counts, sorted(C))</code></pre></details><div class="recorded-output"><p class="mini-label">Recorded output</p><pre>[121, 33, 9, 2, 1] [(3, 4)]
+</pre></div></div>
+<div class="notebook-cell" data-cell="75"><p>Each triple in <code>rows</code> contains the two public coefficients and the public result. The loop retains candidates only when their required error residue is permitted. The verified output is</p>
+<pre><code class="language-text">[121, 33, 9, 2, 1] [(3, 4)]
+</code></pre>
+<p>This is an exact-integer check of the constructed example. It is not a performance benchmark or a demonstration of LWE hardness.</p>
+</div>
+<div class="notebook-cell" data-cell="76"><h4 id="section-76-1">Exercise 8. Optional Python lab: changing an observation</h4>
+<p>Use the alternative data from Exercises 5 and 7. After imposing the first three observations, compare two possible public results of row (1, 0): b<sub>4</sub> = 1 and b<sub>4</sub> = 3. Use the enumeration code to find both candidate sets. Both values are possible for the original secret (2, 3) under the permitted errors. Explain why they need not eliminate the same candidates.</p>
+<p><strong>Worked solution.</strong> First construct the set after three observations. Then filter that same set separately for each proposed fourth result.</p>
+<p><strong>How to read and use this cell.</strong> This is Exercise 8’s worked computational solution. <code>C</code> is filtered using the first three observations of the alternative example. The second loop tests two different fourth public results independently; <code>D</code> is recomputed from the same <code>C</code> for each result. The outputs are <code>1 [(2, 3)]</code> and <code>3 [(2, 3), (3, 2)]</code>. This shows why changing a public observation can change identifiability even with the same coefficients.</p>
+</div>
+<div class="notebook-cell" data-cell="77"><details class="source-code"><summary>Python experiment <span>View source</span></summary><pre><code>from itertools import product
+
+C = set(product(range(11), repeat=2))
+for a, c, b in [(3,1,10), (2,4,4), (1,1,5)]:
+    C = {(x,y) for x,y in C
+         if (b-a*x-c*y) % 11 in (10,0,1)}
+for b in (1, 3):
+    D = {(x,y) for x,y in C
+         if (b-x) % 11 in (10,0,1)}
+    print(b, sorted(D))</code></pre></details><div class="recorded-output"><p class="mini-label">Recorded output</p><pre>1 [(2, 3)]
+3 [(2, 3), (3, 2)]
+</pre></div></div>
+<div class="notebook-cell" data-cell="78"><pre><code class="language-text">1 [(2, 3)]
+</code></pre>
+<pre><code class="language-text">3 [(2, 3), (3, 2)]
+</code></pre>
+<p>For the original secret x = 2, the first public result requires e<sub>4</sub> = 1 −2 = −1. The second requires e<sub>4</sub> = 3 −2 = 1. Both are allowed. The second result is also compatible with (3, 2) because 3 −3 = 0 is permitted. So the two observations have different effects despite using the same coefficient row and original secret.</p>
+<p><strong>What this establishes.</strong> The information revealed by a noisy observation depends on its actual public value and on the earlier constraints. A valid new observation does not necessarily produce unique recovery.</p>
+</div>
+<div class="notebook-cell" data-cell="79"><h3 id="section-79-1">Notebook verification — Candidate filtering and geometry</h3>
+<p>Reproduce the five stages of Figure 2. Change a row or allowed errors to explore how the feasible set changes. This is a finite search in the toy model, not a cryptanalytic benchmark.</p>
+<p><em>Additional notebook exercise; not a new claim from the PDF.</em></p>
+<p><strong>How to read and use this cell.</strong> This optional visual cross-check starts from the 121 unrestricted pairs. It records successive sets of feasible secrets, then displays those sets on residue grids. Inspect how an observation removes points. The coloured points are feasible candidates; the original secret is known to the designer but is not separately highlighted by this code. The last grid shows only (3, 4). The expected counts are 121, 33, 9, 2 and 1. These are finite coordinate grids, not a lattice attack.</p>
+</div>
+<div class="notebook-cell" data-cell="80"><details class="source-code"><summary>Python experiment <span>View source</span></summary><pre><code>from itertools import product
+import matplotlib.pyplot as plt
+
+q = 11
+allowed = {-1, 0, 1}
+rows = [(2, 5, 3), (4, 2, 10), (1, 1, 7), (1, 0, 3)]
+all_candidates = set(product(range(q), repeat=2))
+stages = [all_candidates]
+for a, c, b in rows:
+    stages.append({(x, y) for x, y in stages[-1]
+                   if (b-a*x-c*y) % q in {e % q for e in allowed}})
+print("Feasible candidates:", [len(C) for C in stages])
+for j, C in enumerate(stages):
+    fig, ax = plt.subplots(figsize=(4, 3.6))
+    ax.scatter(*zip(*sorted(all_candidates)), color="lightgrey", s=10)
+    if C:
+        ax.scatter(*zip(*sorted(C)), s=25, label="Feasible")
+    ax.set(xlim=(-0.5, q-0.5), ylim=(-0.5, q-0.5), xlabel="x", ylabel="y",
+           title=f"{j} observations | {len(C)} candidates", aspect="equal")
+    plt.show()
+    plt.close(fig)</code></pre></details><div class="recorded-output"><p class="mini-label">Recorded output</p><pre>Feasible candidates: [121, 33, 9, 2, 1]
+</pre></div><figure class="experiment-figure"><img alt="Recorded Python experiment plot, cell 80, output 2" decoding="async" loading="lazy" src="/research/assets/cell-079-plot-2.png"/><figcaption>Recorded experimental figure</figcaption></figure><figure class="experiment-figure"><img alt="Recorded Python experiment plot, cell 80, output 3" decoding="async" loading="lazy" src="/research/assets/cell-079-plot-3.png"/><figcaption>Recorded experimental figure</figcaption></figure><figure class="experiment-figure"><img alt="Recorded Python experiment plot, cell 80, output 4" decoding="async" loading="lazy" src="/research/assets/cell-079-plot-4.png"/><figcaption>Recorded experimental figure</figcaption></figure><figure class="experiment-figure"><img alt="Recorded Python experiment plot, cell 80, output 5" decoding="async" loading="lazy" src="/research/assets/cell-079-plot-5.png"/><figcaption>Recorded experimental figure</figcaption></figure><figure class="experiment-figure"><img alt="Recorded Python experiment plot, cell 80, output 6" decoding="async" loading="lazy" src="/research/assets/cell-079-plot-6.png"/><figcaption>Recorded experimental figure</figcaption></figure></div>
+<div class="notebook-cell" data-cell="81"><h3 id="section-81-1">8.4 Uniqueness versus computational cost</h3>
+<p>We have reached a crucial distinction. Three separate questions must not be confused:</p>
+<ol>
+<li><p><strong>Identifiability:</strong> Do the observations determine exactly one feasible secret? This is a property of the data and the recovery model.</p>
+</li>
+<li><p><strong>Feasibility:</strong> Can we find a secret that satisfies the constraints? If several secrets are feasible, finding one does not guarantee finding the original.</p>
+</li>
+<li><p><strong>Computational complexity:</strong> What resources does an algorithm require to solve a precisely defined problem, as its input size changes?</p>
+</li>
+</ol>
+<p>For the main two-observation instance, there are nine feasible secrets. After four observations there is one. We found it quickly because the instance is very small. The fact that an answer is unique does not by itself provide an efficient method to find it, and a large number of possible secrets does not by itself mean recovery is hard.</p>
+<p>For fixed q and an unrestricted n-coordinate secret, exhaustive enumeration may examine up to q<sup>n</sup> candidates. For an invertible square system with n error coordinates, three permitted error values per coordinate yield 3<sup>n</sup> possible error hypotheses. For n = 20 that is 3,486,784,401; for n = 256 it is approximately 1.39 × 10<sup>122</sup>. These counts are not the exact number of elementary operations: each candidate may require additional calculations. Nor do they prove a lower bound on the cost of every possible solver.</p>
+<p>Contrast this with a noiseless linear system over a finite field. A method called Gaussian elimination systematically removes unknowns using row operations. Our elimination in Section 7.2 is a two-variable example. In the standard dense square case, its operation count is O(n<sup>3</sup>) field operations; this notation and its assumptions will be explained in the next research section. The point for now is that it need not enumerate the q<sup>n</sup> possible secret vectors. We have not yet established the hardness of noisy systems or any standardised cryptographic problem.</p>
+</div>
+<div class="notebook-cell" data-cell="82"><h4 id="section-82-1">Exercise 9. Interpreting uniqueness and difficulty</h4>
+<p>Explain the difference between unique identifiability and efficient recovery. Does finding a compatible candidate always recover the original secret? Does an exponential candidate count prove that every recovery algorithm requires exponential time?</p>
+<p><strong>Worked solution.</strong> Unique identifiability means exactly one candidate satisfies all constraints. Efficient recovery concerns the computational resources needed to obtain the intended answer under a specified model. If several candidates are compatible, a solver may find one quickly without identifying the original. A noiseless invertible linear system can have an enormous unrestricted secret space but a unique solution that can be found by structured elimination. Therefore exponential cardinality does not prove exponential algorithmic complexity. A security claim about randomly generated instances must also define the relevant input distribution and attack model.</p>
+<p><strong>What this establishes.</strong> Uniqueness, feasibility and the cost of recovery are separate ideas. We are now ready to study the cost of algorithms themselves.</p>
+</div><nav class="chapter-pagination" aria-label="Previous and next chapters"><a class="chapter-link" href="/research/pqc-chapter-07.html"><small>Previous</small>7 · Recovery from noisy modular systems</a><a class="chapter-link next" href="/research/pqc-chapter-09.html"><small>Next chapter</small>9 · Preliminary conclusion and scope →</a></nav></article></div></main><footer class="arl-site-footer"><div class="arl-site-shell arl-site-footer-inner"><div><a class="arl-site-brand" href="/">AgentRiskLayer</a><p>Human-led security engineering.</p></div><nav class="arl-site-footer-nav" aria-label="Footer"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html" aria-current="location">Research</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">Contact</a></nav></div></footer></body></html>
