@@ -6,6 +6,8 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {syncProviderAcceptedFollowup} from './enkyron-crm-confirmed-outreach-followup.mjs';
 import {outgoingAttachmentsForDraft} from './enkyron-mail-outgoing.mjs';
+import {fileAcceptedReply} from './enkyron-mail-reply-filing.mjs';
+import {localMailList} from './enkyron-mail-local.mjs';
 import {loadPrivateResendConfig} from './enkyron-mail-private-config.mjs';
 import {createResendInboxReader} from './enkyron-resend-inbox-read.mjs';
 import {OWNER_MAILBOXES} from './enkyron-owner-mail-access.mjs';
@@ -185,7 +187,32 @@ export async function mailSent(pool,operator){
     'ORDER BY s.recorded_at DESC LIMIT 100',
     [key]
   )).rows;
-  return {available:true,items:rows};
+  // Keep the complete submission history for CRM/audit. The Mail workspace
+  // displays tracked native replies as conversations, not duplicate send rows.
+  try{
+    const linked=(await pool.query(
+      "SELECT DISTINCT ON (detail->>'draft_id') detail->>'draft_id' AS draft_id,mailbox_key,thread_id "+
+      "FROM enkyron_mail_local_events WHERE workspace_key=$1 AND event_kind='thread_moved' "+
+      "AND detail->>'trigger'='reply_accepted' AND detail->>'draft_id'=ANY($2::text[]) "+
+      "ORDER BY detail->>'draft_id',occurred_at DESC,id DESC",
+      [key,rows.map(row=>String(row.draft_id))])).rows;
+    const byDraft=new Map(linked.map(row=>[row.draft_id,row]));
+    const conversations=[];
+    let hasMore=false;
+    for(let page=0;page<4;page++){
+      const result=await localMailList(pool,operator,{folder:'sent',mailbox:'all',page});
+      conversations.push(...result.items);
+      hasMore=result.has_more;
+      if(!hasMore)break;
+    }
+    return {available:true,items:rows.map(row=>{
+      const match=byDraft.get(String(row.draft_id));
+      return match&&match.mailbox_key===row.mailbox_key
+        ?{...row,reply_thread_id:match.thread_id}:row;
+    }),conversations,conversations_more:hasMore};
+  }catch{
+    return {available:true,items:rows,conversation_unavailable:true};
+  }
 }
 // Link metadata for an existing submitted email. This NEVER calls Resend,
 // changes the recipient, or pretends a provider acceptance is delivery.
@@ -660,12 +687,19 @@ export async function mailReplyDraft(pool,actor,input,{
     'UPDATE enkyron_mail_send_attempts SET outcome=$2,'+
     'provider_message_id=$3,completed_at=NOW() WHERE id=$1',
     [prepared.attemptId,outcome,providerId]);
+  const filing=outcome==='accepted'
+    ?await fileAcceptedReply(pool,actor,{mailbox,threadId,emailId,draftId,
+      providerId,attemptId:prepared.attemptId})
+    :{moved:false,reason:'provider_outcome_uncertain'};
   const followup=outcome==='accepted'
     ?await syncProviderAcceptedFollowup(pool,actor,draftId):
     {updated:false,reason:'provider_outcome_uncertain'};
-  return {outcome,provider_message_id:providerId,followup,
+  return {outcome,provider_message_id:providerId,followup,filing,
     notice:providerId
       ?'Resend accepted this reply. Delivery not confirmed. '+
+       (filing.moved?'Conversation moved locally to Sent. ':
+        filing.reason==='not_in_inbox'?'Existing folder preserved. ':
+        'Conversation not moved: newer message or local filing not verified. ')+
        (followup.updated?'CRM seven-day follow-up updated.':
         'CRM follow-up not changed; review the linked opportunity.')
       :'Reply outcome uncertain. Do not resend without reviewing the provider.'};

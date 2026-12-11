@@ -2630,7 +2630,7 @@ class EnkyronWindow(QMainWindow):
         self._mail_auto_running = True
         self.mail_inbox.refresh_button.setEnabled(False)
 
-        def complete(note="", refresh=False):
+        def complete(note="", refresh=False, reopened=False):
             self._mail_auto_running = False
             self.mail_inbox.refresh_button.setEnabled(self.mail_provider_ready)
             if note and self.mail_inbox.selected_folder == "inbox":
@@ -2638,6 +2638,8 @@ class EnkyronWindow(QMainWindow):
                 self.mail_inbox.connection_label.setVisible(True)
             if refresh:
                 self.load_local_mail_metadata()
+            if reopened and self.mail_inbox.selected_folder == "sent" and not self.mail_inbox.reply_editor.isVisible():
+                self.load_mail_sent()
             if not refresh or self.mail_inbox.selected_folder != "inbox":
                 return
             if (self.mail_inbox._local_page != 0
@@ -2679,7 +2681,8 @@ class EnkyronWindow(QMainWindow):
                     warning = ("Inbox checked automatically at {} · "
                                "{} new, {} updated conversation(s).").format(
                                    checked, new, updated)
-                complete(warning, refresh=changed)
+                reopened = bool(isinstance(result, dict) and result.get("reopened_threads"))
+                complete(warning, refresh=changed or reopened, reopened=reopened)
                 if not failure and isinstance(result, dict):
                     self.archive_mail_batch()
             self.bridge.call("mail-local-sync-bodies",
@@ -5394,6 +5397,10 @@ class EnkyronWindow(QMainWindow):
                             "another reply. Do not retry blindly.")
                         return
                     if outcome=="accepted":
+                        if (result.get("filing") or {}).get("moved"):
+                            self.load_local_mail_metadata()
+                            if self.mail_inbox.selected_folder == "inbox":
+                                self.load_local_mail(self.mail_inbox.selected_mailbox)
                         self.sync_local_mail(scope["mailbox"])
                         QMessageBox.information(self,"Reply status",
                             str(result.get("notice") or
@@ -5479,6 +5486,10 @@ class EnkyronWindow(QMainWindow):
                 self._reply_context = None
                 self.load_mail_sent()
                 if outcome == "accepted":
+                    if (result.get("filing") or {}).get("moved"):
+                        self.load_local_mail_metadata()
+                        if self.mail_inbox.selected_folder == "inbox":
+                            self.load_local_mail(self.mail_inbox.selected_mailbox)
                     self.sync_local_mail(ctx["mailbox"])
                     QMessageBox.information(self, "Reply status",
                         str(result.get("notice") or
@@ -5657,7 +5668,12 @@ class EnkyronWindow(QMainWindow):
                 return
             entries = data.get("items") or []
             self.mail_sent_items = entries
-            self.mail_inbox.show_local_records("sent", entries)
+            self.mail_inbox.show_local_records("sent", entries,
+                more=bool(data.get("conversations_more")),
+                conversations=data.get("conversations"))
+            if data.get("conversation_unavailable") and self.mail_inbox.selected_folder == "sent":
+                self.mail_inbox.connection_label.setText("Sent conversation listing unavailable; showing submission history.")
+                self.mail_inbox.connection_label.setVisible(True)
             self.mail_sent_table.setRowCount(len(entries))
             for n, entry in enumerate(entries):
                 fields = [

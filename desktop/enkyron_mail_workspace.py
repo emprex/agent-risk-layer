@@ -1185,7 +1185,9 @@ class MailInboxView(QWidget):
                 self.replyRequested.emit(mailbox, thread_id)
             )
         menu.addSeparator()
-        entry_index = self.thread_list.row(item)
+        entry_index = item.data(Qt.ItemDataRole.UserRole + 2)
+        if not isinstance(entry_index, int):
+            entry_index = self.thread_list.row(item)
         entry = self.items[entry_index] if 0 <= entry_index < len(self.items) else {}
         flagged = bool(isinstance(entry, dict) and entry.get("flagged") is True)
         unread = bool(isinstance(entry, dict) and entry.get("unread") is True)
@@ -1199,7 +1201,7 @@ class MailInboxView(QWidget):
             lambda _checked=False: self.localFlagRequested.emit(
                 mailbox, thread_id, not flagged))
         menu.addSeparator()
-        if self._folder in ("trash", "archive", "spam"):
+        if self._folder in ("trash", "archive", "spam", "sent"):
             restore = menu.addAction("Restore to Inbox")
             restore.triggered.connect(
                 lambda _checked=False:
@@ -1226,7 +1228,7 @@ class MailInboxView(QWidget):
         ) or self._folder
         for folder in self.local_folders:
             key = folder.get("key")
-            if key in ("sent", "drafts", actual_folder, "hidden"):
+            if key in ("drafts", actual_folder, "hidden") or (key == "sent" and actual_folder != "inbox"):
                 continue
             action = move.addAction(folder.get("name") or key)
             action.triggered.connect(
@@ -1239,7 +1241,7 @@ class MailInboxView(QWidget):
             action = labels.addAction(str(entry.get("name") or "Label"))
             action.setCheckable(True)
             applied = str(entry.get("name") or "") in (
-                self.items[self.thread_list.row(item)].get("labels") or ""
+                (self.items[entry_index].get("labels") if 0 <= entry_index < len(self.items) else "") or ""
             ).split(", ")
             action.setChecked(applied)
             action.triggered.connect(
@@ -1530,7 +1532,7 @@ class MailInboxView(QWidget):
         self._filter(self.search.text())
         return True
 
-    def show_local_records(self, kind, records, more=False):
+    def show_local_records(self, kind, records, more=False, conversations=None):
         """Show Sent and Drafts in the same three-pane workspace as Inbox."""
         if not self.local_mode or kind not in ("sent", "drafts") or self._folder != kind:
             return False
@@ -1544,6 +1546,8 @@ class MailInboxView(QWidget):
         self.thread_list.blockSignals(True)
         for index, record in enumerate(self.items):
             if not isinstance(record, dict):
+                continue
+            if kind == "sent" and isinstance(conversations, list) and record.get("reply_thread_id"):
                 continue
             account = record.get("mailbox_key")
             # Do not attribute a draft with missing account metadata to an account.
@@ -1563,7 +1567,31 @@ class MailInboxView(QWidget):
             item.setData(Qt.ItemDataRole.UserRole, ("local-" + kind, index))
             item.setToolTip(subject)
             self.thread_list.addItem(item)
+        if kind == "sent" and isinstance(conversations, list):
+            for record in conversations[:200]:
+                if not isinstance(record, dict):
+                    continue
+                account, thread = record.get("mailbox"), record.get("id")
+                if account not in self._mailboxes or not isinstance(thread, str) or not _MAIL_UUID.fullmatch(thread):
+                    continue
+                if self.selected_mailbox != "all" and account != self.selected_mailbox:
+                    continue
+                index = len(self.items)
+                self.items.append(record)
+                subject = str(record.get("subject") or "(No subject)")[:300]
+                sender = _safe_sender_label(str(record.get("sender") or ""))
+                date = _display_date(record.get("last_message_at"))
+                label = (sender + "\n" if sender else "") + subject + "\nAwaiting reply"
+                if date:
+                    label += " · " + date
+                item = QListWidgetItem(label)
+                item.setData(Qt.ItemDataRole.UserRole, (account, thread))
+                item.setData(Qt.ItemDataRole.UserRole + 1, "sent")
+                item.setData(Qt.ItemDataRole.UserRole + 2, index)
+                item.setToolTip(subject)
+                self.thread_list.addItem(item)
         self.thread_list.blockSignals(False)
+        self.count.setText("{} conversation(s) / sent records".format(self.thread_list.count()))
         self._filter(self.search.text())
         return True
 
@@ -1798,7 +1826,9 @@ class MailInboxView(QWidget):
             return
         self.current_thread_mailbox = source
         self.current_thread_id = thread_id
-        row = self.thread_list.row(current)
+        row = current.data(Qt.ItemDataRole.UserRole + 2)
+        if not isinstance(row, int):
+            row = self.thread_list.row(current)
         record = self.items[row] if 0 <= row < len(self.items) else {}
         self.subject.setText(
             str(record.get("subject") or "(No subject)")[:300]
