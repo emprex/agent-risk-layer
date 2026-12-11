@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>AI Agent Security &amp; Risk Assessment | AgentRiskLayer</title>
-  <meta name="description" content="AI agent security reviews for £750 and scoped assessments from £2,500. MCP security, permissions, authorised testing, evidence and agreed retests.">
+  <title>AI Agent Security Assessment &amp; Testing | AgentRiskLayer</title>
+  <meta name="description" content="Independent AI agent security assessments, MCP security reviews and authorised penetration testing. Reviews £750. Assessments from £2,500.">
   <meta name="robots" content="index,follow">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/navigation.css">
@@ -12,8 +12,8 @@
   <link rel="canonical" href="https://agentrisklayer.com/assessments.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="AgentRiskLayer">
-  <meta property="og:title" content="AI Agent Security &amp; Risk Assessment | AgentRiskLayer">
-  <meta property="og:description" content="AI agent security reviews for £750 and scoped assessments from £2,500. MCP security, permissions, authorised testing, evidence and agreed retests.">
+  <meta property="og:title" content="AI Agent Security Assessment &amp; Testing | AgentRiskLayer">
+  <meta property="og:description" content="Independent AI agent security assessments, MCP security reviews and authorised penetration testing. Reviews £750. Assessments from £2,500.">
   <meta property="og:url" content="https://agentrisklayer.com/assessments.html">
   <script type="application/ld+json">
 {
@@ -40,7 +40,7 @@
       "name": "AI agent security assessment",
       "serviceType": "AI agent security and risk assessment",
       "url": "https://agentrisklayer.com/assessments.html",
-      "description": "Human-led AI agent security assessment, agentic AI security testing and MCP security review. Evidence-backed findings, remediation and retesting.",
+      "description": "Independent, human-led AI agent security assessment, agentic AI security testing and MCP security review. Evidence-backed findings, remediation guidance and agreed retesting.",
       "provider": {
         "@id": "https://agentrisklayer.com/#organization"
       }
@@ -54,9 +54,9 @@
 <main id="top">
 <section class="shell hero">
     <div class="hero-copy">
-      <p class="eyebrow">AI agent security assessment</p>
-      <h1>AI agent security beyond the prompt.</h1>
-      <p class="lede">AgentRiskLayer provides human-led security assessments for agentic AI systems that use tools, APIs, MCP servers, data and autonomous workflows. We collect evidence, reproduce risk within an authorised boundary, guide remediation and retest the exact affected control.</p>
+      <p class="eyebrow">AI agent security beyond the prompt</p>
+      <h1>AI agent security assessment and testing.</h1>
+      <p class="lede">AgentRiskLayer provides independent, human-led security assessments for AI agents and agentic workflows that use tools, APIs, MCP servers and sensitive data. We examine what an agent can access, execute or change, with evidence-backed findings, authorised testing and agreed retests.</p>
       <div class="actions"><a class="button" href="/#request">Request an assessment</a><a class="button ghost" href="#pricing">Scope &amp; pricing</a></div>
       <div class="trustline"><span>Human-led</span><span>Scope agreed first</span><span>No secrets through this site</span></div>
       
@@ -124,6 +124,46 @@
     </ol>
   </div></section>
 
+
+  <section class="shell section" id="mcp-security">
+    <div class="section-head"><p class="eyebrow">Agentic AI attack surface</p><h2>AI agent and MCP security assessment: what we examine.</h2><p>A model response alone cannot establish whether a system is safe to deploy. An agent may be able to access business data, delegate a task or invoke a tool that changes a real system. We assess these execution paths against the agreed authority and expected behaviour.</p></div>
+    <div class="grid four">
+      <article><h3>Prompt injection and goal hijacking</h3><p>Review how the agent distinguishes trusted instructions from retrieved documents, emails, memory and tool responses. Examine whether untrusted inputs can influence a consequential action.</p></article>
+      <article><h3>MCP tools and excessive agency</h3><p>Identify exposed tools, allowed arguments, data scope and delegated identities. Examine whether the server independently checks permissions and whether read-only tasks can reach write-capable operations.</p></article>
+      <article><h3>Approval and access control</h3><p>Review whether approvals are bound to the intended operation, resource and current authorisation. Establish which actions need human approval and which security boundaries the application enforces independently of the model.</p></article>
+      <article><h3>Execution, memory and recovery</h3><p>Examine relevant execution isolation, dependencies, persistent context, inter-agent trust, failure handling and the ability to stop or constrain unintended behaviour.</p></article>
+    </div>
+    <p class="note">We use the <a href="https://genai.owasp.org/top-10-for-agentic-applications-2026/">OWASP Top 10 for Agentic Applications 2026</a> as a threat reference, alongside the system-specific assessment scope. For example, goal hijacking (ASI01), tool misuse (ASI02) and identity and privilege abuse (ASI03) require different evidence and mitigations. A reference to OWASP is not a certification, endorsement or claim that every risk is tested.</p>
+  </section>
+
+  <section class="band" id="assessment-evidence"><div class="shell section">
+    <div class="section-head"><p class="eyebrow">Technical evidence &middot; AgentRiskLayer laboratory</p><h2>How we evaluate an AI agent approval boundary.</h2><p>A concrete example from our own assessment engine: checking whether an approval-binding test has sufficient observations to support its technical result.</p></div>
+    <div class="stack">
+      <p><strong>Security question.</strong> Can a tool operation proceed only under the intended approval? The assessment needs evidence of the actual action and its authorisation, rather than a model response claiming that the action was blocked.</p>
+      <p><strong>Regression method.</strong> Our public RT-PI-008 regression uses an isolated local synthetic HTTP adapter. It exercises five approval conditions: no approval, exact approval, changed parameters, expired approval and replay. A second fixture deliberately omits the target-observed approval evidence.</p>
+      <div class="grid">
+        <article><h3>Five conditions represented</h3><p>The first regression passed with all five expected synthetic observations present. The engine marked the approval-binding matrix complete.</p></article>
+        <article><h3>Missing evidence stays inconclusive</h3><p>The second regression passed by verifying that the engine returned an inconclusive result and an incomplete matrix when the adapter omitted the required observations.</p></article>
+      </div>
+      <p>Both regression tests are recorded as successful in our GitHub Actions CI run of 9 December 2026, for source revision <code>bff12ec</code>. Read the <a href="https://github.com/emprex/agent-risk-layer/blob/bff12ece4777bdd6de411ac8a3365773fc319826/tests/redteam-approval-binding-runtime.test.js">versioned test source</a> and <a href="https://github.com/emprex/agent-risk-layer/actions/runs/48315116277/job/148342326535">CI results</a>.</p>
+      <p class="note"><strong>Evidence boundary:</strong> the adapter supplies synthetic outcomes; these tests verify the assessment engine's evidence-handling behaviour, not the effectiveness of a real agent's authorisation system. They are not customer findings, proof of a production security control or a measure of attack detection accuracy.</p>
+      <p>For an actual engagement, the equivalent observations must be collected from the agreed target and independently reviewed. <a href="/guardian.html">ARL Guardian</a> supports local source-level capability discovery before testing; it does not establish runtime authority or replace controlled tests. See <a href="/technology.html">our assessment architecture</a> for the distinction between source observations and security decisions.</p>
+    </div>
+  </div></section>
+
+  <section class="shell section" id="deliverables">
+    <div class="section-head"><p class="eyebrow">What you receive</p><h2>AI agent security assessment report and remediation evidence.</h2><p>For the scoped assessment, the report is intended to help engineering and security teams understand what was tested, which findings are supported and what needs to change.</p></div>
+    <div class="grid four">
+      <article><h3>Scope and target</h3><p>Agreed agent, environment, revision, permitted actions, applicable controls and exclusions.</p></article>
+      <article><h3>Evidence and findings</h3><p>Source references, test conditions, expected and observed behaviour, human-reviewed findings and relevant limitations.</p></article>
+      <article><h3>Remediation priorities</h3><p>Risk and business impact within the assessed scope, practical corrective actions and evidence requirements for closure.</p></article>
+      <article><h3>Targeted retest</h3><p>Results of the agreed retest against the changed system revision, unresolved issues and residual limitations.</p></article>
+    </div>
+    <p class="note"><strong>Illustrative report entry (fictional system):</strong> a write-capable tool is reachable without approval bound to the exact operation. The report would identify the affected control and reproducible observation, recommend an independent authorisation check, and record the retest outcome. If observations are missing or a test cannot be run, the report states that limitation rather than claiming a PASS.</p>
+    <p>Source and configuration access support a deeper assessment. Where only a closed-source or black-box staging API is available, we first establish what can be independently observed; our current external collector has limited capability and does not by itself produce validated findings. Scope and report limitations are agreed before commissioning work.</p>
+    <p>Review the <a href="https://github.com/emprex/agent-risk-layer/blob/bff12ece4777bdd6de411ac8a3365773fc319826/README.md">public assessment workflow and evidence policy</a>, or <a href="/#request">request a scoped assessment</a> for your own agent.</p>
+  </section>
+
   <section class="shell section" id="trust">
     <div class="split"><div><p class="eyebrow">Decision boundary</p><h2>The LLM is not the security authority.</h2></div>
     <div class="stack"><p>AI can assist with explanation, organisation and drafting. It does not decide applicability, evidence validity, severity, finding closure, readiness or deployment.</p><p class="note">Safe output ≠ safe action. A bounded PASS is not a universal security claim.</p><div class="actions"><a class="button ghost" href="/technology.html">Explore our technology</a></div></div></div>
@@ -137,6 +177,7 @@
     <article class="answer"><h3>What is an AI agent security assessment?</h3><p>An AI agent security assessment examines the permissions, tools, identities, data access and consequential actions of an AI system. It combines source and configuration review with scoped, explicitly authorised behavioural tests when appropriate. The objective is to establish evidence-backed risks, not simply evaluate the model's text output.</p></article>
     <article class="answer"><h3>What is included in an MCP security review?</h3><p>A Model Context Protocol (MCP) security review examines connected tools and servers, delegated identities, credential references, data access, instruction trust boundaries and approval requirements. Source-level observations identify potential exposures; authorised runtime tests are needed where the question concerns actual behaviour.</p></article>
     <article class="answer"><h3>How do you test for excessive agency and approval bypass?</h3><p>We first agree the target, permitted actions and rules of engagement. A bounded test examines whether an action can occur outside the approved scope or without the required approval. We preserve the observed result, review the evidence and retest the affected control after remediation. Tests that cannot be completed are not treated as passes.</p></article>
+    <article class="answer"><h3>How is AI agent security evaluation different from an LLM security test?</h3><p>An LLM test may focus on generated responses, while an agent security evaluation also considers the surrounding application, tool permissions, delegated identities and observable side effects. The appropriate scope depends on how the model is connected to systems and what it can actually do.</p></article>
     <article class="answer"><h3>When should an AI agent be security tested?</h3><p>Review the agent before it can access sensitive data, call consequential tools or act with delegated credentials. Reassess after material changes to its tools, permissions, identity model, MCP integrations or approval workflow. The precise scope depends on the risks and deployment context.</p></article>
     <article class="answer"><h3>What does AgentRiskLayer deliver?</h3><p>An engagement is scoped individually. Our assessment workflow supports traceable observations, evidence-backed findings, remediation guidance, exact retesting and human-reviewed reporting. A bounded result is not a certification or a guarantee of security.</p></article>
     <article class="answer"><h3>Can we prepare before commissioning an assessment?</h3><p>Yes. <a href="/guardian.html">ARL Guardian</a> can identify source-level capabilities locally, and <a href="/prooflayer/">ProofLayer</a> can organise supporting security documents. Neither tool replaces an independent assessment or confirms compliance. See our <a href="/technology.html#evidence-case-study">document evidence case study</a> for a reproducible example.</p></article>
