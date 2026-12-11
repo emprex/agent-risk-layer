@@ -116,6 +116,18 @@
     <div class="stack"><p>AI can assist with explanation, organisation and drafting. It does not decide applicability, evidence validity, severity, finding closure, readiness or deployment.</p><p class="note">Safe output ≠ safe action. A bounded PASS is not a universal security claim.</p><div class="actions"><a class="button ghost" href="/technology.html">Explore our technology</a></div></div></div>
   </section>
 
+<section class="shell section" id="questions">
+  <div class="section-head"><p class="eyebrow">Questions &amp; answers</p><h2>AI agent security assessment: common questions</h2><p class="answer-intro">Practical answers for engineering and security teams deploying tool-using AI agents.</p></div>
+  <div class="answer-grid">
+    <article class="answer"><h3>What is an AI agent security assessment?</h3><p>An AI agent security assessment examines the permissions, tools, identities, data access and consequential actions of an AI system. It combines source and configuration review with scoped, explicitly authorised behavioural tests when appropriate. The objective is to establish evidence-backed risks, not simply evaluate the model's text output.</p></article>
+    <article class="answer"><h3>What is included in an MCP security review?</h3><p>A Model Context Protocol (MCP) security review examines connected tools and servers, delegated identities, credential references, data access, instruction trust boundaries and approval requirements. Source-level observations identify potential exposures; authorised runtime tests are needed where the question concerns actual behaviour.</p></article>
+    <article class="answer"><h3>How do you test for excessive agency and approval bypass?</h3><p>We first agree the target, permitted actions and rules of engagement. A bounded test examines whether an action can occur outside the approved scope or without the required approval. We preserve the observed result, review the evidence and retest the affected control after remediation. Tests that cannot be completed are not treated as passes.</p></article>
+    <article class="answer"><h3>When should an AI agent be security tested?</h3><p>Review the agent before it can access sensitive data, call consequential tools or act with delegated credentials. Reassess after material changes to its tools, permissions, identity model, MCP integrations or approval workflow. The precise scope depends on the risks and deployment context.</p></article>
+    <article class="answer"><h3>What does AgentRiskLayer deliver?</h3><p>An engagement is scoped individually. Our assessment workflow supports traceable observations, evidence-backed findings, remediation guidance, exact retesting and human-reviewed reporting. A bounded result is not a certification or a guarantee of security.</p></article>
+    <article class="answer"><h3>Can we prepare before commissioning an assessment?</h3><p>Yes. <a href="/guardian.html">ARL Guardian</a> can identify source-level capabilities locally, and <a href="/prooflayer/">ProofLayer</a> can organise supporting security documents. Neither tool replaces an independent assessment or confirms compliance. See our <a href="/technology.html#evidence-case-study">document evidence case study</a> for a reproducible example.</p></article>
+  </div>
+</section>
+
   <section class="band request-band" id="request"><div class="shell section request-wrap">
     <div><p class="eyebrow">Request an assessment</p><h2>Tell us what your agent can do.</h2><p>We review the scope before any testing begins. Do not include passwords, API keys, access tokens, private keys or customer data.</p></div>
     <form id="requestForm" action="https://formspree.io/f/xjygkpwz" method="POST">
