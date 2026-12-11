@@ -100,13 +100,30 @@
       </div>
     </div>
   </section>
+  <section class="band" id="guardian-evidence"><div class="shell section">
+    <div class="section-head"><p class="eyebrow">Reproducible source inspection</p><h2>How a local AI agent security tool identifies exposed capabilities.</h2><p>Before testing a tool-using agent, establish which code and configuration references deserve security review. Guardian's public preview performs deterministic, bounded source inspection rather than executing the agent or sending its repository to a language model.</p></div>
+    <div class="grid four">
+      <article><h3>Inspect</h3><p>Use <code>arl-guardian inspect . --json</code> in a stable local checkout to obtain structured observations and scan-scope information.</p></article>
+      <article><h3>Review the report</h3><p>Use <code>arl-guardian report .</code> for a concise Markdown overview of capability indicators.</p></article>
+      <article><h3>Preserve the evidence</h3><p>Use <code>arl-guardian evidence .</code> for the technical evidence appendix. Check source references and limitations before sharing it.</p></article>
+      <article><h3>Assess the actual authority</h3><p>Review the agent's effective identity, permission enforcement and approval conditions. Static references do not establish that an operation is reachable or authorised at runtime.</p></article>
+    </div>
+    <p>Requires Node.js 22.5 or later and a local source directory; no database, API key or hosted service. See the <a href="https://github.com/emprex/agent-risk-layer/blob/bff12ece4777bdd6de411ac8a3365773fc319826/packages/guardian/README.md">versioned Guardian documentation</a> for supported commands, scan limits and platform restrictions.</p>
+    <div class="section-head"><p class="eyebrow">Synthetic regression evidence</p><h2>Six capability families, without target execution.</h2><p>Our RC6 regression fixture contains source references to process execution, filesystem writes, outbound network access, credential names, confirmation controls and MCP configuration. The test checks that Guardian identifies all six capability families, produces reproducible results, leaves the source unchanged and does not create the file specified in the fixture.</p></div>
+    <div class="stack">
+      <p>The canonical Guardian regression suite passed in GitHub Actions on 9 December 2026. Its checks also cover synthetic MCP call-chain correlation, scan truncation and the exclusion of credential values from reports. The release ownership tests independently check that the packaged files match the canonical source.</p>
+      <p>Review the <a href="https://github.com/emprex/agent-risk-layer/blob/bff12ece4777bdd6de411ac8a3365773fc319826/packages/guardian/tests/regression.test.mjs">regression test source</a>, <a href="https://github.com/emprex/agent-risk-layer/blob/bff12ece4777bdd6de411ac8a3365773fc319826/tests/guardian-ownership.test.js">package verification tests</a> and <a href="https://github.com/emprex/agent-risk-layer/actions/runs/48315116277/job/148342326535">CI results</a>.</p>
+      <p class="note"><strong>Limits:</strong> these synthetic tests establish bounded scanner behaviour, not detection accuracy against real-world agents or proof of absent vulnerabilities. Source matching is heuristic, not data-flow analysis. An empty or truncated scan is not a security pass. Use a stable local checkout with least-privilege permissions; Guardian is not a filesystem sandbox.</p>
+      <p>Need to determine whether the observed capabilities can be misused or whether a human approval boundary is enforced? Explore our <a href="/assessments.html">AI agent security assessment and testing service</a> and its <a href="/assessments.html#assessment-evidence">approval-boundary regression example</a>.</p>
+    </div>
+  </div></section>
 <section class="shell section" id="questions">
   <div class="section-head"><p class="eyebrow">Questions &amp; answers</p><h2>Questions about MCP and agent discovery</h2><p class="answer-intro">Understand what a local source inspection can establish before you choose a security testing approach.</p></div>
   <div class="answer-grid">
     <article class="answer"><h3>Can Guardian scan an AI agent without running it?</h3><p>Guardian is a local, read-only source inspection tool. It identifies reviewable references to MCP integrations, outbound network access, filesystem mutation, process execution, credentials and approval boundaries without executing the target agent.</p></article>
     <article class="answer"><h3>Does Guardian require an LLM or API key?</h3><p>No. The published Guardian preview uses deterministic discovery without requiring an LLM or API key. The scanner's observations are not a substitute for contextual security review.</p></article>
     <article class="answer"><h3>Is Guardian an MCP vulnerability scanner or a runtime firewall?</h3><p>Guardian maps source-level capabilities and exposure surfaces. It does not enforce runtime permissions, prove that a path is exploitable or issue vulnerability severity verdicts. A source reference should lead to review and, where authorised, a relevant controlled test.</p></article>
-    <article class="answer"><h3>What should I do after discovering a capability?</h3><p>Review the referenced code and its context, including the identity, permitted targets and approval rules. If the behaviour matters to security, agree a bounded test and preserve the resulting evidence. <a href="/#service">AgentRiskLayer assessments</a> can support this next step.</p></article>
+    <article class="answer"><h3>What should I do after discovering a capability?</h3><p>Review the referenced code and its context, including the identity, permitted targets and approval rules. If the behaviour matters to security, agree a bounded test and preserve the resulting evidence. <a href="/assessments.html">AI agent security assessments</a> can support this next step.</p></article>
   </div>
 </section>
 </main>
