@@ -629,6 +629,9 @@ class T05QualificationDialog(QDialog):
                 "Advisory diagnostic: " + str(prepared.get("advisory_reason") or "Not applicable"),
                 "Source: " + str(prepared.get("source_reference") or "No proposed source anchor"),
                 "Excerpt digest: " + str(prepared.get("source_excerpt_sha256") or "Not applicable"),
+                "Selected source line: " + (str(prepared.get("advisory_line")) if
+                    type(prepared.get("advisory_line")) is int else "Not applicable"),
+                str(prepared.get("advisory_quote") or ""),
                 "",
                 str(prepared.get("preview_excerpt") or "No source excerpt proposed."),
                 "",
@@ -662,6 +665,8 @@ class T05QualificationDialog(QDialog):
             label = "Restored human decision."
         elif status == "unverified_local_ai_draft":
             label = "Local AI draft (" + str(prepared.get("advisory_model") or "Ollama") + ") — human review required."
+            if type(prepared.get("advisory_line")) is int:
+                label += " Source anchor L{} resolved from frozen Git.".format(prepared["advisory_line"])
         elif status in ("unavailable", "invalid_draft", "disabled"):
             reason = str(prepared.get("advisory_reason") or "local_adviser_unavailable")
             diagnostics = {
@@ -673,6 +678,7 @@ class T05QualificationDialog(QDialog):
                 "invalid_json": "Local model returned invalid JSON",
                 "invalid_schema": "Local model response did not meet the review schema",
                 "quote_or_candidate_mismatch": "Local model did not ground its observation in the selected source",
+                "unknown_evidence_ref": "Local model selected an unknown source-line identifier",
                 "disabled_by_configuration": "Local AI is disabled by configuration",
                 "discovery_incomplete": "Bounded frozen-source discovery did not complete",
                 "no_search_terms": "No sufficiently specific search terms",

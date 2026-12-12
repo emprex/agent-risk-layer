@@ -11,7 +11,7 @@ import {
   recordT05SharedScope,validateT05SharedScopeRecord
 } from '../desktop/enkyron-t05-qualification.mjs';
 import {intelligenceDigest} from '../src/canonical-intelligence-digest.mjs';
-import {prepareFrozenSourceReview,prepareFrozenSourceReviewAdvisory,compactAdvisoryCandidates} from '../src/agent/frozen-source-review-preparation.mjs';
+import {prepareFrozenSourceReview,prepareFrozenSourceReviewAdvisory,compactAdvisoryCandidates,buildAdvisoryLineRegistry} from '../src/agent/frozen-source-review-preparation.mjs';
 import {askLocalOllama} from '../src/agent/ai/ollama-client.mjs';
 
 const ticketId='43c04d1b-701d-4ba9-b46f-adfaa53e532d';
@@ -438,15 +438,17 @@ test('guided semantic preparation selects a bounded full Python function from ex
       assert.equal(request.think,false);
       assert.equal(request.contextTokens,4096);
       assert.equal(request.maxOutputTokens,384);
-      assert.ok(Buffer.byteLength(request.messages[1].content,'utf8')<=6800);
+      assert.ok(Buffer.byteLength(request.messages[1].content,'utf8')<=4600);
       const candidates=JSON.parse(request.messages[1].content).candidates;
-      assert.ok(candidates.length<=4);
+      assert.ok(candidates.length<=3);
       const selected=candidates.find(c=>c.path==='gptme/guardrails.py'&&c.excerpt.includes('def guardrail_hook'));
       assert.ok(selected);
       assert.equal(selected.kind,'python_function');
       assert.ok(selected.excerpt.includes('return False'));
+      const evidenceRef=selected.excerpt.split('\n').find(s=>s.includes('if mode == "enforce":')).split(' ')[0];
+      assert.ok(request.jsonSchema.properties.evidence_ref.enum.includes(evidenceRef));
       return {available:true,content:JSON.stringify({disposition:'static_observation',
-        candidate_id:selected.candidate_id,quote:'if mode == "enforce":',
+        evidence_ref:evidenceRef,
         rationale:'The selected function returns different results according to the configured guardrail mode.',
         limitations:'The active configuration and actual enforcement are not observed.'})};
     };
@@ -455,6 +457,8 @@ test('guided semantic preparation selects a bounded full Python function from ex
     assert.equal(result.source_path,'gptme/guardrails.py');
     assert.equal(result.source_start_line,42);
     assert.equal(result.source_end_line,47);
+    assert.equal(result.advisory_line,45);
+    assert.equal(result.advisory_quote,'    if mode == "enforce":');
     assert.equal(result.source_excerpt_sha256,frozenSourceExcerpt(f.dir,options.targetSha,
       result.source_path,result.source_start_line,result.source_end_line).source_excerpt_sha256);
     const unavailable=await prepareFrozenSourceReviewAdvisory(options,{ask:async()=>({available:false,reason:'ollama_timeout'})});
@@ -470,12 +474,11 @@ test('guided semantic preparation selects a bounded full Python function from ex
     const unsafeReason=await prepareFrozenSourceReviewAdvisory(options,{ask:async()=>({available:false,reason:'raw sensitive diagnostic'})});
     assert.equal(unsafeReason.advisory_reason,'local_adviser_unavailable');
     const hallucination=await prepareFrozenSourceReviewAdvisory(options,{ask:async()=>({
-      available:true,content:JSON.stringify({disposition:'static_observation',candidate_id:'C1',
-        quote:'def invented_nonexistent_function():',
+      available:true,content:JSON.stringify({disposition:'static_observation',evidence_ref:'C1:L999999',
         rationale:'An invented observation that must be rejected by the anchor validator.',
         limitations:'No actual execution was performed.'})})});
     assert.equal(hallucination.advisory_status,'invalid_draft');
-    assert.equal(hallucination.advisory_reason,'quote_or_candidate_mismatch');
+    assert.equal(hallucination.advisory_reason,'unknown_evidence_ref');
     assert.equal(hallucination.disposition,null);
     assert.equal(hallucination.source_path,null);
   }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
@@ -490,7 +493,7 @@ test('guided source qualification invokes local advice only for the selected pen
         calls++;
         const c=JSON.parse(request.messages[1].content).candidates[0];
         return {available:true,content:JSON.stringify({disposition:'static_observation',
-          candidate_id:c.candidate_id,quote:c.excerpt.split('\n').find(s=>s.trim().length>=8),
+          evidence_ref:request.jsonSchema.properties.evidence_ref.enum.find(x=>x.startsWith(c.candidate_id+':')),
           rationale:'The frozen source contains a relevant definition for human review of the criterion.',
           limitations:'No runtime behavior or control result has been established.'})};
       }});
@@ -514,14 +517,23 @@ test('CPU advisory samples preserve exact contiguous lines and respect the input
   }));
   const samples=compactAdvisoryCandidates(alternatives,requirement,
     ['architecture_and_inventory'],'a'.repeat(40));
-  assert.equal(samples.length,4);
+  assert.equal(samples.length,3);
   for(const sample of samples){
     const a=alternatives[Number(sample.candidate_id.slice(1))-1];
-    assert.ok(Buffer.byteLength(sample.excerpt,'utf8')<=1050);
+    assert.ok(Buffer.byteLength(sample.excerpt,'utf8')<=800);
     assert.equal(sample.excerpt,a.preview_excerpt.split('\n')
       .slice(sample.first-a.source_start_line,sample.last-a.source_start_line+1).join('\n'));
     assert.match(sample.excerpt,/architecture defines trust boundaries/);
   }
+  const registry=buildAdvisoryLineRegistry(samples,requirement,['architecture_and_inventory'],'a'.repeat(40));
+  assert.ok(registry.candidates.length>0);
+  assert.ok(Buffer.byteLength(registry.content,'utf8')<=4600);
+  for(const [id,anchor] of registry.anchors){
+    assert.equal(id,anchor.sample.candidate_id+':L'+anchor.lineNumber);
+    assert.equal(anchor.line,anchor.sample.excerpt.split('\n')[anchor.lineNumber-anchor.sample.first]);
+    assert.ok(registry.candidates.some(c=>c.candidate_id===anchor.sample.candidate_id&&c.excerpt.includes(id+' '+anchor.line)));
+  }
+  assert.equal(registry.anchors.has('C1:L999999'),false);
 });
 
 test('Ollama client uses explicit CPU options and returns only numeric performance metrics when requested',async()=>{
