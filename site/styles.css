@@ -77,3 +77,60 @@
 .home-card a:focus-visible,.home-trust a:focus-visible,.home-help a:focus-visible{outline:2px solid var(--brand);outline-offset:4px}
 @media(max-width:900px){.home-method{grid-template-columns:repeat(2,minmax(0,1fr))}.home-hero{padding-top:54px}.service-page{padding-top:54px}}
 @media(max-width:620px){.home-desktop-break{display:none}.home-card-grid,.home-method{grid-template-columns:1fr}.home-hero{padding:46px 0 30px}.home-section{padding:34px 0 44px}.home-card{padding:20px}.home-card .button{width:100%;text-align:center}.service-page{padding-top:44px}}
+
+/* Shared ARL visual identity — public pages only. Local illustration assets, no tracking or external fonts. */
+:root{--bg:#090f20;--panel:#101c35;--line:#30435f;--text:#f5f8ff;--muted:#b4c4d9;--brand:#58f2cf;--max:1200px}
+.arl-page{background:radial-gradient(ellipse 75% 540px at 85% 200px,#192f5a 0,transparent 100%),var(--bg)}
+.arl-page .hero,.arl-page .tech-hero{min-height:0;gap:48px;padding:76px 0 64px}
+.arl-page .hero h1,.arl-page .service-title,.arl-page .tech-intro h1,.arl-page .home-hero h1{font-size:clamp(2.6rem,5.1vw,4.8rem);line-height:1.04;letter-spacing:-.052em;overflow-wrap:break-word}
+.arl-page .section h2{font-size:clamp(1.9rem,3.5vw,3.05rem);line-height:1.12}
+.arl-page .lede,.arl-page .web-intro{font-size:1.12rem}
+.arl-page .trustline span{background:#14253e;border-color:#3a5374}
+.arl-page .button,.arl-page .arl-site-cta{border-radius:8px}
+.arl-page .button.ghost{border-color:#5c7092}
+.arl-page .button:hover:not(.ghost){background:#b2ffec}
+.arl-page .button.ghost:hover{background:#1b2d4a;border-color:#83a8fa}
+.arl-page a:focus-visible,.arl-page button:focus-visible{outline:3px solid #ffd166;outline-offset:4px}
+.arl-page .actions{flex-wrap:wrap}
+.arl-page .arl-visual-card{background:#101c35;border-color:#415e87;padding:12px;box-shadow:0 16px 46px #03081766}
+.arl-page .arl-visual-card div{padding:11px 14px}
+.arl-page .arl-visual-card span{color:#90b5ff}
+.arl-hero-illustration{display:block;width:100%;height:auto;border-radius:13px;box-shadow:0 12px 32px #03081733}
+.arl-page .arl-visual-card .arl-hero-illustration{margin-bottom:10px}
+.arl-feature-hero{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:48px;align-items:center}
+.arl-feature-hero .section-head{margin:0}
+.arl-page .home-hero.arl-feature-hero{padding:64px 0 60px}
+.arl-web .service-page{padding-top:64px}
+.arl-web .web-pillars{margin-top:38px}
+.arl-page .section{padding-block:72px}
+.arl-page .band{background:#121f37;border-color:#30435f}
+.arl-page .grid article,.arl-page .answer,.arl-page .home-card,.arl-page .web-pillars article,.arl-page .web-offer,.arl-page .web-pilot,.arl-page .case-study{border-radius:14px;border-color:#3c5375;background:#152744}
+.arl-page .grid article,.arl-page .web-pillars article,.arl-page .answer,.arl-page .home-card{border-top:3px solid #4a88ea}
+.arl-page .grid article:nth-child(even),.arl-page .web-pillars article:nth-child(2),.arl-page .answer:nth-child(even),.arl-page .home-card:nth-child(even){border-top-color:#58f2cf}
+.arl-page .web-offer-featured{border-color:#58f2cf;background:linear-gradient(145deg,#153f46,#142744 65%);box-shadow:0 10px 30px #03081750}
+.arl-page .web-price{color:#fff}
+.arl-page .process li{padding:20px 16px;background:#101c35;border:1px solid #3c5375;border-radius:12px}
+.arl-page .process li>span{display:inline-block;padding:4px 9px;border:1px solid #3d827f;border-radius:7px;background:#153c46}
+.arl-page .stack .note{background:#162644}
+.arl-page .case-metric,.arl-page .web-pilot-facts>div{background:#0c1b33}
+.arl-page .tech-hero-visual{background:radial-gradient(ellipse at center,#1e4067,transparent 65%),linear-gradient(155deg,#1a3055,#101c35)}
+.arl-page .tech-map{background:linear-gradient(160deg,#193159,#101c35)}
+.arl-page .tech-link span,.arl-page .tech-fork span{background:#142744}
+.arl-page .tech-core{background:#153c46}
+.arl-page .tech-orbit-ring{background:#2d5a901a;border-color:#659bf166}
+.arl-page .tech-orbit-ring.inner{border-color:#58f2cf66}
+.arl-page .tech-node{background:#132746}
+.arl-page .tech-close-card{background:radial-gradient(ellipse at 5% 10%,#1e5062,transparent 70%),var(--panel)}
+.arl-product-illustration{display:block;width:100%;height:auto;margin:0 0 18px;border-radius:9px;min-width:0}
+.arl-home .home-card .arl-product-illustration{max-height:190px;object-fit:cover;object-position:center}
+.arl-page .tech-products .arl-product-illustration{margin-bottom:20px}
+.arl-page .legal{position:relative;background:#f7f9fd;color:#14233a;padding:48px 42px;max-width:900px;margin:48px auto 64px;border-radius:18px;border-top:4px solid #3477d7;box-shadow:0 14px 40px #03081744}
+.arl-page .legal .eyebrow{color:#145ac2}
+.arl-page .legal h1{font-size:clamp(2.1rem,4vw,3.3rem);line-height:1.12}
+.arl-page .legal h2{border-bottom:1px solid #d6e2f1;padding-bottom:10px}
+.arl-page .legal p,.arl-page .legal li{color:#364760}
+.arl-page .legal a{color:#145ac2;text-decoration:underline;text-underline-offset:3px}
+.arl-legal-illustration{display:block;width:190px;height:auto;float:right;margin:0 0 20px 24px;border-radius:10px}
+@media(max-width:900px){.arl-page .hero,.arl-page .tech-hero{grid-template-columns:1fr;padding:48px 0;gap:28px}.arl-page .arl-visual-card{max-width:620px;width:100%;margin:auto}.arl-feature-hero{grid-template-columns:1fr;gap:24px}.arl-feature-hero .arl-hero-illustration{max-width:620px;margin:auto}.arl-page .section{padding-block:54px}.arl-page .home-hero.arl-feature-hero{padding:48px 0}}
+@media(max-width:620px){.arl-page .hero h1,.arl-page .tech-intro h1,.arl-page .service-title,.arl-page .home-hero h1{font-size:clamp(2.25rem,9vw,3.1rem)}.arl-page .section{padding-block:42px}.arl-page .legal{padding:24px 20px;margin:24px auto 42px}.arl-legal-illustration{width:112px;margin:0 0 12px 12px}.arl-page .process li{padding:15px}.arl-home .home-card .arl-product-illustration{max-height:none}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}

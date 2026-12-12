@@ -15,3 +15,32 @@
 @media(max-width:940px){.reader-layout{grid-template-columns:210px minmax(0,1fr);gap:25px}.reader-paper{font-size:16px}.reader-shell{padding-top:20px}.reader-sidebar-inner{padding:14px 10px}.chapter-nav a{font-size:.8rem}}
 @media(max-width:720px){.reader-shell{width:calc(100% - 28px);padding:16px 0 40px}.reader-layout{grid-template-columns:minmax(0,1fr);gap:22px}.reader-sidebar{position:static}.reader-sidebar-inner{max-height:none;overflow:visible;padding:13px}.reader-sidebar-title{margin-bottom:9px}.chapter-nav{display:flex;overflow-x:auto;gap:6px;padding:4px 0 7px;scroll-snap-type:x proximity}.chapter-nav a{flex:0 0 150px;border:1px solid var(--line,#263342);scroll-snap-align:start;font-size:.79rem}.reader-paper{padding:0;font-size:16px}.reader-paper h1{font-size:clamp(2rem,7vw,2.85rem)}.reader-paper h3{font-size:1.27rem}.reader-paper .equation{padding:10px 6px}.reader-paper .table-scroll th,.reader-paper .table-scroll td{padding:9px}.reader-breadcrumb{margin-bottom:14px;font-size:.76rem}.chapter-pagination{gap:8px}.chapter-link{padding:12px;font-size:.84rem}}
 @media print{body{background:#fff;color:#111}.arl-site-header,.arl-site-footer,.reader-sidebar,.reader-breadcrumb,.chapter-pagination,.on-page,.reader-start,.skip-reader{display:none}.reader-shell{width:100%;padding:0}.reader-layout{display:block}.reader-paper,.reader-paper p,.reader-paper strong,.reader-paper h1,.reader-paper h2,.reader-paper h3,.reader-paper h4,.reader-paper math{color:#111}.reader-paper pre,.equation,.reader-note,.table-scroll th{background:#f5f5f5;color:#111}.reader-paper a{color:#111}.reader-paper figure,.equation{break-inside:avoid}.reader-paper h2,.reader-paper h3{break-after:avoid}}
+
+/* Academic reading surface: light paper, navy shell, and preserved mathematics/code layout. */
+@media screen{
+.reader-paper{background:#f7f9fd;border-radius:14px;border-top:4px solid #3477d7;padding:34px 38px 36px;color:#28374d;box-shadow:0 12px 36px #03081744}
+.reader-paper h1,.reader-paper h2,.reader-paper h3,.reader-paper h4,.reader-paper h5,.reader-paper h6,.reader-paper strong,.reader-paper .paper-byline strong{color:#14233a}
+.reader-paper h2,.reader-paper hr,.chapter-pagination{border-color:#d1ddeb}
+.reader-paper .paper-kicker,.reader-paper .mini-label,.reader-paper .part-divider,.reader-paper a:not(.chapter-link):not(.reader-cta){color:#145ac2}
+.reader-paper .paper-subtitle,.reader-paper .paper-byline,.reader-paper figcaption,.reader-paper p:has(>em:only-child){color:#52647c}
+.reader-paper .reader-note,.reader-paper .on-page,.reader-paper .source-code,.reader-paper .original-contents{background:#eaf0f8;border-color:#c9d8e9;color:#364760}
+.reader-paper .source-code summary,.reader-paper .original-contents summary{color:#14233a}
+.reader-paper .source-code summary span{color:#145ac2}
+.reader-paper blockquote{background:#e6f3f3;color:#364760;border-color:#197f84}
+.reader-paper math{color:#14233a}
+.reader-paper .equation{background:#edf3fa;border-color:#cbd9e9}
+.reader-paper .table-scroll,.reader-paper .table-scroll th,.reader-paper .table-scroll td{border-color:#cbd9e9}
+.reader-paper .table-scroll th{background:#deebfa;color:#14233a}
+.reader-paper .table-scroll tbody tr:nth-child(2n){background:#eef3f9}
+.reader-paper code{color:#184476;background:#e0ebf8}
+.reader-paper pre{background:#0d1a30;color:#d2ebf8}
+.reader-paper pre code{color:inherit;background:transparent}
+.reader-paper .reader-cta.secondary{color:#145ac2;border-color:#145ac2}
+.reader-paper .chapter-link{background:#e9f0fa;color:#14233a;border-color:#c9d8e9}
+.reader-paper .chapter-link small{color:#145ac2}
+.reader-sidebar-inner{background:#132441;border-color:#405a80}
+.chapter-nav a[aria-current=page]{background:#1b4060;color:#7af3d2;border-color:#4b8ca2}
+.reader-paper :focus-visible{outline-color:#145ac2}
+@media(max-width:940px){.reader-paper{padding:26px 24px}}
+@media(max-width:720px){.reader-paper{padding:18px 16px;border-radius:10px}}
+}
