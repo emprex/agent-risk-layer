@@ -32,6 +32,8 @@ class T05QualificationDialog(QDialog):
         self.queue_binding = dict(queue_binding) if queue_binding is not None else None
         self.guided = self.queue_binding is not None
         self.queue_criterion = None
+        self.shared_scope = None
+        self.skip_shared_scope = False
         self.loaded_binding = None
         self.closed = False
         self.writing = False
@@ -46,6 +48,10 @@ class T05QualificationDialog(QDialog):
         self.active_criterion = None
         self.setWindowTitle("Evidence Qualification · Existing candidate")
         self.setMinimumSize(760, 630)
+        if self.guided and parent is not None and parent.screen() is not None:
+            screen = parent.screen().availableGeometry()
+            self.resize(min(1240, max(760, screen.width() - 60)),
+                        min(880, max(630, screen.height() - 80)))
         layout = QVBoxLayout(self)
 
         self.heading = QLabel("EVIDENCE QUALIFICATION — " + (control_id or "Pending reviews"))
@@ -142,7 +148,7 @@ class T05QualificationDialog(QDialog):
         self.preview_button.setEnabled(False)
         actions.addWidget(self.preview_button)
         self.record_button = QPushButton(
-            "Confirm & record · Next" if self.guided else "Record evidence qualification"
+            "Confirm && record · Next" if self.guided else "Record evidence qualification"
         )
         self.record_button.setObjectName("primary")
         self.record_button.setEnabled(False)
@@ -152,6 +158,10 @@ class T05QualificationDialog(QDialog):
         self.reload_button.clicked.connect(self.load_queue)
         if self.guided:
             actions.addWidget(self.reload_button)
+        self.individual_button = QPushButton("Review individually")
+        self.individual_button.clicked.connect(self.review_individually)
+        self.individual_button.hide()
+        actions.addWidget(self.individual_button)
         close = QPushButton("Close")
         close.clicked.connect(self.reject)
         actions.addWidget(close)
@@ -188,6 +198,12 @@ class T05QualificationDialog(QDialog):
         if not self.guided or not self.same_ticket() or self.writing:
             return
         self.loading = True
+        self.shared_scope = None
+        self.individual_button.hide()
+        self.record_button.setText("Confirm && record · Next")
+        self.disposition.setEnabled(True)
+        self.rationale.setReadOnly(False)
+        self.limitations.setReadOnly(False)
         self.reload_button.setEnabled(False)
         self.preview_button.setEnabled(False)
         self.record_button.setEnabled(False)
@@ -230,6 +246,12 @@ class T05QualificationDialog(QDialog):
             "{} / {} candidate criteria reviewed · {} pending · {} / {} candidates reviewed"
             " · {} controls represented. This is not compliance or evidence verification."
             .format(done, total, pending, complete, candidates, controls))
+        group = result.get("shared_scope")
+        if group is not None and not self.skip_shared_scope:
+            if not self.show_shared_scope(group, pending):
+                self.notice.setText("Shared scope review refused: inconsistent membership. Reload or review individually.")
+                self.individual_button.show()
+            return
         item = result.get("next")
         if pending == 0 and item is None:
             self.heading.setText("EVIDENCE QUALIFICATION — " +
@@ -251,9 +273,112 @@ class T05QualificationDialog(QDialog):
         self.control_id = item["control_id"]
         self.evidence_id = item["evidence_id"]
         self.queue_criterion = item["criterion_number"]
-        self.heading.setText("EVIDENCE QUALIFICATION — " + self.control_id)
+        self.heading.setText("EVIDENCE QUALIFICATION — " + self.control_id +
+                             " · Criterion " + str(self.queue_criterion))
         self.identity.setText("Candidate: " + self.evidence_id)
         self.load()
+
+    def show_shared_scope(self, group, pending):
+        if (not isinstance(group, dict) or not self.matches_scope(group)
+                or group.get("ticket_id") != self.ticket_id
+                or group.get("disposition") != "evidence_gap"
+                or not re.fullmatch(r"[a-f0-9]{64}", str(group.get("group_digest", "")))
+                or not re.fullmatch(r"[a-f0-9]{64}", str(group.get("master_digest", "")))
+                or not isinstance(group.get("rationale"), str)
+                or not isinstance(group.get("limitations"), str)):
+            return False
+        items = group.get("items")
+        if not isinstance(items, list) or not 2 <= len(items) <= pending:
+            return False
+        seen = set()
+        for item in items:
+            if (not isinstance(item, dict)
+                    or not re.fullmatch(r"ARL-KB-(?:00[1-9]|0[1-9][0-9]|10[0-8])", str(item.get("control_id", "")))
+                    or not re.fullmatch(r"cei_[a-f0-9]{32}", str(item.get("evidence_id", "")))
+                    or not re.fullmatch(r"[a-f0-9]{64}", str(item.get("projection_sha256", "")))
+                    or type(item.get("criterion_number")) is not int or not 1 <= item["criterion_number"] <= 40
+                    or not isinstance(item.get("requirement"), str)):
+                return False
+            key = (item["evidence_id"], item["criterion_number"])
+            if key in seen:
+                return False
+            seen.add(key)
+        self.shared_scope = group
+        self.heading.setText("SHARED SCOPE REVIEW — {} criteria".format(len(items)))
+        self.identity.setText("Snapshot: {} · Frozen SHA: {}".format(group["snapshot_id"], group["target_sha"]))
+        self.criterion.clear()
+        self.criterion.addItem("Shared limitation of the existing identity candidates")
+        self.disposition.setCurrentIndex(self.disposition.findData("evidence_gap"))
+        self.disposition.setEnabled(False)
+        self.source_path.clear()
+        self.first.setValue(1)
+        self.last.setValue(1)
+        self.set_source_fields()
+        self.rationale.setPlainText(group["rationale"] + " Shared review SHA-256: " + group["group_digest"] + ".")
+        self.limitations.setPlainText(group["limitations"])
+        self.rationale.setReadOnly(True)
+        self.limitations.setReadOnly(True)
+        self.prior.setText("Only pending matching criteria are included. Earlier qualifications are retained.")
+        lines = ["SHARED CANDIDATE LIMITATION · REVIEW BEFORE RECORDING",
+                 "The same gap will be recorded separately against each exact criterion.",
+                 "Master SHA-256: " + group["master_digest"],
+                 "Group SHA-256: " + group["group_digest"], "",
+                 "If separate authoritative scope evidence changes this decision, review individually.",
+                 "", "EXACT CRITERIA IN THIS GROUP ({}):".format(len(items))]
+        for item in items:
+            lines.append("{} · Criterion {} · {}".format(
+                item["control_id"], item["criterion_number"], item["requirement"]))
+            lines.append("Candidate {} · Projection {}".format(
+                item["evidence_id"], item["projection_sha256"]))
+        self.preview_view.setPlainText("\n".join(lines))
+        self.preview_view.verticalScrollBar().setValue(0)
+        self.preview_button.setEnabled(False)
+        self.individual_button.show()
+        self.individual_button.setEnabled(True)
+        self.record_button.setText("Confirm shared gap · {} criteria".format(len(items)))
+        self.record_button.setEnabled(True)
+        self.notice.setText("Confirm only if the shared limitation applies to every listed candidate. No evidence verification.")
+        return True
+
+    def review_individually(self):
+        if self.writing or not self.same_ticket():
+            return
+        self.skip_shared_scope = True
+        self.load_queue()
+
+    def record_shared_scope(self):
+        group = self.shared_scope
+        if (not group or not self.same_ticket() or self.writing or
+                not self.record_button.isEnabled()):
+            return
+        self.writing = True
+        self.setEnabled(False)
+        self.record_button.setEnabled(False)
+        self.notice.setText("Recording the explicitly confirmed shared gap atomically…")
+        payload = {"ticket_id": self.ticket_id, "group_digest": group["group_digest"], "confirmed": True}
+
+        def received(result, error):
+            self.writing = False
+            self.setEnabled(True)
+            if not self.same_ticket():
+                return
+            if (error or not isinstance(result, dict) or result.get("saved") is not True
+                    or result.get("ticket_id") != self.ticket_id
+                    or result.get("snapshot_id") != group["snapshot_id"]
+                    or result.get("group_digest") != group["group_digest"]
+                    or result.get("recorded_count") != len(group["items"])
+                    or result.get("candidate_verification_state") != "unverified"
+                    or result.get("evidence_accepted") is not False
+                    or result.get("active_tests_executed") != 0):
+                self.notice.setText("Shared review not confirmed. Reload the canonical queue before retrying. " +
+                                    str(error or "Unverified acknowledgement"))
+                self.record_button.setEnabled(False)
+                return
+            if callable(self.on_recorded):
+                self.on_recorded()
+            self.load_queue()
+
+        self.bridge.call("t05-shared-scope-record", payload=payload, callback=received)
 
     def identity_payload(self):
         return {
@@ -514,6 +639,9 @@ class T05QualificationDialog(QDialog):
             if self.guided else "Ready for explicit human confirmation.")
 
     def record(self):
+        if self.shared_scope is not None:
+            self.record_shared_scope()
+            return
         preview = self.preview_data
         if (not self.same_ticket() or not preview or not self.record_button.isEnabled()
                 or self.preview_request != self.review_payload()):

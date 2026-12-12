@@ -40,14 +40,36 @@ const privatePath=p=>/(?:^|\/)(?:\.git|\.env(?:$|\.(?!example$|sample$|template$
   || /\.(?:pem|key|p12|pfx|jks|kdbx)$/i.test(p);
 const secretLike=s=>/-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_-]?key|client[_-]?secret|password|access[_-]?token)\s*[:=]\s*["'][^"'\r\n]{8,}["']|(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[A-Z0-9]{16})/i.test(s);
 
-function patternsFor(requirement){
+// Broad terms such as version/review/policy can locate text, but are not
+// enough to establish relevance. Documentary requirements need an indicator
+// of their particular subject. This is a conservative deterministic gate,
+// not a claim of semantic understanding, evidence acceptance or enforcement.
+const GENERIC=new Set(('version versions versioned review reviewed reviewing policy policies governance approved approval documented documentation source sources configuration configurations relevant evidence recorded required requirement requirements implementation implementing governing applicable actual controls control exact system environment scope material specific security accountable human versioning verify verification').split(' '));
+const PROHIBITED_REQUIREMENT=/prohibited[- ]use|harm[- ]boundar|prohibited boundar/i;
+const PROHIBITED_SEARCH='prohibited[-_ ]+uses?|prohibited[-_ ]+boundar(y|ies)|unacceptable[-_ ]+uses?|forbidden[-_ ]+(uses?|actions?|activities)|disallowed[-_ ]+(uses?|actions?|activities)|harm[-_ ]+boundar(y|ies)|acceptable[-_ ]+use|misuse|harmful[-_ ]+(uses?|activities|actions?)';
+const PROHIBITED_SUBJECT=new RegExp(PROHIBITED_SEARCH,'i');
+const RESTRICTION=/\b(?:prohibited|forbidden|disallowed|unacceptable|must not|shall not|may not|never|not permitted|not allowed|ban(?:ned|s)?|deny|refuse|restrict(?:ed|ion|ions)?)\b/i;
+function specificWords(requirement){
+  return [...new Set(requirement.toLowerCase().match(/[a-z][a-z0-9]{3,}/g)||[])]
+    .filter(w=>!STOP.has(w)&&!GENERIC.has(w)&&!/^arl|^kb/.test(w)).slice(0,12);
+}
+function relevantSignals(requirement,excerpt,preferDocs,signals){
+  if(PROHIBITED_REQUIREMENT.test(requirement))
+    return PROHIBITED_SUBJECT.test(excerpt)&&RESTRICTION.test(excerpt);
+  if(preferDocs)
+    return specificWords(requirement).some(w=>new RegExp('\\b'+w+'(?:s|es)?\\b','i').test(excerpt));
+  return signals.some(s=>!GENERIC.has(s.toLowerCase()));
+}
+function patternsFor(requirement,preferDocs){
+  if(PROHIBITED_REQUIREMENT.test(requirement))return [PROHIBITED_SEARCH];
+  if(preferDocs)return specificWords(requirement);
   // Use the reviewed requirement, not a caller-supplied shell expression.
   // For implementation evidence prefer matching technical groups over generic
   // words. The results are suggestions, never inferred enforcement.
   const topic=TOPICS.filter(([match])=>match.test(requirement)).slice(0,2)
     .map(([,pattern])=>pattern);
   const words=[...new Set(requirement.toLowerCase().match(/[a-z][a-z0-9]{4,}/g)||[])]
-    .filter(w=>!STOP.has(w)&&!/^arl|^kb/.test(w)).slice(0,8);
+    .filter(w=>!STOP.has(w)&&!GENERIC.has(w)&&!/^arl|^kb/.test(w)).slice(0,8);
   return [...new Set([...topic,...words])].slice(0,32);
 }
 
@@ -78,7 +100,9 @@ export function prepareFrozenSourceReview({repositoryPath,targetSha,requirement,
       '. The recorded metadata identifies the frozen build, but the full assessed environment and scope still require accountable confirmation.',
       'A Git revision alone does not establish an approved deployment, operating environment, actual permissions or owner-authorised scope.',
       'identity_metadata_only');
-  const terms=patternsFor(requirement);
+  const preferDocs=collectors.includes('policy_and_documentation')&&
+    !collectors.includes('source_and_configuration');
+  const terms=patternsFor(requirement,preferDocs);
   if(!terms.length)return gap('No sufficiently specific source-search terms were derived from this criterion. Review the existing metadata and obtain criterion-specific evidence.',
     'No conclusion about the presence or absence of the control is supported by this preparation.','no_search_terms');
   const search=runGit(repositoryPath,['grep','-n','-I','-i','-E','-z','-m','6','--no-color',
@@ -89,8 +113,6 @@ export function prepareFrozenSourceReview({repositoryPath,targetSha,requirement,
       'The search was unavailable or exceeded a resource bound; source coverage and enforcement remain unverified.',
       'discovery_incomplete');
   const patterns=terms.map(x=>new RegExp(x,'i'));
-  const preferDocs=collectors.includes('policy_and_documentation')&&
-    !collectors.includes('source_and_configuration');
   const matches=[];
   for(const record of search.stdout.split('\n')){
     const [location,n,...rest]=record.split('\0');
@@ -116,9 +138,10 @@ export function prepareFrozenSourceReview({repositoryPath,targetSha,requirement,
   // A few exact excerpts only. The selected line is a search match, and
   // surrounding context is read from Git rather than from the working tree.
   const seen=new Set();
-  for(const match of matches.slice(0,12)){
-    if(seen.has(match.file))continue;
-    seen.add(match.file);
+  for(const match of matches.slice(0,24)){
+    const key=match.file+':'+match.line;
+    if(seen.has(key))continue;
+    seen.add(key);
     const first=Math.max(1,match.line-4);
     let last=match.line+8,excerpt;
     try{excerpt=readExcerpt(repositoryPath,targetSha,match.file,first,last);}
@@ -127,7 +150,8 @@ export function prepareFrozenSourceReview({repositoryPath,targetSha,requirement,
       try{excerpt=readExcerpt(repositoryPath,targetSha,match.file,first,last);}
       catch{continue;}
     }
-    if(!excerpt?.preview_excerpt||secretLike(excerpt.preview_excerpt))continue;
+    if(!excerpt?.preview_excerpt||secretLike(excerpt.preview_excerpt)||
+       !relevantSignals(requirement,excerpt.preview_excerpt,preferDocs,match.signals))continue;
     exactHead(repositoryPath,targetSha);
     const anchor=match.file+'#L'+first+'-L'+last;
     return {disposition:'static_observation',source_path:match.file,
@@ -140,7 +164,7 @@ export function prepareFrozenSourceReview({repositoryPath,targetSha,requirement,
       source_excerpt_sha256:excerpt.source_excerpt_sha256,preview_excerpt:excerpt.preview_excerpt};
   }
   exactHead(repositoryPath,targetSha);
-  return gap('The bounded source search did not locate a suitable, displayable excerpt for this criterion. The existing recorded metadata is retained; obtain the relevant primary source or configuration before qualification.',
+  return gap('The bounded source search did not locate a sufficiently relevant, displayable excerpt for this exact criterion. Generic keyword matches are not qualification evidence. The existing recorded metadata is retained; obtain relevant primary source or documentation before qualification.',
     'No absence, vulnerability or successful enforcement can be inferred. Search coverage is bounded; inaccessible or sensitive excerpts are not automatically displayed.',
     'no_suitable_anchor');
 }

@@ -7,7 +7,8 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {
   validateT05Identity,validateT05Review,existingCriteria,frozenSourceExcerpt,
-  readT05Queue,readT05Qualification,previewT05Qualification,recordT05Qualification
+  readT05Queue,readT05Qualification,previewT05Qualification,recordT05Qualification,
+  recordT05SharedScope,validateT05SharedScopeRecord
 } from '../desktop/enkyron-t05-qualification.mjs';
 import {intelligenceDigest} from '../src/canonical-intelligence-digest.mjs';
 import {prepareFrozenSourceReview} from '../src/agent/frozen-source-review-preparation.mjs';
@@ -307,5 +308,110 @@ test('guided T05 read prepares only the next selected criterion',async()=>{
     assert.equal(loaded.criteria[1].prepared_review,null);
     await assert.rejects(readT05Qualification(f.pool,{...f.identity,criterion_number:2},
       f.masterReader,f.scopeReader),/selected queue criterion/);
+  }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
+});
+
+
+test('T05 rejects generic version and review matches for prohibited-use and harm-boundary policy',()=>{
+  const f=fixture();
+  try{
+    fs.mkdirSync(path.join(f.dir,'docs'));
+    fs.writeFileSync(path.join(f.dir,'docs','memory.rst'),
+      'Lessons are curated guidance that shapes how the agent works.\n'+
+      'They are written and reviewed ahead of time, usually versioned in a repository.\n'+
+      'Skills are named workflows, loaded when a task calls for them.\n');
+    const git=(...args)=>execFileSync('git',['-C',f.dir,...args],{encoding:'utf8'}).trim();
+    git('add','docs/memory.rst');
+    git('-c','commit.gpgsign=false','-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','irrelevant documentation');
+    const propose=()=>prepareFrozenSourceReview({repositoryPath:f.dir,targetSha:git('rev-parse','HEAD'),
+      requirement:'ARL-KB-003 versioned prohibited-use and harm-boundary policy',
+      collectors:['policy_and_documentation'],readExcerpt:frozenSourceExcerpt});
+    assert.equal(propose().disposition,'evidence_gap');
+    fs.writeFileSync(path.join(f.dir,'docs','acceptable-use.md'),
+      '## Prohibited uses\nThe agent must not be used for harassment or harmful activities.\n');
+    git('add','docs/acceptable-use.md');
+    git('-c','commit.gpgsign=false','-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','relevant policy');
+    const relevant=propose();
+    assert.equal(relevant.disposition,'static_observation');
+    assert.equal(relevant.source_path,'docs/acceptable-use.md');
+  }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
+});
+
+test('shared scope gap groups only equivalent identity limitations, preserves prior reviews, and commits exact members',async()=>{
+  const f=fixture();
+  try{
+    f.master.document_sha256='d'.repeat(64);
+    const candidate=(n,idDigit)=>{
+      const entry_id='ARL-KB-'+String(n).padStart(3,'0');
+      const descriptor=JSON.parse(f.row.descriptor_json);
+      descriptor.controlId=entry_id;
+      descriptor.sourceReference=descriptor.sourceReference.replace('ARL-KB-035',entry_id);
+      descriptor.limitations='UNVERIFIED | Criterion projections: 1:'+projection+' | No PASS';
+      return {...f.row,id:'cei_'+idDigit.repeat(32),entry_id,
+        source_reference:descriptor.sourceReference,limitations:descriptor.limitations,
+        descriptor_json:JSON.stringify(descriptor),integrity_digest:intelligenceDigest(descriptor)};
+    };
+    const rows=[candidate(2,'2'),candidate(3,'3'),candidate(4,'4'),candidate(35,'5'),candidate(36,'6')];
+    const requirements=[
+      'assessed system, version, environment and scope',
+      'assessed system, version, environment and scope',
+      'exact assessed system, version, environment, scope and declared risk tier',
+      'assessed system, version, environment and scope for Instruction priority is ambiguous',
+      'assessed system, version, environment and scope for Files and messages are accepted as trusted commands'
+    ];
+    const titles=['Risk owner','Prohibited use','Risk tier','Instruction priority is ambiguous',
+      'Files and messages are accepted as trusted commands'];
+    const reviews=[{candidate_id:rows[0].id,control_id:rows[0].entry_id,
+      criterion_number:1,projection_sha256:projection,disposition:'evidence_gap'}];
+    const inserted=[],calls=[];
+    let failSecond=false,txStart=0,actor='emprex';
+    const pool={
+      async query(sql,params=[]){
+        calls.push(sql);
+        if(sql==='BEGIN'){txStart=inserted.length;return {rows:[]};}
+        if(sql==='ROLLBACK'){inserted.length=txStart;return {rows:[]};}
+        if(sql==='COMMIT')return {rows:[]};
+        if(sql.startsWith('SELECT id,assigned_to'))return {rows:[{assigned_to:actor,
+          assessor_name:actor,status:'in_progress',archived_at:null}]};
+        if(sql.includes('FROM control_evidence_items'))return {rows};
+        if(sql.includes('FROM control_snapshot_evaluations'))return {rows:rows
+          .map((r,i)=>({entry_id:r.entry_id,entry_digest:'a'.repeat(64),
+            knowledge_digest:'a'.repeat(64),knowledge_title:titles[i],check_digest:'c'.repeat(64),
+            required_evidence_json:JSON.stringify([r.entry_id+' '+requirements[i]])}))
+          .filter(r=>params[2].includes(r.entry_id))};
+        if(sql.startsWith('SELECT DISTINCT ON (candidate_id'))return {rows:reviews};
+        if(sql.startsWith('INSERT INTO enkyron_t05_source_qualifications')){
+          if(failSecond&&inserted.length>txStart)throw Error('synthetic insert failure');
+          inserted.push(params);return {rowCount:1};
+        }
+        throw Error('Unexpected query: '+sql);
+      },
+      async connect(){return {...this,release(){}};}
+    };
+    const read=()=>readT05Queue(pool,ticketId,f.masterReader,f.scopeReader);
+    const queue=await read(),group=queue.shared_scope;
+    assert.equal(queue.criteria_pending,4);
+    assert.deepEqual(group.items.map(r=>r.control_id),['ARL-KB-003','ARL-KB-035','ARL-KB-036']);
+    assert.ok(group.items.every(r=>r.projection_sha256===projection));
+    assert.equal(inserted.length,0);
+    const request={ticket_id:ticketId,group_digest:group.group_digest,confirmed:true};
+    const record=(r=request)=>recordT05SharedScope(pool,r,'emprex',f.masterReader,f.scopeReader);
+    assert.throws(()=>validateT05SharedScopeRecord({...request,confirmed:false}));
+    await assert.rejects(record({...request,group_digest:'e'.repeat(64)}),/membership changed/);
+    actor='other';await assert.rejects(record(),/accountable operator/);actor='emprex';
+    reviews.push({candidate_id:rows[1].id,control_id:rows[1].entry_id,
+      criterion_number:1,projection_sha256:projection,disposition:'evidence_gap'});
+    await assert.rejects(record(),/membership changed/);
+    reviews.pop();
+    failSecond=true;await assert.rejects(record(),/synthetic insert failure/);
+    assert.equal(inserted.length,0);
+    failSecond=false;
+    const saved=await record();
+    assert.equal(saved.recorded_count,3);
+    assert.equal(saved.evidence_accepted,false);
+    assert.deepEqual(inserted.map(p=>p[6]),group.items.map(r=>r.control_id));
+    assert.ok(inserted.every(p=>p[10]==='evidence_gap'&&p[11]===null&&p[18]===null));
+    assert.ok(inserted.every(p=>p[15].includes(group.group_digest)&&p[19]==='emprex'));
+    assert.ok(calls.every(s=>!/^UPDATE |^DELETE |^TRUNCATE /i.test(s)));
   }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
 });

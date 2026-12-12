@@ -339,6 +339,7 @@ class AssessmentGuideSmoke(unittest.TestCase):
         dialog = ws.t05_dialog
         self.assertTrue(dialog.record_button.isEnabled())
         self.assertEqual(dialog.control_id, "ARL-KB-002")
+        self.assertIn("Criterion 1", dialog.heading.text())
         self.assertEqual(dialog.disposition.currentData(), "evidence_gap")
         self.assertEqual(bridge.writes, [])
         dialog.record_button.click()
@@ -349,6 +350,53 @@ class AssessmentGuideSmoke(unittest.TestCase):
         self.assertEqual(len(bridge.writes), 2)
         self.assertFalse(dialog.record_button.isEnabled())
         self.assertIn("2 / 2", dialog.progress.text())
+        dialog.close()
+        ws.close()
+
+    def test_shared_scope_gap_requires_explicit_confirmation_and_reloads(self):
+        from desktop.enkyron_t05_dialog import T05QualificationDialog
+        ws = GuideWorkspace(GuideBridge())
+        binding = {"project_id": "prj_demo", "assessment_id": "asm_demo",
+                   "snapshot_id": "sys_demo", "target_sha": SHA}
+        items = [{"control_id": "ARL-KB-{:03d}".format(n), "evidence_id": "cei_" + str(n)*32,
+                  "criterion_number": 1, "projection_sha256": "b"*64,
+                  "requirement": "ARL-KB-{:03d} assessed system, version, environment and scope".format(n)}
+                 for n in (2, 3)]
+        group = {**binding, "ticket_id": TICKET, "group_digest": "c"*64, "master_digest": "d"*64,
+                 "disposition": "evidence_gap", "items": items,
+                 "rationale": "These frozen identity candidates do not establish complete scope.",
+                 "limitations": "Separate accountable evidence is still required."}
+        writes = []
+        def call(action, arg="", payload=None, callback=None):
+            if action == "t05-queue":
+                done = len(items) if writes else 0
+                callback({**binding, "available": True, "ticket_id": TICKET,
+                          "evidence_accepted": False, "active_tests_executed": 0,
+                          "criteria_total": 2, "criteria_reviewed": done,
+                          "criteria_pending": 2-done, "candidate_count": 2,
+                          "qualified_candidates": done, "controls_with_candidates": 2,
+                          "next": items[0] if not done else None,
+                          "shared_scope": group if not done else None}, None)
+            elif action == "t05-shared-scope-record":
+                self.assertEqual(payload, {"ticket_id": TICKET, "group_digest": "c"*64, "confirmed": True})
+                writes.append(payload)
+                callback({"saved": True, "ticket_id": TICKET, "snapshot_id": "sys_demo",
+                          "group_digest": "c"*64, "recorded_count": 2,
+                          "candidate_verification_state": "unverified",
+                          "evidence_accepted": False, "active_tests_executed": 0}, None)
+            else:
+                raise AssertionError(action)
+        ws.bridge.call = call
+        dialog = T05QualificationDialog(ws, ws.bridge, TICKET, None, None, queue_binding=binding)
+        dialog.show()
+        self.assertIn("2 criteria", dialog.heading.text())
+        self.assertIn("ARL-KB-003", dialog.preview_view.toPlainText())
+        self.assertEqual(writes, [])
+        self.assertTrue(dialog.record_button.isEnabled())
+        dialog.record_button.click()
+        self.assertEqual(len(writes), 1)
+        self.assertIn("2 / 2", dialog.progress.text())
+        self.assertFalse(dialog.record_button.isEnabled())
         dialog.close()
         ws.close()
 

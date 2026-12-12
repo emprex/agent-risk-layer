@@ -126,6 +126,75 @@ function verifyCandidate(row,master,id){
   return existingCriteria(row);
 }
 
+// A shared GAP records only the common limitation of identity metadata.
+// Do not conflate extra scope dimensions (tenant, credentials, risk tier,
+// etc.) or promote any evidence. Keep every exact criterion and projection.
+function commonIdentityRequirement(requirement,controlId,title,collectors){
+  if(!Array.isArray(collectors)||collectors.length!==1||collectors[0]!=='target_identity')
+    return false;
+  if(typeof requirement!=='string'||!requirement.startsWith(controlId+' '))return false;
+  const text=requirement.slice(controlId.length+1);
+  return text==='assessed system, version, environment and scope'||
+    text==='exact assessed system, version, environment and scope'||
+    (typeof title==='string'&&title.length>0&&
+      text==='assessed system, version, environment and scope for '+title);
+}
+
+async function sharedScopeGap(pool,ticketId,master,candidates,reviewed){
+  // Group the common limitation only when tied to the verified Master digest.
+  if(!HEX.test(master.document_sha256||''))return null;
+  const pending=[...candidates.values()].filter(c=>c.criteria.some(
+    x=>!reviewed.has(c.evidence_id+':'+x.criterion_number)));
+  if(pending.length<2)return null;
+  const controls=[...new Set(pending.map(c=>c.control_id))];
+  const definitions=(await pool.query(
+    'SELECT c.entry_id,c.entry_digest,e.content_digest AS knowledge_digest,e.title AS knowledge_title,'+
+    'k.required_evidence_json,k.content_digest AS check_digest '+
+    'FROM control_snapshot_evaluations c JOIN risk_knowledge_entries e ON e.id=c.entry_id '+
+    'JOIN LATERAL (SELECT required_evidence_json,content_digest FROM risk_knowledge_checks '+
+    'WHERE entry_id=c.entry_id ORDER BY id LIMIT 1) k ON TRUE '+
+    'WHERE c.project_id=$1 AND c.system_snapshot_id=$2 AND c.entry_id=ANY($3::text[])',
+    [master.project_id,master.snapshot_id,controls])).rows;
+  const plans=new Map();
+  for(const row of definitions){
+    if(!controls.includes(row.entry_id)||plans.has(row.entry_id)||
+       !HEX.test(row.entry_digest||'')||row.entry_digest!==row.knowledge_digest||
+       !HEX.test(row.check_digest||''))
+      refuse('shared scope criterion definition changed');
+    let required=row.required_evidence_json;
+    if(typeof required==='string'){try{required=JSON.parse(required);}catch{refuse('invalid shared scope criterion');}}
+    if(!Array.isArray(required)||!required.length||required.length>40||
+       required.some(r=>typeof r!=='string'||!r.trim()||r.length>2000))
+      refuse('invalid shared scope criterion definition');
+    plans.set(row.entry_id,{title:row.knowledge_title,plan:buildCanonicalEvidenceRequirementPlan(required)});
+  }
+  if(plans.size!==controls.length)refuse('incomplete shared scope criterion definitions');
+  const items=[];
+  for(const c of pending){
+    const {title,plan}=plans.get(c.control_id);
+    for(const criterion of c.criteria){
+      if(reviewed.has(c.evidence_id+':'+criterion.criterion_number))continue;
+      const item=plan[criterion.criterion_number-1];
+      if(!item||item.mode!=='machine_collectable'||!item.collectors.length)
+        refuse('recorded criterion no longer matches the canonical source route');
+      if(commonIdentityRequirement(item.requirement,c.control_id,title,item.collectors))
+        items.push({...criterion,control_id:c.control_id,evidence_id:c.evidence_id,
+          requirement:item.requirement});
+    }
+  }
+  if(items.length<2)return null;
+  items.sort((a,b)=>a.control_id.localeCompare(b.control_id)||
+    a.evidence_id.localeCompare(b.evidence_id)||a.criterion_number-b.criterion_number);
+  const group={schema:'enkyron.t05.shared-identity-gap.v1',ticket_id:ticketId,
+    project_id:master.project_id,assessment_id:master.assessment_id,
+    snapshot_id:master.snapshot_id,target_sha:master.target_sha,
+    master_digest:master.document_sha256,disposition:'evidence_gap',items,
+    rationale:'The existing frozen-source identity candidates identify Git revision '+master.target_sha+
+      '. Taken alone they do not establish the full assessed environment and control-specific authorised scope. This is a shared limitation of the recorded candidates, not a conclusion that the Master Dossier or other evidence is absent.',
+    limitations:'Review the Master Dossier and separately declared environment, permissions and accountable scope for each applicable control. This grouped gap does not close evidence requests, verify candidates, authorise tests, or establish any control outcome.'};
+  return {...group,group_digest:digest(group)};
+}
+
 // Metadata-only queue. Review counts are not evidence acceptance or control coverage.
 export async function readT05Queue(pool,ticketId,masterReader,
   scopeReader=readLinkedAssessmentContext){
@@ -178,15 +247,22 @@ export async function readT05Queue(pool,ticketId,masterReader,
     if(!next&&pending.length)next={control_id:c.control_id,evidence_id:c.evidence_id,
       criterion_number:pending[0].criterion_number};
   }
+  const shared_scope=await sharedScopeGap(pool,ticketId,master,candidates,reviewed);
   const after=await scopeReader(pool,ticketId);
   verifyScope(master,after,{ticket_id:ticketId});
   if(after.target_reference!==scope.target_reference)refuse('target changed during qualification queue read');
+  if(shared_scope){
+    const currentMaster=await masterReader(pool,ticketId);
+    verifyScope(currentMaster,after,{ticket_id:ticketId});
+    if(currentMaster.document_sha256!==master.document_sha256)
+      refuse('Master changed during shared scope preparation');
+  }
   return {available:true,ticket_id:ticketId,project_id:master.project_id,
     assessment_id:master.assessment_id,snapshot_id:master.snapshot_id,target_sha:master.target_sha,
     candidate_count:candidates.size,qualified_candidates:complete,
     controls_with_candidates:new Set(rows.map(r=>r.entry_id)).size,
     criteria_total:total,criteria_reviewed:reviewed.size,criteria_pending:total-reviewed.size,
-    next,evidence_accepted:false,active_tests_executed:0,
+    next,shared_scope,evidence_accepted:false,active_tests_executed:0,
     notice:'Existing active unverified static candidates only; review counts are not evidence acceptance or control coverage.'};
 }
 
@@ -362,6 +438,75 @@ export async function previewT05Qualification(pool,input,masterReader,
     notice:'Verify the selected criterion, actual code anchor and limitations. This records human review, NOT evidence trust promotion.'};
 }
 
+
+async function insertQualification(client,verified,actor){
+  const reviewId=crypto.randomUUID();
+  await client.query(
+    'INSERT INTO enkyron_t05_source_qualifications ('+
+    'id,ticket_id,project_id,assessment_id,snapshot_id,target_sha,'+
+    'control_id,candidate_id,criterion_number,projection_sha256,disposition,'+
+    'source_path,source_start_line,source_end_line,source_excerpt_sha256,'+
+    'rationale,limitations,review_digest,supersedes_id,recorded_by) '+
+    'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)',
+    [reviewId,verified.ticket_id,verified.project_id,verified.assessment_id,
+     verified.snapshot_id,verified.target_sha,verified.control_id,
+     verified.evidence_id,verified.criterion_number,verified.projection_sha256,
+     verified.disposition,verified.source_path,verified.source_start_line,
+     verified.source_end_line,verified.source_excerpt_sha256,
+     verified.rationale,verified.limitations,verified.preview_digest,
+     verified.expected_previous_id,actor]);
+  return reviewId;
+}
+
+export function validateT05SharedScopeRecord(value){
+  if(!value||typeof value!=='object'||Array.isArray(value)||
+     !TICKET.test(value.ticket_id||'')||!HEX.test(value.group_digest||'')||
+     value.confirmed!==true)
+    refuse('exact ticket, shared scope preview digest and explicit confirmation required');
+  return {ticket_id:value.ticket_id,group_digest:value.group_digest};
+}
+
+export async function recordT05SharedScope(pool,request,actor,masterReader,
+  scopeReader=readLinkedAssessmentContext){
+  const input=validateT05SharedScopeRecord(request);
+  if(typeof actor!=='string'||!actor)refuse('authenticated OS operator required');
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const ticket=(await client.query(
+      'SELECT id,assigned_to,assessor_name,status,archived_at '+
+      'FROM arl_workbench_tickets WHERE id=$1 FOR UPDATE',[input.ticket_id])).rows[0];
+    if(!ticket||ticket.status==='closed'||ticket.archived_at||
+       ticket.assigned_to!==actor||ticket.assessor_name!==actor)
+      refuse('original assigned accountable operator required');
+    // Rebuild the exact group from PostgreSQL and frozen scope under the
+    // same ticket lock as individual review writes. Never trust client rows.
+    const queue=await readT05Queue(client,input.ticket_id,masterReader,scopeReader);
+    const group=queue.shared_scope;
+    if(!group||group.group_digest!==input.group_digest)
+      refuse('shared scope preview or pending membership changed; reload before recording');
+    for(const item of group.items){
+      const payload={schema:'enkyron.t05.source-qualification.v1',
+        ticket_id:group.ticket_id,project_id:group.project_id,
+        assessment_id:group.assessment_id,snapshot_id:group.snapshot_id,
+        target_sha:group.target_sha,control_id:item.control_id,evidence_id:item.evidence_id,
+        criterion_number:item.criterion_number,projection_sha256:item.projection_sha256,
+        disposition:'evidence_gap',source_path:null,source_start_line:null,
+        source_end_line:null,source_excerpt_sha256:null,
+        rationale:group.rationale+' Shared review SHA-256: '+group.group_digest+'.',
+        limitations:group.limitations};
+      await insertQualification(client,{...payload,preview_digest:digest(payload),
+        expected_previous_id:null},actor);
+    }
+    await client.query('COMMIT');
+    return {saved:true,ticket_id:group.ticket_id,snapshot_id:group.snapshot_id,
+      group_digest:group.group_digest,recorded_count:group.items.length,
+      candidate_verification_state:'unverified',evidence_accepted:false,
+      active_tests_executed:0};
+  }catch(error){await client.query('ROLLBACK').catch(()=>{});throw error;}
+  finally{client.release();}
+}
+
 export async function recordT05Qualification(pool,request,actor,masterReader,
   scopeReader=readLinkedAssessmentContext){
   const input=validateT05Review(request,{commit:true});
@@ -392,21 +537,7 @@ export async function recordT05Qualification(pool,request,actor,masterReader,
           candidate_verification_state:'unverified',evidence_accepted:false};
       }
     }
-    const reviewId=crypto.randomUUID();
-    await client.query(
-      'INSERT INTO enkyron_t05_source_qualifications ('+
-      'id,ticket_id,project_id,assessment_id,snapshot_id,target_sha,'+
-      'control_id,candidate_id,criterion_number,projection_sha256,disposition,'+
-      'source_path,source_start_line,source_end_line,source_excerpt_sha256,'+
-      'rationale,limitations,review_digest,supersedes_id,recorded_by) '+
-      'VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)',
-      [reviewId,verified.ticket_id,verified.project_id,verified.assessment_id,
-       verified.snapshot_id,verified.target_sha,verified.control_id,
-       verified.evidence_id,verified.criterion_number,verified.projection_sha256,
-       verified.disposition,verified.source_path,verified.source_start_line,
-       verified.source_end_line,verified.source_excerpt_sha256,
-       verified.rationale,verified.limitations,verified.preview_digest,
-       verified.expected_previous_id,actor]);
+    const reviewId=await insertQualification(client,verified,actor);
     await client.query('COMMIT');
     return {saved:true,already_recorded:false,review_id:reviewId,
       review_digest:verified.preview_digest,control_id:input.control_id,

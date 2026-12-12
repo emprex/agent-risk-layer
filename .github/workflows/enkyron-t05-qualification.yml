@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'desktop/enkyron-t05-qualification.mjs'
+      - 'src/agent/frozen-source-review-preparation.mjs'
       - 'desktop/enkyron_t05_dialog.py'
       - 'desktop/enkyron.py'
       - 'desktop/enkyron-bridge.mjs'
@@ -30,6 +31,7 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Validate Node bridge and T05 contracts
         run: |
+          node --check src/agent/frozen-source-review-preparation.mjs
           node --check desktop/enkyron-t05-qualification.mjs
           node --check desktop/enkyron-bridge.mjs
           node --test tests/enkyron-t05-qualification.test.js
