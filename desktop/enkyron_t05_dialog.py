@@ -676,6 +676,7 @@ class T05QualificationDialog(QDialog):
                 "disabled_by_configuration": "Local AI is disabled by configuration",
                 "discovery_incomplete": "Bounded frozen-source discovery did not complete",
                 "no_search_terms": "No sufficiently specific search terms",
+                "context_budget_exceeded": "No complete relevant line fits the local advisory context budget",
             }
             detail = diagnostics.get(reason, reason if re.fullmatch(r"ollama_http_[1-5][0-9]{2}", reason)
                                      else "Local preparation unavailable")
@@ -685,6 +686,25 @@ class T05QualificationDialog(QDialog):
             label = "Deterministic preparation; no local model required."
         else:
             label = "Bounded deterministic discovery — human review required."
+        metrics = prepared.get("advisory_metrics")
+        if not prior and isinstance(metrics, dict):
+            parts = []
+            if type(metrics.get("elapsed_ms")) is int:
+                parts.append("{:.1f}s total".format(metrics["elapsed_ms"] / 1000))
+            if type(metrics.get("sampled_count")) is int and type(metrics.get("candidate_count")) is int:
+                parts.append("{}/{} sources sampled".format(metrics["sampled_count"], metrics["candidate_count"]))
+            if type(metrics.get("input_bytes")) is int:
+                parts.append("{:.1f} KB input".format(metrics["input_bytes"] / 1024))
+            if type(metrics.get("prompt_tokens")) is int:
+                parts.append("{} prompt tokens".format(metrics["prompt_tokens"]))
+            if type(metrics.get("prompt_ms")) is int:
+                parts.append("{:.1f}s prompt".format(metrics["prompt_ms"] / 1000))
+            if type(metrics.get("output_tokens")) is int:
+                parts.append("{} output tokens".format(metrics["output_tokens"]))
+            if type(metrics.get("output_ms")) is int:
+                parts.append("{:.1f}s generation".format(metrics["output_ms"] / 1000))
+            if parts:
+                label += " · " + " · ".join(parts)
         self.clear_alternatives(label)
         if prior:
             return

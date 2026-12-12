@@ -31,13 +31,31 @@ export async function askLocalOllama({
   jsonMode = false,
   maxOutputTokens,
   jsonSchema,
-  temperature
+  temperature,
+  think,
+  contextTokens,
+  includeMetrics = false
 } = {}) {
+  const started = performance.now();
+  const metrics = (payload = {}) => {
+    if (!includeMetrics) return {};
+    const safeNumber = n => Number.isFinite(n) && n >= 0 ? n : null;
+    const ms = n => safeNumber(n) === null ? null : Math.round(n / 1e6);
+    return {metrics:{
+      elapsed_ms: Math.round(performance.now() - started),
+      load_ms: ms(payload.load_duration),
+      prompt_tokens: safeNumber(payload.prompt_eval_count),
+      prompt_ms: ms(payload.prompt_eval_duration),
+      output_tokens: safeNumber(payload.eval_count),
+      output_ms: ms(payload.eval_duration)
+    }};
+  };
   const resolvedTimeoutMs = resolveTimeoutMs(timeoutMs);
   if (typeof fetchImpl !== 'function') {
     return {
       available: false,
-      reason: 'fetch_unavailable'
+      reason: 'fetch_unavailable',
+      ...metrics()
     };
   }
 
@@ -60,13 +78,17 @@ export async function askLocalOllama({
           stream: false,
           messages,
           ...(jsonMode ? {format:jsonSchema || 'json'} : {}),
+          ...(typeof think === 'boolean' ? {think} : {}),
           ...((Number.isSafeInteger(maxOutputTokens) && maxOutputTokens >= 128 && maxOutputTokens <= 2048)
             || (Number.isFinite(temperature) && temperature >= 0 && temperature <= 1)
+            || (Number.isSafeInteger(contextTokens) && contextTokens >= 1024 && contextTokens <= 32768)
             ? {options:{
               ...(Number.isSafeInteger(maxOutputTokens) && maxOutputTokens >= 128 && maxOutputTokens <= 2048
                 ? {num_predict:maxOutputTokens} : {}),
               ...(Number.isFinite(temperature) && temperature >= 0 && temperature <= 1
-                ? {temperature} : {})
+                ? {temperature} : {}),
+              ...(Number.isSafeInteger(contextTokens) && contextTokens >= 1024 && contextTokens <= 32768
+                ? {num_ctx:contextTokens} : {})
             }} : {})
         }),
         signal: controller.signal
@@ -76,7 +98,8 @@ export async function askLocalOllama({
     if (!response.ok) {
       return {
         available: false,
-        reason: `ollama_http_${response.status}`
+        reason: `ollama_http_${response.status}`,
+        ...metrics()
       };
     }
 
@@ -86,13 +109,14 @@ export async function askLocalOllama({
     ).trim();
 
     if (jsonMode && payload?.done_reason === 'length') {
-      return {available:false,reason:'ollama_output_truncated'};
+      return {available:false,reason:'ollama_output_truncated',...metrics(payload)};
     }
 
     if (!content) {
       return {
         available: false,
-        reason: 'ollama_empty_response'
+        reason: 'ollama_empty_response',
+        ...metrics(payload)
       };
     }
 
@@ -100,7 +124,8 @@ export async function askLocalOllama({
       available: true,
       model,
       content,
-      ...(jsonMode ? {completionReason:payload?.done_reason || null} : {})
+      ...(jsonMode ? {completionReason:payload?.done_reason || null} : {}),
+      ...metrics(payload)
     };
   } catch (error) {
     return {
@@ -108,7 +133,8 @@ export async function askLocalOllama({
       reason:
         error?.name === 'AbortError'
           ? 'ollama_timeout'
-          : 'ollama_unavailable'
+          : 'ollama_unavailable',
+      ...metrics()
     };
   } finally {
     clearTimeout(timer);

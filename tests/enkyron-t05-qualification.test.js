@@ -11,7 +11,8 @@ import {
   recordT05SharedScope,validateT05SharedScopeRecord
 } from '../desktop/enkyron-t05-qualification.mjs';
 import {intelligenceDigest} from '../src/canonical-intelligence-digest.mjs';
-import {prepareFrozenSourceReview,prepareFrozenSourceReviewAdvisory} from '../src/agent/frozen-source-review-preparation.mjs';
+import {prepareFrozenSourceReview,prepareFrozenSourceReviewAdvisory,compactAdvisoryCandidates} from '../src/agent/frozen-source-review-preparation.mjs';
+import {askLocalOllama} from '../src/agent/ai/ollama-client.mjs';
 
 const ticketId='43c04d1b-701d-4ba9-b46f-adfaa53e532d';
 const projectId='prj_3ff4bc1d53ff42fab0b5ffcbdb9f5074';
@@ -434,6 +435,10 @@ test('guided semantic preparation selects a bounded full Python function from ex
       collectors:['source_and_configuration'],readExcerpt:frozenSourceExcerpt};
     const ask=async request=>{
       assert.equal(request.baseUrl,'http://127.0.0.1:11434');
+      assert.equal(request.think,false);
+      assert.equal(request.contextTokens,4096);
+      assert.equal(request.maxOutputTokens,384);
+      assert.ok(Buffer.byteLength(request.messages[1].content,'utf8')<=6800);
       const candidates=JSON.parse(request.messages[1].content).candidates;
       assert.ok(candidates.length<=4);
       const selected=candidates.find(c=>c.path==='gptme/guardrails.py'&&c.excerpt.includes('def guardrail_hook'));
@@ -494,5 +499,65 @@ test('guided source qualification invokes local advice only for the selected pen
     assert.equal(loaded.criteria[1].prepared_review.advisory_status,'unverified_local_ai_draft');
     assert.equal(loaded.candidate_verification_state,'unverified');
     assert.equal(f.events.filter(s=>s.startsWith('INSERT')).length,0);
+  }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
+});
+
+
+test('CPU advisory samples preserve exact contiguous lines and respect the input budget',()=>{
+  const requirement='ARL-KB-005 versioned architecture and trust-boundary model';
+  const alternatives=Array.from({length:4},(_,i)=>({
+    source_path:'docs/architecture-'+i+'.rst',source_kind:'bounded_context',
+    source_start_line:101,
+    preview_excerpt:Array.from({length:60},(_,n)=>
+      n===31?'The architecture defines trust boundaries between agent and tools.':
+        'Unrelated description '+n+' '+ 'x'.repeat(45)).join('\n')
+  }));
+  const samples=compactAdvisoryCandidates(alternatives,requirement,
+    ['architecture_and_inventory'],'a'.repeat(40));
+  assert.equal(samples.length,4);
+  for(const sample of samples){
+    const a=alternatives[Number(sample.candidate_id.slice(1))-1];
+    assert.ok(Buffer.byteLength(sample.excerpt,'utf8')<=1050);
+    assert.equal(sample.excerpt,a.preview_excerpt.split('\n')
+      .slice(sample.first-a.source_start_line,sample.last-a.source_start_line+1).join('\n'));
+    assert.match(sample.excerpt,/architecture defines trust boundaries/);
+  }
+});
+
+test('Ollama client uses explicit CPU options and returns only numeric performance metrics when requested',async()=>{
+  const result=await askLocalOllama({messages:[{role:'user',content:'test'}],
+    baseUrl:'http://127.0.0.1:11434',jsonMode:true,think:false,contextTokens:4096,
+    maxOutputTokens:384,includeMetrics:true,
+    fetchImpl:async(url,request)=>{
+      const body=JSON.parse(request.body);
+      assert.equal(body.think,false);
+      assert.equal(body.options.num_ctx,4096);
+      assert.equal(body.options.num_predict,384);
+      return {ok:true,json:async()=>({message:{content:'{}'},done_reason:'stop',
+        load_duration:2e9,prompt_eval_count:800,prompt_eval_duration:3e9,
+        eval_count:120,eval_duration:10e9})};
+    }});
+  assert.equal(result.available,true);
+  assert.equal(result.metrics.prompt_tokens,800);
+  assert.equal(result.metrics.prompt_ms,3000);
+  assert.equal(result.metrics.output_tokens,120);
+  assert.equal(result.metrics.output_ms,10000);
+  assert.ok(result.metrics.elapsed_ms>=0);
+});
+
+test('architecture discovery does not treat generic version metadata as a trust-boundary model',()=>{
+  const f=fixture();
+  try{
+    const git=(...args)=>execFileSync('git',['-C',f.dir,...args],{encoding:'utf8'}).trim();
+    fs.mkdirSync(path.join(f.dir,'docs'));
+    fs.writeFileSync(path.join(f.dir,'docs','versions.rst'),'Version history of the model.\nLatest package version.\n');
+    fs.writeFileSync(path.join(f.dir,'docs','architecture.rst'),'Architecture and trust boundaries\nThe agent and external API operate in separate trust domains.\n');
+    git('add','docs');
+    git('-c','commit.gpgsign=false','-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','architecture fixture');
+    const proposal=prepareFrozenSourceReview({repositoryPath:f.dir,targetSha:git('rev-parse','HEAD'),
+      requirement:'ARL-KB-005 versioned architecture and trust-boundary model',
+      collectors:['architecture_and_inventory'],readExcerpt:frozenSourceExcerpt,collectCandidates:true});
+    assert.equal(proposal.source_path,'docs/architecture.rst');
+    assert.ok(proposal.alternatives.every(a=>a.source_path!=='docs/versions.rst'));
   }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
 });
