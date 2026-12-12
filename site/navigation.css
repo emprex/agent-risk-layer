@@ -1,8 +1,8 @@
 /* ARL public navigation v1 — mirror in ProofLayer src/services/public-navigation.css.
    Deliberately self-contained so the local inventory needs no network request. */
-.arl-site-header,.arl-site-footer{--arl-nav-bg:#0b1016;--arl-nav-text:#eef4f8;--arl-nav-muted:#a8b6c4;--arl-nav-line:#263342;--arl-nav-brand:#2dd4a3;color:var(--arl-nav-text);background:var(--arl-nav-bg);font:16px/1.6 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.arl-site-header,.arl-site-footer{--arl-nav-bg:#0a1122;--arl-nav-text:#f5f8ff;--arl-nav-muted:#c7d4e5;--arl-nav-line:#30435f;--arl-nav-brand:#58f2cf;color:var(--arl-nav-text);background:var(--arl-nav-bg);font:16px/1.6 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 .arl-site-header{border-bottom:1px solid var(--arl-nav-line)}
-.arl-site-shell{width:min(calc(100% - 40px),1160px);margin:0 auto}
+.arl-site-shell{width:min(calc(100% - 40px),1200px);margin:0 auto}
 .arl-site-header-inner{min-height:82px;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:16px 0}
 .arl-site-brand{color:var(--arl-nav-text);font-size:16px;font-weight:800;letter-spacing:-.02em;white-space:nowrap;text-decoration:none}
 .arl-site-nav,.arl-site-footer-nav{display:flex;gap:6px 22px;align-items:center;justify-content:flex-end;flex-wrap:wrap;font-size:14px;min-width:0;color:var(--arl-nav-muted)}
