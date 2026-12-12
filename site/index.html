@@ -8,6 +8,7 @@
   <meta name="robots" content="index,follow">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/navigation.css">
+  <link rel="stylesheet" href="/homepage.css">
   <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg">
   <link rel="canonical" href="https://agentrisklayer.com/">
   <meta property="og:type" content="website">
@@ -60,32 +61,55 @@
 }
   </script>
 </head>
-<body>
+<body class="arl-home">
 <header class="arl-site-header"><div class="arl-site-shell arl-site-header-inner"><a class="arl-site-brand" href="/" aria-label="AgentRiskLayer home">AgentRiskLayer</a><nav class="arl-site-nav" aria-label="Main navigation"><a href="/" aria-current="page">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html">Research</a><a class="arl-site-cta" href="/#request">Request an assessment</a></nav></div></header>
 <main id="top">
-  <section class="shell home-hero">
-    <p class="eyebrow">AgentRiskLayer · Security engineering</p>
-    <h1>AI agent security<br class="home-desktop-break"> and website security.</h1>
-    <p class="lede">Independent agentic AI security for tool-using systems, alongside website security. Human-led assessments, authorised remediation and evidence-backed retesting.</p>
-    <div class="trustline"><span>Human-led</span><span>Agreed scope</span><span>Verifiable evidence</span></div>
+  <section class="home-hero-wrap" aria-labelledby="home-hero-title">
+    <div class="shell home-hero home-hero-grid">
+      <div>
+        <p class="eyebrow">Independent security engineering</p>
+        <h1 id="home-hero-title">Security for AI<br>that <span>takes action.</span></h1>
+        <p class="lede">Independent AI agent security and website security. Understand what your systems can access, which actions they can perform and where critical controls need strengthening. Human-led assessments, authorised remediation and evidence-backed retesting.</p>
+        <div class="actions"><a class="button" href="/assessments.html">Explore AI security <span aria-hidden="true">&#8599;</span></a><a class="button ghost" href="/#request">Request an assessment</a></div>
+        <div class="trustline"><span>Human-led</span><span>Authorised testing</span><span>Verifiable evidence</span></div>
+      </div>
+      <figure class="home-visual">
+<svg viewBox="0 0 520 440" role="img" aria-labelledby="home-diag-title home-diag-desc" xmlns="http://www.w3.org/2000/svg">
+<title id="home-diag-title">From AI agent to real action</title>
+<desc id="home-diag-desc">An AI agent invokes tools and APIs. AgentRiskLayer assesses permissions and approval boundaries, tests effects and reviews evidence before human decisions.</desc>
+<defs><linearGradient id="home-diag-panel" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#172e58"/><stop offset="1" stop-color="#0b172e"/></linearGradient><linearGradient id="home-diag-border" x1="0" x2="1"><stop stop-color="#72f5cf"/><stop offset="1" stop-color="#6b96ff"/></linearGradient><marker id="home-diag-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#7fa3fa"/></marker></defs>
+<rect x="5" y="5" width="510" height="430" rx="22" fill="url(#home-diag-panel)" stroke="#3e5e91"/>
+<g font-family="system-ui,sans-serif"><circle cx="27" cy="28" r="4" fill="#58f2cf"/><text x="39" y="32" fill="#a3bedc" font-size="11" font-weight="650" letter-spacing="2">EXECUTION BOUNDARIES</text><text x="490" y="32" text-anchor="end" fill="#a3bedc" font-size="10">ARL / CONCEPT</text><path d="M25 48H495" stroke="#304c76"/>
+<g stroke="#7fa3fa" fill="none" stroke-width="1.6" marker-end="url(#home-diag-arrow)"><path d="M260 124V151"/><path d="M260 226V249"/><path d="M260 249H100V270"/><path d="M260 249V270"/><path d="M260 249H420V270"/></g>
+<rect x="144" y="67" width="232" height="57" rx="11" fill="#1d3963" stroke="#537db3"/><g fill="#81adff" stroke="#81adff" stroke-width="1.5"><circle cx="168" cy="93" r="6" fill="none"/><path d="M168 83V78M168 103V108M158 93H153M178 93H183M161 86L157 82M175 100L179 104"/></g><text x="194" y="91" font-size="15" font-weight="750" fill="white">AI AGENT</text><text x="194" y="108" font-size="10.5" fill="#b2c9e6">Reasoning + tool calls</text>
+<rect x="74" y="151" width="372" height="75" rx="13" fill="#0e2d3c" stroke="url(#home-diag-border)" stroke-width="2"/><path d="M108 171L125 178V193Q125 205 108 212Q91 205 91 193V178Z" fill="none" stroke="#58f2cf" stroke-width="1.8"/><path d="M101 191L106 196L116 185" fill="none" stroke="#58f2cf" stroke-width="2"/><text x="145" y="179" fill="#58f2cf" font-size="10" letter-spacing="1.8" font-weight="750">ASSESSMENT FOCUS</text><text x="145" y="198" fill="#f1fbff" font-size="17" font-weight="750">Permissions &amp; approvals</text><text x="145" y="213" fill="#a8cadd" font-size="10.5">Can this action cross the agreed boundary?</text>
+<g><rect x="24" y="270" width="152" height="69" rx="10" fill="#152d50" stroke="#3e6093"/><rect x="184" y="270" width="152" height="69" rx="10" fill="#152d50" stroke="#3e6093"/><rect x="344" y="270" width="152" height="69" rx="10" fill="#152d50" stroke="#3e6093"/>
+<g fill="none" stroke="#8ab4ff" stroke-width="1.6"><ellipse cx="100" cy="284" rx="9" ry="3"/><path d="M91 284V296C91 300 109 300 109 296V284M91 290C91 294 109 294 109 290"/><path d="M251 281L244 290L251 299M269 281L276 290L269 299M263 279L257 301"/><path d="M411 284H429V298H411Z M414 280V284M426 280V284M415 291H425"/></g>
+<g text-anchor="middle" fill="#f1f7ff" font-size="12" font-weight="750"><text x="100" y="315">Business data</text><text x="260" y="315">Tools / MCP</text><text x="420" y="315">APIs / actions</text></g><g text-anchor="middle" fill="#aac0db" font-size="10"><text x="100" y="330">Access</text><text x="260" y="330">Execution</text><text x="420" y="330">State changes</text></g></g>
+<path d="M100 341V357H420V341M260 341V371" fill="none" stroke="#58f2cf" stroke-dasharray="4 5" stroke-width="1.4"/><rect x="64" y="372" width="392" height="42" rx="9" fill="#102a39" stroke="#3b9d90"/><circle cx="84" cy="393" r="4" fill="#58f2cf"/><text x="96" y="389" fill="#58f2cf" font-size="10" font-weight="700" letter-spacing="1.1">EVIDENCE BEFORE VERDICT</text><text x="96" y="404" fill="#c4e0e7" font-size="10.5">Observed effects. Human-reviewed conclusions.</text></g>
+</svg><figcaption>Conceptual assessment diagram — not a live protection dashboard.</figcaption></figure>
+    </div>
   </section>
-  <section class="shell home-section" aria-labelledby="services-title">
+  <div class="home-evidence-band"><div class="shell"><p><strong>Evidence, not assumptions.</strong> See how we examine approval boundaries in a published regression example.</p><a href="/assessments.html#assessment-evidence">View assessment evidence &#8599;</a></div></div>
+  <section class="home-light home-services" aria-labelledby="services-title"><div class="shell home-section">
     <div class="home-section-head"><p class="eyebrow">Our services</p><h2 id="services-title">Two security practices. One rigorous approach.</h2></div>
     <div class="home-card-grid">
       <article class="home-card home-service-card" id="service">
+        <div class="home-card-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M16 3L27 8V15C27 23 22 27 16 30C10 27 5 23 5 15V8Z"/><path d="M11 15L15 19L22 12"/></svg></div>
         <p class="eyebrow">01 / AI security</p><h3>AI Agent Security Assessments</h3>
         <p>Assess tool permissions, MCP security, delegated access, approvals and consequential actions within an authorised test boundary.</p>
         <p class="home-card-detail">Security review £750 · Assessment from £2,500</p>
         <a class="button" href="/assessments.html">Explore AI agent security assessments</a>
       </article>
       <article class="home-card home-service-card" id="secure-web">
+        <div class="home-card-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="5" width="26" height="22" rx="3"/><path d="M3 11H29M8 8H9M12 8H13M12 16L8 20L12 24M20 16L24 20L20 24"/></svg></div>
         <p class="eyebrow">02 / Website security</p><h3>Secure Web Engineering</h3>
         <p>Review public-facing security, browser protections and privacy. Improve technical SEO and performance as complementary measures.</p>
         <p class="home-card-detail">Website assessment from £395 · Remediation available</p>
         <a class="button" href="/web-security.html">Explore Web Security</a>
       </article>
     </div>
-  </section>
+  </div></section>
   <section class="shell home-section" id="agent-security" aria-labelledby="agent-security-title">
     <div class="home-section-head"><p class="eyebrow">AI security for tool-using systems</p><h2 id="agent-security-title">What is AI agent security?</h2><p>AI agent security protects the systems that allow models to act, not just the models that generate answers. A tool-using agent may read business data, invoke APIs, delegate work or modify records. Securing that agent means defining its authority, enforcing permissions independently of its reasoning and verifying what happens when it encounters untrusted instructions.</p></div>
     <div class="home-card-grid">
@@ -94,11 +118,11 @@
     </div>
     <p class="home-trust">Safe output is not safe action. Our approach separates capability discovery, controlled testing and accountable security decisions. See our <a href="/assessments.html#assessment-evidence">published approval-boundary regression example</a> and <a href="/technology.html">evidence-led security architecture</a> for the method and its limits.</p>
   </section>
-  <section class="band home-products"><div class="shell home-section" aria-labelledby="products-title">
+  <section class="band home-products home-light"><div class="shell home-section" aria-labelledby="products-title">
     <div class="home-section-head"><p class="eyebrow">Our tools</p><h2 id="products-title">Prepare and understand your evidence.</h2><p>Independent tools that support security reviews without replacing human assessment decisions.</p></div>
     <div class="home-card-grid">
-      <article class="home-card" id="guardian"><p class="eyebrow">ARL Guardian · Free public preview</p><h3>Discover agent capabilities.</h3><p>Local, read-only source inspection for MCP, network, file, process and approval boundaries. No target execution or LLM required.</p><a class="button ghost" href="/guardian.html">Explore Guardian</a></article>
-      <article class="home-card" id="prooflayer"><p class="eyebrow">ProofLayer · £29 one-time package</p><h3>Organise audit evidence.</h3><p>Start with a free local inventory. Prepare traceable document evidence packages with candidate observations and human review.</p><a class="button ghost" href="/prooflayer/">Explore ProofLayer</a></article>
+      <article class="home-card" id="guardian"><div class="home-tool-mark" aria-hidden="true">G</div><p class="eyebrow">ARL Guardian · Free public preview</p><h3>Discover agent capabilities.</h3><p>Local, read-only source inspection for MCP, network, file, process and approval boundaries. No target execution or LLM required.</p><a class="button ghost" href="/guardian.html">Explore Guardian</a></article>
+      <article class="home-card" id="prooflayer"><div class="home-tool-mark" aria-hidden="true">PL</div><p class="eyebrow">ProofLayer · £29 one-time package</p><h3>Organise audit evidence.</h3><p>Start with a free local inventory. Prepare traceable document evidence packages with candidate observations and human review.</p><a class="button ghost" href="/prooflayer/">Explore ProofLayer</a></article>
     </div>
   </div></section>
   <section class="shell home-section" id="process">
