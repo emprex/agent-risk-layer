@@ -2,8 +2,9 @@
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import Qt, QPoint
-from PySide6.QtWidgets import QApplication, QMessageBox, QWidget, QPushButton, QTabWidget, QComboBox
+from PySide6.QtCore import Qt, QPoint, QCoreApplication, QEvent
+from PySide6.QtWidgets import QApplication, QMessageBox, QWidget, QPushButton, QTabWidget, QComboBox, QDialog
+from shiboken6 import isValid
 from desktop.enkyron_scope_review import ScopeReviewDialog
 from desktop.enkyron_assessment_guide import AssessmentGuide
 
@@ -236,8 +237,11 @@ class GuideWorkspace(QWidget):
         self.navigation = self
         self.bridge = bridge
         self.tabs = QTabWidget(self)
-        for _ in range(7):
-            self.tabs.addTab(QWidget(), "Tab")
+        # Explicit ownership and strong Python references matter with older
+        # Shiboken/Qt bindings. Never transfer a temporary, unparented widget.
+        self.tab_pages = [QWidget(self.tabs) for _ in range(7)]
+        for page in self.tab_pages:
+            self.tabs.addTab(page, "Tab")
         self.scope_review_button = QPushButton(self)
         self.engine_button = QPushButton(self)
         self.inspections = 0
@@ -267,8 +271,31 @@ class AssessmentGuideSmoke(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def make_workspace(self, bridge):
+        ws = GuideWorkspace(bridge)
+        self.addCleanup(self.dispose_workspace, ws)
+        return ws
+
+    def dispose_workspace(self, ws):
+        # QWidget.close() normally only hides the widget. Destroy each
+        # synthetic dialog and workspace on the GUI thread before a later
+        # test allocates widgets. Keep Python wrappers alive until Qt has
+        # processed the deletion, rather than relying on cyclic GC.
+        if not isValid(ws):
+            return
+        for dialog in ws.findChildren(QDialog):
+            if isValid(dialog):
+                dialog.close()
+                dialog.deleteLater()
+                QCoreApplication.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
+        ws.close()
+        ws.deleteLater()
+        QCoreApplication.sendPostedEvents(ws, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
+        self.assertFalse(isValid(ws), "Synthetic workspace was not destroyed")
+
     def test_resume_prepared_assessment_without_duplicate_writes(self):
-        ws = GuideWorkspace(GuideBridge())
+        ws = self.make_workspace(GuideBridge())
         ws.guide.advance()
         self.assertEqual(ws.inspections, 0)
         self.assertEqual(ws.control_dialogs, 0)
@@ -278,7 +305,7 @@ class AssessmentGuideSmoke(unittest.TestCase):
         ws.close()
 
     def test_unreviewed_control_still_routes_to_first_applicability_review(self):
-        ws = GuideWorkspace(GuideBridge(pending_first=True))
+        ws = self.make_workspace(GuideBridge(pending_first=True))
         ws.guide.advance()
         self.assertEqual(ws.control_dialogs, 1)
         self.assertIsNone(ws.pending_scope)
@@ -333,7 +360,7 @@ class AssessmentGuideSmoke(unittest.TestCase):
                 callback(result, None)
 
         bridge = QueueBridge()
-        ws = GuideWorkspace(bridge)
+        ws = self.make_workspace(bridge)
         del ws.guide.open_pending_qualification
         ws.guide.advance()
         dialog = ws.t05_dialog
@@ -355,7 +382,7 @@ class AssessmentGuideSmoke(unittest.TestCase):
 
     def test_incomplete_source_preparation_is_not_a_gap_and_anchors_are_explicit(self):
         from desktop.enkyron_t05_dialog import T05QualificationDialog
-        ws = GuideWorkspace(GuideBridge())
+        ws = self.make_workspace(GuideBridge())
         binding = {"project_id": "prj_demo", "assessment_id": "asm_demo",
                    "snapshot_id": "sys_demo", "target_sha": SHA}
         item = {"control_id": "ARL-KB-005", "evidence_id": "cei_" + "5"*32,
@@ -418,7 +445,7 @@ class AssessmentGuideSmoke(unittest.TestCase):
 
     def test_shared_scope_gap_requires_explicit_confirmation_and_reloads(self):
         from desktop.enkyron_t05_dialog import T05QualificationDialog
-        ws = GuideWorkspace(GuideBridge())
+        ws = self.make_workspace(GuideBridge())
         binding = {"project_id": "prj_demo", "assessment_id": "asm_demo",
                    "snapshot_id": "sys_demo", "target_sha": SHA}
         items = [{"control_id": "ARL-KB-{:03d}".format(n), "evidence_id": "cei_" + str(n)*32,
@@ -464,7 +491,7 @@ class AssessmentGuideSmoke(unittest.TestCase):
         ws.close()
 
     def test_stale_scope_returns_to_review_not_engine(self):
-        ws = GuideWorkspace(GuideBridge(stale=True))
+        ws = self.make_workspace(GuideBridge(stale=True))
         ws.guide.advance()
         self.assertEqual(ws.scope_dialogs, 1)
         self.assertEqual(ws.inspections, 0)
@@ -473,7 +500,7 @@ class AssessmentGuideSmoke(unittest.TestCase):
         ws.close()
 
     def test_company_match_does_not_auto_select_or_write(self):
-        ws = GuideWorkspace(GuideBridge(linked=False))
+        ws = self.make_workspace(GuideBridge(linked=False))
         ws.guide.advance()
         self.app.processEvents()
         dialog = ws.guide.crm_dialog
@@ -487,7 +514,7 @@ class AssessmentGuideSmoke(unittest.TestCase):
         ws.close()
 
     def test_navigation_invalidates_old_response_and_allows_resume(self):
-        ws = GuideWorkspace(GuideBridge())
+        ws = self.make_workspace(GuideBridge())
         callbacks = []
         ws.bridge.call = lambda action, arg="", payload=None, callback=None: callbacks.append(callback)
         ws.guide.advance()
