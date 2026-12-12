@@ -1635,12 +1635,12 @@ class EnkyronWindow(QMainWindow):
 
         prospects_page = QWidget()
         prospect_l = QVBoxLayout(prospects_page)
-        prospect_l.setSpacing(12)
+        prospect_l.setContentsMargins(10, 8, 10, 8)
+        prospect_l.setSpacing(6)
         prospect_l.addWidget(section_title("CRM · EXISTING COMMERCIAL PROSPECTS"))
         crm_warning = QLabel(
-            "Read-only inventory from sales_prospects, if installed locally. "
-            "Candidate companies and buyer names are NOT verified CRM entities. "
-            "No contacts are automatically created or merged."
+            "Read-only legacy inventory (sales_prospects). Candidates and buyers are "
+            "not verified CRM entities. No contacts are automatically created or merged."
         )
         crm_warning.setWordWrap(True)
         prospect_l.addWidget(crm_warning)
@@ -1655,9 +1655,8 @@ class EnkyronWindow(QMainWindow):
         prospect_l.addLayout(crm_actions)
         self.crm_notice = QLabel("Prospect inventory has not been read.")
         self.crm_notice.setWordWrap(True)
-        prospect_l.addWidget(self.crm_notice)
         pages_row = QHBoxLayout()
-        pages_row.addStretch()
+        pages_row.addWidget(self.crm_notice, 1)
         self.crm_previous = QPushButton("← Previous")
         self.crm_previous.setEnabled(False)
         self.crm_previous.clicked.connect(self.previous_prospect_page)
@@ -1674,6 +1673,8 @@ class EnkyronWindow(QMainWindow):
             ["Company candidate", "Buyer candidate", "Stage", "Source", "Updated"]
         )
         self.crm_table.setAlternatingRowColors(True)
+        self.crm_table.setMinimumHeight(140)
+        self.crm_table.verticalHeader().setDefaultSectionSize(26)
         for column in (0, 1, 3):
             self.crm_table.horizontalHeader().setSectionResizeMode(
                 column, QHeaderView.ResizeMode.Stretch
@@ -1689,7 +1690,20 @@ class EnkyronWindow(QMainWindow):
         )
         self.crm_table.itemSelectionChanged.connect(self.show_prospect)
         self.crm_table.cellDoubleClicked.connect(self.open_research_company_from_table)
-        prospect_l.addWidget(self.crm_table, 1)
+        # Give the prospect list the available space; the operator can resize
+        # the provenance pane without changing the selected record.
+        self.crm_prospect_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.crm_prospect_splitter.setChildrenCollapsible(False)
+        self.crm_prospect_splitter.setHandleWidth(8)
+        self.crm_prospect_splitter.setStyleSheet(
+            "QSplitter::handle { background: #d8e2ea; } "
+            "QSplitter::handle:hover { background: #176e81; }"
+        )
+        self.crm_prospect_splitter.addWidget(self.crm_table)
+        prospect_detail_page = QWidget()
+        prospect_detail_l = QVBoxLayout(prospect_detail_page)
+        prospect_detail_l.setContentsMargins(0, 4, 0, 0)
+        prospect_detail_l.setSpacing(4)
         prospect_header = QHBoxLayout()
         prospect_header.addWidget(section_title("CANDIDATE PROVENANCE"))
         prospect_header.addStretch()
@@ -1701,13 +1715,18 @@ class EnkyronWindow(QMainWindow):
         self.crm_plan_followup.setEnabled(False)
         self.crm_plan_followup.clicked.connect(self.open_prospect_followup)
         prospect_header.addWidget(self.crm_plan_followup)
-        prospect_l.addLayout(prospect_header)
+        prospect_detail_l.addLayout(prospect_header)
         self.crm_details = make_text_area()
-        self.crm_details.setMaximumHeight(180)
+        self.crm_details.setMinimumHeight(64)
         self.crm_details.setPlaceholderText(
             "Select a candidate for its source and recorded buyer details."
         )
-        prospect_l.addWidget(self.crm_details)
+        prospect_detail_l.addWidget(self.crm_details, 1)
+        self.crm_prospect_splitter.addWidget(prospect_detail_page)
+        self.crm_prospect_splitter.setStretchFactor(0, 1)
+        self.crm_prospect_splitter.setStretchFactor(1, 0)
+        self.crm_prospect_splitter.setSizes([480, 120])
+        prospect_l.addWidget(self.crm_prospect_splitter, 1)
         self.crm_tabs.addTab(prospects_page, "Existing prospect research")
         followups_page = QWidget()
         followups_l = QVBoxLayout(followups_page)
