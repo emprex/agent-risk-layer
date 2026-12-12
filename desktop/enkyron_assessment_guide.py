@@ -34,6 +34,8 @@ class AssessmentGuide(QWidget):
         self.label.setWordWrap(True)
         row.addWidget(self.label, 1)
         self.button = QPushButton("Continue assessment")
+        self.button.setToolTip("Resume the next pending step from the recorded assessment. "
+                               "Manual applicability review is a separate tool.")
         self.button.setObjectName("primary")
         self.button.clicked.connect(self.advance)
         self.button.setEnabled(False)
@@ -260,6 +262,10 @@ class AssessmentGuide(QWidget):
         ws = self.workspace
         existing = getattr(ws, "t05_dialog", None)
         if existing is not None and existing.isVisible():
+            if (existing.ticket_id != self.ticket["id"] or not existing.guided
+                    or any(existing.queue_binding.get(k) != scope.get(k) for k in (
+                        "project_id", "assessment_id", "snapshot_id", "target_sha"))):
+                self.retry("Close the existing evidence qualification window before resuming.")
             existing.raise_()
             existing.activateWindow()
             return

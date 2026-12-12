@@ -178,10 +178,11 @@ class ScopeReviewSmoke(unittest.TestCase):
 
 
 class GuideBridge:
-    def __init__(self, linked=True, stale=False):
+    def __init__(self, linked=True, stale=False, pending_first=False):
         self.operations = []
         self.linked = linked
         self.stale = stale
+        self.pending_first = pending_first
 
     def call(self, action, arg="", payload=None, callback=None):
         self.operations.append((action, arg, payload))
@@ -203,7 +204,10 @@ class GuideBridge:
                               "target_sha": SHA, "project_id": "prj_demo",
                               "assessment_id": "asm_demo", "tests_executed": 0,
                               "items": [{"control_id": "ARL-KB-{:03d}".format(n),
-                                         "stage": "test", "recorded_applicability": "applicable"}
+                                         "stage": "applicability" if n <= 33 else "test",
+                                         "recorded_applicability": (
+                                             None if n == 1 and self.pending_first else
+                                             "context_required" if n <= 33 else "applicable")}
                                         for n in range(1, 109)]},
             "crm-ticket-options": {
                 "available": True, "items": [{"ticket_id": TICKET,
@@ -238,6 +242,7 @@ class GuideWorkspace(QWidget):
         self.engine_button = QPushButton(self)
         self.inspections = 0
         self.scope_dialogs = 0
+        self.control_dialogs = 0
         self.guide = AssessmentGuide(self)
         self.pending_scope = None
         self.guide.open_pending_qualification = lambda scope: setattr(self, "pending_scope", scope)
@@ -253,6 +258,9 @@ class GuideWorkspace(QWidget):
     def open_technical_scope_review(self):
         self.scope_dialogs += 1
 
+    def open_control_review(self):
+        self.control_dialogs += 1
+
 
 class AssessmentGuideSmoke(unittest.TestCase):
     @classmethod
@@ -263,9 +271,85 @@ class AssessmentGuideSmoke(unittest.TestCase):
         ws = GuideWorkspace(GuideBridge())
         ws.guide.advance()
         self.assertEqual(ws.inspections, 0)
+        self.assertEqual(ws.control_dialogs, 0)
         self.assertEqual(ws.pending_scope["snapshot_id"], "sys_demo")
         self.assertEqual([op[0] for op in ws.bridge.operations],
                          ["crm-ticket-company", "ticket-scope-review", "master", "control-queue"])
+        ws.close()
+
+    def test_unreviewed_control_still_routes_to_first_applicability_review(self):
+        ws = GuideWorkspace(GuideBridge(pending_first=True))
+        ws.guide.advance()
+        self.assertEqual(ws.control_dialogs, 1)
+        self.assertIsNone(ws.pending_scope)
+        ws.close()
+
+    def test_guided_dialog_previews_then_advances_only_after_confirmation(self):
+        class QueueBridge(GuideBridge):
+            def __init__(self):
+                super().__init__()
+                self.done = 0
+                self.writes = []
+                self.binding = {"project_id": "prj_demo", "assessment_id": "asm_demo",
+                                "snapshot_id": "sys_demo", "target_sha": SHA}
+
+            def item(self):
+                return {"control_id": "ARL-KB-{:03d}".format(self.done + 2),
+                        "evidence_id": "cei_" + str(self.done + 2) * 32,
+                        "criterion_number": 1}
+
+            def call(self, action, arg="", payload=None, callback=None):
+                if not action.startswith("t05-"):
+                    return super().call(action, arg, payload, callback)
+                self.operations.append((action, arg, payload))
+                common = {**self.binding, "available": True, "ticket_id": TICKET,
+                          "evidence_accepted": False}
+                if action == "t05-queue":
+                    result = {**common, "active_tests_executed": 0, "criteria_total": 2,
+                              "criteria_reviewed": self.done, "criteria_pending": 2-self.done,
+                              "candidate_count": 2, "qualified_candidates": self.done,
+                              "controls_with_candidates": 2,
+                              "next": self.item() if self.done < 2 else None}
+                elif action == "t05-read":
+                    assert payload["control_id"] == self.item()["control_id"]
+                    result = {**common, **payload, "candidate_verification_state": "unverified",
+                              "latest_reviews": [], "other_requirements": [],
+                              "criteria": [{"criterion_number": 1, "requirement": "Document scope",
+                                  "projection_sha256": "b"*64, "collectors": ["target_identity"],
+                                  "prepared_review": {"disposition": "evidence_gap",
+                                      "rationale": "The frozen revision is known but the complete scope is missing.",
+                                      "limitations": "Independent documentary confirmation is required."}}]}
+                elif action == "t05-preview":
+                    result = {**common, **payload, "preview_digest": "c"*64,
+                              "expected_previous_id": None}
+                elif action == "t05-record":
+                    assert payload["confirmed"] is True
+                    self.writes.append(payload)
+                    self.done += 1
+                    result = {**common, **payload, "saved": True,
+                              "candidate_verification_state": "unverified", "review_id": "test"}
+                else:
+                    raise AssertionError(action)
+                callback(result, None)
+
+        bridge = QueueBridge()
+        ws = GuideWorkspace(bridge)
+        del ws.guide.open_pending_qualification
+        ws.guide.advance()
+        dialog = ws.t05_dialog
+        self.assertTrue(dialog.record_button.isEnabled())
+        self.assertEqual(dialog.control_id, "ARL-KB-002")
+        self.assertEqual(dialog.disposition.currentData(), "evidence_gap")
+        self.assertEqual(bridge.writes, [])
+        dialog.record_button.click()
+        self.assertEqual(len(bridge.writes), 1)
+        self.assertEqual(dialog.control_id, "ARL-KB-003")
+        self.assertTrue(dialog.record_button.isEnabled())
+        dialog.record_button.click()
+        self.assertEqual(len(bridge.writes), 2)
+        self.assertFalse(dialog.record_button.isEnabled())
+        self.assertIn("2 / 2", dialog.progress.text())
+        dialog.close()
         ws.close()
 
     def test_stale_scope_returns_to_review_not_engine(self):

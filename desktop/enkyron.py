@@ -1162,8 +1162,14 @@ class EnkyronWindow(QMainWindow):
         self.batch_record_button.clicked.connect(self.review_static_metadata_batch)
         evidence_l.addWidget(self.batch_record_button)
         work_actions = QHBoxLayout()
-        self.control_review_button = QPushButton("Continue assessment · Review controls…")
-        self.control_review_button.setObjectName("primary")
+        # The ticket-level guide is the single primary resume action.
+        # Keep the manual applicability tool available for corrections.
+        self.control_review_button = QPushButton("Review applicability decisions…")
+        self.control_review_button.setObjectName("manualApplicabilityReview")
+        self.control_review_button.setToolTip(
+            "Manual applicability review or correction. Use Continue assessment "
+            "at the top of the ticket to resume the next pending assessment step."
+        )
         self.control_review_button.setEnabled(False)
         self.control_review_button.clicked.connect(self.open_control_review)
         work_actions.addWidget(self.control_review_button)
@@ -1233,7 +1239,7 @@ class EnkyronWindow(QMainWindow):
             self.select_batch_review_control)
         review_layout.addWidget(self.batch_review_table, 1)
         self.batch_review_open = QPushButton(
-            "Review selected control · no automatic decision…")
+            "Review selected applicability decision…")
         self.batch_review_open.setEnabled(False)
         self.batch_review_open.clicked.connect(self.open_control_review)
         review_layout.addWidget(self.batch_review_open)
