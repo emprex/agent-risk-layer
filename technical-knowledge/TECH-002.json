@@ -1,0 +1,125 @@
+{
+  "schema": "arl.technical-knowledge.seed.v1",
+  "id": "TECH-002",
+  "revision": "0.1.0",
+  "title": "Agent Communication, Trust Boundaries, and Reliable Execution",
+  "category": "Agentic Systems Engineering",
+  "status": "draft",
+  "provenance": "Naman Goyal, Architecting Agent Communication, Reference Edition, December 2026, 40 pages. Secondary engineering reference; original PDF SHA-256 ce20b0b72aec2a352c5dcd3e111c94e55d4169b6311507df6518a27ee62b728a. ARL synthesis; human technical review pending.",
+  "created_at": "2026-12-12T00:00:00Z",
+  "source": {
+    "publication_url": "https://www.linkedin.com/feed/update/urn:li:activity:7536013868624683009/",
+    "filename": "1796725695917.pdf",
+    "bytes": 173954,
+    "pages": 40,
+    "sha256": "ce20b0b72aec2a352c5dcd3e111c94e55d4169b6311507df6518a27ee62b728a",
+    "original_in_repository": false
+  },
+  "migration": "125_seed_technical_knowledge_agent_communication.sql",
+  "links": [
+    {
+      "control_id": "ARL-KB-005",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-010",
+      "relation": "background"
+    },
+    {
+      "control_id": "ARL-KB-026",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-030",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-047",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-051",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-055",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-057",
+      "relation": "background"
+    },
+    {
+      "control_id": "ARL-KB-060",
+      "relation": "background"
+    },
+    {
+      "control_id": "ARL-KB-061",
+      "relation": "background"
+    },
+    {
+      "control_id": "ARL-KB-063",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-064",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-066",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-067",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-070",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-087",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-088",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-090",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-091",
+      "relation": "background"
+    },
+    {
+      "control_id": "ARL-KB-095",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-097",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-098",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-102",
+      "relation": "method_support"
+    },
+    {
+      "control_id": "ARL-KB-103",
+      "relation": "background"
+    },
+    {
+      "control_id": "ARL-KB-104",
+      "relation": "background"
+    },
+    {
+      "control_id": "ARL-KB-106",
+      "relation": "background"
+    }
+  ]
+}
