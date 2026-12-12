@@ -353,6 +353,69 @@ class AssessmentGuideSmoke(unittest.TestCase):
         dialog.close()
         ws.close()
 
+    def test_incomplete_source_preparation_is_not_a_gap_and_anchors_are_explicit(self):
+        from desktop.enkyron_t05_dialog import T05QualificationDialog
+        ws = GuideWorkspace(GuideBridge())
+        binding = {"project_id": "prj_demo", "assessment_id": "asm_demo",
+                   "snapshot_id": "sys_demo", "target_sha": SHA}
+        item = {"control_id": "ARL-KB-005", "evidence_id": "cei_" + "5"*32,
+                "criterion_number": 2}
+        alternative = {"source_path": "docs/architecture.rst", "source_start_line": 17,
+                       "source_end_line": 31, "source_kind": "bounded_context",
+                       "preview_excerpt": "The API service is a separate trust boundary.",
+                       "source_reference": "frozen-git:" + SHA + ":docs/architecture.rst#L17-L31",
+                       "source_excerpt_sha256": "f"*64,
+                       "limitations": "Runtime deployment and enforcement remain unverified."}
+        operations = []
+        def call(action, arg="", payload=None, callback=None):
+            operations.append(action)
+            common = {**binding, "available": True, "ticket_id": TICKET,
+                      "evidence_accepted": False, "active_tests_executed": 0}
+            if action == "t05-queue":
+                callback({**common, "criteria_total": 1, "criteria_reviewed": 0,
+                          "criteria_pending": 1, "candidate_count": 1,
+                          "qualified_candidates": 0, "controls_with_candidates": 1,
+                          "next": item}, None)
+            elif action == "t05-read":
+                callback({**common, **item, "candidate_verification_state": "unverified",
+                          "latest_reviews": [], "other_requirements": [],
+                          "criteria": [{"criterion_number": 2, "requirement": "Versioned architecture and trust boundaries",
+                                         "projection_sha256": "b"*64,
+                                         "prepared_review": {"disposition": None,
+                                             "advisory_status": "unavailable", "advisory_reason": "ollama_timeout",
+                                             "advisory_model": "qwen3:4b-instruct",
+                                             "alternatives": [alternative]}}]}, None)
+            else:
+                raise AssertionError("Incomplete preparation must not preview or write: " + action)
+        ws.bridge.call = call
+        dialog = T05QualificationDialog(ws, ws.bridge, TICKET, None, None, queue_binding=binding)
+        dialog.show()
+        self.assertEqual(dialog.disposition.currentData(), "review_pending")
+        self.assertIn("timed out", dialog.advisory_info.text())
+        self.assertEqual(dialog.first.text(), "N/A")
+        self.assertEqual(dialog.last.text(), "N/A")
+        self.assertFalse(dialog.first.isEnabled())
+        self.assertFalse(dialog.preview_button.isEnabled())
+        self.assertFalse(dialog.record_button.isEnabled())
+        self.assertEqual(operations, ["t05-queue", "t05-read"])
+        dialog.retry_preparation.click()
+        self.assertEqual(operations, ["t05-queue", "t05-read"]*2)
+        dialog.alternatives.setCurrentIndex(1)
+        self.assertEqual(dialog.source_path.text(), "docs/architecture.rst")
+        self.assertEqual((dialog.first.value(), dialog.last.value()), (17, 31))
+        self.assertIn("separate trust boundary", dialog.preview_view.toPlainText())
+        self.assertFalse(dialog.record_button.isEnabled())
+        self.assertFalse(dialog.preview_button.isEnabled())
+        dialog.source_path.setText("docs/another.rst")
+        self.assertEqual((dialog.first.text(), dialog.last.text()), ("N/A", "N/A"))
+        self.assertFalse(dialog.preview_button.isEnabled())
+        dialog.disposition.setCurrentIndex(dialog.disposition.findData("evidence_gap"))
+        self.assertIsNone(dialog.review_payload()["source_start_line"])
+        self.assertEqual(dialog.first.text(), "N/A")
+        self.assertFalse(dialog.record_button.isEnabled())
+        dialog.close()
+        ws.close()
+
     def test_shared_scope_gap_requires_explicit_confirmation_and_reloads(self):
         from desktop.enkyron_t05_dialog import T05QualificationDialog
         ws = GuideWorkspace(GuideBridge())

@@ -270,19 +270,27 @@ function advisoryText(value,min,max){
 export async function prepareFrozenSourceReviewAdvisory(options,{ask=askLocalOllama}={}){
   const discovery=prepareFrozenSourceReview({...options,collectCandidates:true});
   const {alternatives=[],...draft}=discovery;
-  if(!alternatives.length)return {...draft,alternatives,advisory_status:'not_needed'};
+  // A discovery/inference failure is not a human evidence_gap decision.
+  // null is an incomplete preparation, never a canonical disposition.
+  if(!alternatives.length){
+    if(['discovery_incomplete','no_search_terms'].includes(draft.discovery_status))
+      return {...draft,disposition:null,alternatives,advisory_status:'unavailable',
+        advisory_reason:draft.discovery_status};
+    return {...draft,alternatives,advisory_status:'not_needed'};
+  }
   const ids=alternatives.map((_,i)=>'C'+(i+1));
-  const fallback=(status)=>({...gap(
-    'ARL located bounded source candidates, but a grounded semantic draft was not available. Inspect the alternatives and describe their actual relevance before qualification.',
-    'No absence, failure or successful enforcement is inferred. The search is bounded and a human must qualify the exact criterion.',
-    'semantic_review_required'),alternatives,advisory_status:status});
-  if(process.env.ARL_T05_AI==='0')return fallback('disabled');
   const model=LOCAL_MODELS.has(process.env.ARL_AI_MODEL)?process.env.ARL_AI_MODEL:'qwen3:4b-instruct';
+  const fallback=(status,reason)=>({...gap(
+    'Source preparation is incomplete. ARL found candidate material but has not grounded an advisory disposition in the exact requirement.',
+    'No conclusion about absence or effectiveness follows from an unsuccessful preparation.',
+    'semantic_review_required'),disposition:null,alternatives,advisory_status:status,
+    advisory_reason:reason,advisory_model:model});
+  if(process.env.ARL_T05_AI==='0')return fallback('disabled','disabled_by_configuration');
   let reply;
   try{
     reply=await ask({baseUrl:'http://127.0.0.1:11434',model,
       fetchImpl:(url,opts)=>fetch(url,{...opts,redirect:'error'}),
-      timeoutMs:45000,jsonMode:true,maxOutputTokens:600,temperature:0.1,
+      timeoutMs:60000,jsonMode:true,maxOutputTokens:750,temperature:0.1,
       jsonSchema:{type:'object',additionalProperties:false,
         required:['disposition','candidate_id','quote','rationale','limitations'],
         properties:{
@@ -298,16 +306,23 @@ export async function prepareFrozenSourceReviewAdvisory(options,{ask=askLocalOll
             candidate_id:ids[i],path:a.source_path,first:a.source_start_line,last:a.source_end_line,
             kind:a.source_kind,excerpt:a.preview_excerpt}))})}
       ]});
-  }catch{return fallback('unavailable');}
+  }catch{return fallback('unavailable','local_adviser_error');}
   exactHead(options.repositoryPath,options.targetSha);
-  if(reply?.available!==true)return fallback('unavailable');
+  if(reply?.available!==true){
+    // Surface only bounded known error codes. Never display raw model/server
+    // bodies, exception strings or potentially sensitive request material.
+    const reason=String(reply?.reason||'');
+    return fallback('unavailable',
+      /^(?:ollama_(?:timeout|unavailable|output_truncated|empty_response|http_[1-5]\d{2})|fetch_unavailable)$/.test(reason)
+        ?reason:'local_adviser_unavailable');
+  }
   let value;
-  try{value=JSON.parse(reply.content);}catch{return fallback('invalid_draft');}
+  try{value=JSON.parse(reply.content);}catch{return fallback('invalid_draft','invalid_json');}
   if(!value||typeof value!=='object'||Array.isArray(value)||
      Object.keys(value).sort().join(',')!=='candidate_id,disposition,limitations,quote,rationale'||
      !advisoryText(value.rationale,40,750)||!advisoryText(value.limitations,20,600)||
      typeof value.quote!=='string'||value.quote.length>500||
-     secretLike(value.quote))return fallback('invalid_draft');
+     secretLike(value.quote))return fallback('invalid_draft','invalid_schema');
   if(value.disposition==='evidence_gap'&&value.candidate_id==='NONE'&&value.quote===''){
     return {...gap('The bounded source shortlist does not establish this criterion. '+value.rationale.trim(),
       value.limitations.trim()+' No conclusion about absence or runtime effectiveness is supported by this review.',
@@ -315,7 +330,7 @@ export async function prepareFrozenSourceReviewAdvisory(options,{ask=askLocalOll
   }
   const index=ids.indexOf(value.candidate_id),selected=alternatives[index];
   if(value.disposition!=='static_observation'||!selected||value.quote.trim().length<8||
-     !selected.preview_excerpt.includes(value.quote))return fallback('invalid_draft');
+     !selected.preview_excerpt.includes(value.quote))return fallback('invalid_draft','quote_or_candidate_mismatch');
   // Re-read the chosen exact anchor, never a model-supplied path or span.
   const checked=options.readExcerpt(options.repositoryPath,options.targetSha,
     selected.source_path,selected.source_start_line,selected.source_end_line);

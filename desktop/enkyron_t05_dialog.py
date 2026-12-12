@@ -82,6 +82,7 @@ class T05QualificationDialog(QDialog):
         self.criterion.currentIndexChanged.connect(self.select_criterion)
         form.addRow("Recorded criterion:", self.criterion)
         self.disposition = ReviewDispositionCombo()
+        self.disposition.addItem("Not yet assessed — preparation incomplete", "review_pending")
         self.disposition.addItem(
             "Static source observation (criterion only)", "static_observation"
         )
@@ -95,7 +96,14 @@ class T05QualificationDialog(QDialog):
         self.advisory_info = QLabel("")
         self.advisory_info.setWordWrap(True)
         self.advisory_info.setTextFormat(Qt.TextFormat.PlainText)
-        form.addRow("ARL preparation:", self.advisory_info)
+        preparation_row = QHBoxLayout()
+        preparation_row.addWidget(self.advisory_info, 1)
+        self.retry_preparation = QPushButton("Retry preparation")
+        self.retry_preparation.setToolTip("Repeat read-only source and local AI preparation; no qualification is recorded.")
+        self.retry_preparation.clicked.connect(self.retry_current_preparation)
+        self.retry_preparation.hide()
+        preparation_row.addWidget(self.retry_preparation)
+        form.addRow("ARL preparation:", preparation_row)
         self.alternatives = ReviewDispositionCombo()
         self.alternatives.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.alternatives.setMinimumContentsLength(30)
@@ -105,13 +113,14 @@ class T05QualificationDialog(QDialog):
         self.source_path = QLineEdit()
         self.source_path.setPlaceholderText("Frozen Git path proposed by ARL, or reviewed by the engineer")
         self.source_path.setMaxLength(220)
-        self.source_path.textChanged.connect(self.invalidate_preview)
+        self.source_path.textChanged.connect(self.source_path_changed)
         form.addRow("Exact frozen Git file:", self.source_path)
         bounds = QHBoxLayout()
         self.first = QSpinBox()
         self.last = QSpinBox()
         for spin in (self.first, self.last):
-            spin.setRange(1, 200000)
+            spin.setRange(0, 200000)
+            spin.setSpecialValueText("N/A")
             spin.valueChanged.connect(self.invalidate_preview)
         bounds.addWidget(QLabel("Start:"))
         bounds.addWidget(self.first)
@@ -209,6 +218,10 @@ class T05QualificationDialog(QDialog):
         self.loading = True
         self.shared_scope = None
         self.clear_alternatives("Preparing the next criterion…")
+        self.disposition.setCurrentIndex(self.disposition.findData("review_pending"))
+        self.source_path.clear()
+        self.first.setValue(0)
+        self.last.setValue(0)
         self.individual_button.hide()
         self.record_button.setText("Confirm && record · Next")
         self.disposition.setEnabled(True)
@@ -321,8 +334,8 @@ class T05QualificationDialog(QDialog):
         self.disposition.setCurrentIndex(self.disposition.findData("evidence_gap"))
         self.disposition.setEnabled(False)
         self.source_path.clear()
-        self.first.setValue(1)
-        self.last.setValue(1)
+        self.first.setValue(0)
+        self.last.setValue(0)
         self.set_source_fields()
         self.rationale.setPlainText(group["rationale"] + " Shared review SHA-256: " + group["group_digest"] + ".")
         self.limitations.setPlainText(group["limitations"])
@@ -419,17 +432,58 @@ class T05QualificationDialog(QDialog):
         self.preview_request = None
         self.record_button.setEnabled(False)
         if not self.loading:
+            self.preview_button.setEnabled(self.can_preview())
             if had_preview:
                 self.preview_view.setPlainText(
                     "Review inputs changed. Use the read-only preview again before recording.")
             self.preview_view.setPlaceholderText("Preview again before recording.")
 
+    def can_preview(self):
+        if (self.loading or self.writing or self.shared_scope is not None or
+                self.active_criterion is None):
+            return False
+        disposition = self.disposition.currentData()
+        if disposition not in ("static_observation", "evidence_gap", "authorised_test_required"):
+            return False
+        if len(self.rationale.toPlainText().strip()) < 40 or len(self.limitations.toPlainText().strip()) < 20:
+            return False
+        if disposition == "static_observation":
+            return (bool(self.source_path.text().strip()) and
+                    1 <= self.first.value() <= self.last.value() <= 200000 and
+                    self.last.value() - self.first.value() <= 79)
+        return True
+
+    def source_path_changed(self, *_):
+        # A manually changed path invalidates the OLD file's line range. The
+        # engineer must choose a new verified anchor, never inherit stale lines.
+        if not self.loading:
+            self.first.setValue(0)
+            self.last.setValue(0)
+        anchored = self.disposition.currentData() == "static_observation" and bool(self.source_path.text().strip())
+        self.first.setEnabled(anchored)
+        self.last.setEnabled(anchored)
+        self.invalidate_preview()
+
     def set_source_fields(self, *_):
         supported = self.disposition.currentData() == "static_observation"
         self.source_path.setEnabled(supported)
-        self.first.setEnabled(supported)
-        self.last.setEnabled(supported)
+        self.source_path.setPlaceholderText(
+            "Choose an exact frozen source candidate or enter a reviewed path"
+            if supported else "Not applicable — no static source selected")
+        if not supported:
+            self.source_path.clear()
+            self.first.setValue(0)
+            self.last.setValue(0)
+        anchored = supported and bool(self.source_path.text().strip())
+        self.first.setEnabled(anchored)
+        self.last.setEnabled(anchored)
         self.invalidate_preview()
+
+    def retry_current_preparation(self):
+        if not self.guided or not self.same_ticket() or self.loading or self.writing:
+            return
+        # Re-read the canonical queue and exact current criterion. No write.
+        self.load_queue()
 
     def load(self):
         self.loading = True
@@ -515,7 +569,7 @@ class T05QualificationDialog(QDialog):
             )
         )
         self.select_criterion()
-        self.preview_button.setEnabled(self.criterion.count() > 0)
+        self.preview_button.setEnabled(self.can_preview())
         if self.guided and self.preview_button.isEnabled():
             self.preview()
 
@@ -534,15 +588,21 @@ class T05QualificationDialog(QDialog):
         prior = self.latest_by_number.get(number)
         prepared = criterion.get("prepared_review") or {}
         values = self.drafts.get(number) or prior or prepared
+        pending = not prior and not self.drafts.get(number) and prepared.get("advisory_status") in (
+            "unavailable", "invalid_draft", "disabled")
+        if pending:
+            # Leave the human decision unset. Tool failure is not evidence of
+            # a target gap, and its diagnostic is not a technical rationale.
+            values = {"disposition": "review_pending"}
         self.loading = True
-        choice = self.disposition.findData(values.get("disposition", "evidence_gap"))
+        choice = self.disposition.findData(values.get("disposition") or "review_pending")
         self.disposition.blockSignals(True)
         self.disposition.setCurrentIndex(choice if choice >= 0 else
-                                         self.disposition.findData("evidence_gap"))
+                                         self.disposition.findData("review_pending"))
         self.disposition.blockSignals(False)
         self.source_path.setText(values.get("source_path") or "")
-        self.first.setValue(values.get("source_start_line") or 1)
-        self.last.setValue(values.get("source_end_line") or 1)
+        self.first.setValue(values.get("source_start_line") or 0)
+        self.last.setValue(values.get("source_end_line") or 0)
         self.rationale.setPlainText(values.get("rationale") or "")
         self.limitations.setPlainText(values.get("limitations") or "")
         self.loading = False
@@ -566,6 +626,7 @@ class T05QualificationDialog(QDialog):
             lines.extend([
                 "ARL PREPARED REVIEW — DRAFT ONLY",
                 "Discovery: " + str(prepared.get("discovery_status") or "unavailable"),
+                "Advisory diagnostic: " + str(prepared.get("advisory_reason") or "Not applicable"),
                 "Source: " + str(prepared.get("source_reference") or "No proposed source anchor"),
                 "Excerpt digest: " + str(prepared.get("source_excerpt_sha256") or "Not applicable"),
                 "",
@@ -580,16 +641,19 @@ class T05QualificationDialog(QDialog):
                     item.get("route"), item.get("requirement")))
         self.preview_view.setPlainText("\n".join(lines))
         self.preview_view.verticalScrollBar().setValue(0)
-        self.notice.setText("Existing qualification restored." if prior else
-                            "ARL draft prepared. Review the source and edit the rationale before recording.")
-        self.preview_button.setEnabled(True)
+        self.notice.setText(
+            "Preparation incomplete. Retry or select an exact candidate. No evidence decision has been proposed."
+            if pending else "Existing qualification restored." if prior else
+            "ARL draft prepared. Review the source and edit the rationale before recording.")
+        self.preview_button.setEnabled(self.can_preview())
 
     def clear_alternatives(self, message):
         self.alternatives.blockSignals(True)
         self.alternatives.clear()
-        self.alternatives.addItem("No alternative selected", None)
+        self.alternatives.addItem("No source candidate selected", None)
         self.alternatives.blockSignals(False)
         self.alternatives.setEnabled(False)
+        self.retry_preparation.hide()
         self.advisory_info.setText(message)
 
     def show_alternatives(self, prepared, prior):
@@ -599,7 +663,24 @@ class T05QualificationDialog(QDialog):
         elif status == "unverified_local_ai_draft":
             label = "Local AI draft (" + str(prepared.get("advisory_model") or "Ollama") + ") — human review required."
         elif status in ("unavailable", "invalid_draft", "disabled"):
-            label = "No grounded local AI draft. Select an exact source candidate or review the evidence gap."
+            reason = str(prepared.get("advisory_reason") or "local_adviser_unavailable")
+            diagnostics = {
+                "ollama_timeout": "Local model timed out",
+                "ollama_unavailable": "Local Ollama service unreachable",
+                "ollama_empty_response": "Local model returned no content",
+                "ollama_output_truncated": "Local model output exceeded its token bound",
+                "ollama_http_404": "Ollama returned HTTP 404 (model or endpoint unavailable)",
+                "invalid_json": "Local model returned invalid JSON",
+                "invalid_schema": "Local model response did not meet the review schema",
+                "quote_or_candidate_mismatch": "Local model did not ground its observation in the selected source",
+                "disabled_by_configuration": "Local AI is disabled by configuration",
+                "discovery_incomplete": "Bounded frozen-source discovery did not complete",
+                "no_search_terms": "No sufficiently specific search terms",
+            }
+            detail = diagnostics.get(reason, reason if re.fullmatch(r"ollama_http_[1-5][0-9]{2}", reason)
+                                     else "Local preparation unavailable")
+            model = prepared.get("advisory_model")
+            label = "Preparation incomplete: " + detail + (" (" + str(model) + ")" if model else "") + ". No gap or observation has been decided."
         elif status == "not_needed":
             label = "Deterministic preparation; no local model required."
         else:
@@ -607,7 +688,10 @@ class T05QualificationDialog(QDialog):
         self.clear_alternatives(label)
         if prior:
             return
+        if self.guided and status in ("unavailable", "invalid_draft", "disabled"):
+            self.retry_preparation.show()
         self.alternatives.blockSignals(True)
+        selected_index = 0
         for item in (prepared.get("alternatives") or [])[:4]:
             if (not isinstance(item, dict) or not isinstance(item.get("source_path"), str)
                     or type(item.get("source_start_line")) is not int
@@ -617,8 +701,16 @@ class T05QualificationDialog(QDialog):
             label = "{} · L{}–{} · {}".format(item["source_path"], item["source_start_line"],
                 item["source_end_line"], item.get("source_kind") or "context")
             self.alternatives.addItem(label, item)
+            if (item["source_path"] == self.source_path.text() and
+                    item["source_start_line"] == self.first.value() and
+                    item["source_end_line"] == self.last.value()):
+                selected_index = self.alternatives.count() - 1
+        count = self.alternatives.count() - 1
+        self.alternatives.setItemText(0, "Choose one of {} exact source candidates".format(count)
+                                      if count else "No exact source candidate available")
+        self.alternatives.setCurrentIndex(selected_index)
         self.alternatives.blockSignals(False)
-        self.alternatives.setEnabled(self.alternatives.count() > 1)
+        self.alternatives.setEnabled(count > 0)
 
     def select_alternative(self, *_):
         if self.loading or self.writing or self.shared_scope is not None or self.active_criterion is None:
@@ -631,15 +723,24 @@ class T05QualificationDialog(QDialog):
         self.source_path.setText(item["source_path"])
         self.first.setValue(item["source_start_line"])
         self.last.setValue(item["source_end_line"])
-        self.rationale.setPlainText(str(item.get("rationale") or ""))
+        # Exact source selection is automated, but a lexical candidate alone
+        # must not silently become a completed semantic review.
+        self.rationale.clear()
         self.limitations.setPlainText(str(item.get("limitations") or ""))
         self.loading = False
         self.set_source_fields()
-        self.advisory_info.setText("Alternative exact source selected — lexical candidate only, edit the rationale after review.")
-        self.preview()
+        self.advisory_info.setText("Exact alternative selected. Review its content before describing relevance; no lines need to be guessed.")
+        self.preview_view.setPlainText(
+            "FROZEN SOURCE CANDIDATE (read-only)\n" +
+            str(item.get("source_reference") or item["source_path"]) +
+            "\nExcerpt SHA-256: " + str(item.get("source_excerpt_sha256") or "Not recorded") +
+            "\n\n" + str(item["preview_excerpt"]))
+        self.preview_view.verticalScrollBar().setValue(0)
+        self.notice.setText("Read the exact candidate and supply a criterion-specific rationale before previewing.")
+        self.preview_button.setEnabled(self.can_preview())
 
     def preview(self):
-        if not self.same_ticket() or self.active_criterion is None:
+        if not self.same_ticket() or not self.can_preview():
             return
         self.invalidate_preview()
         self.preview_button.setEnabled(False)
@@ -651,7 +752,7 @@ class T05QualificationDialog(QDialog):
     def preview_loaded(self, result, error, request):
         if not self.same_ticket():
             return
-        self.preview_button.setEnabled(self.active_criterion is not None)
+        self.preview_button.setEnabled(self.can_preview())
         self.record_button.setEnabled(False)
         if request != self.review_payload():
             self.invalidate_preview()

@@ -452,16 +452,26 @@ test('guided semantic preparation selects a bounded full Python function from ex
     assert.equal(result.source_end_line,47);
     assert.equal(result.source_excerpt_sha256,frozenSourceExcerpt(f.dir,options.targetSha,
       result.source_path,result.source_start_line,result.source_end_line).source_excerpt_sha256);
-    const unavailable=await prepareFrozenSourceReviewAdvisory(options,{ask:async()=>({available:false})});
-    assert.equal(unavailable.disposition,'evidence_gap');
+    const unavailable=await prepareFrozenSourceReviewAdvisory(options,{ask:async()=>({available:false,reason:'ollama_timeout'})});
+    assert.equal(unavailable.disposition,null);
+    assert.equal(unavailable.advisory_reason,'ollama_timeout');
     assert.equal(unavailable.source_path,null);
+    assert.equal(unavailable.source_start_line,null);
+    assert.equal(unavailable.source_end_line,null);
     assert.ok(unavailable.alternatives.length);
+    const invalid=await prepareFrozenSourceReviewAdvisory(options,{ask:async()=>({available:true,content:'not JSON'})});
+    assert.equal(invalid.disposition,null);
+    assert.equal(invalid.advisory_reason,'invalid_json');
+    const unsafeReason=await prepareFrozenSourceReviewAdvisory(options,{ask:async()=>({available:false,reason:'raw sensitive diagnostic'})});
+    assert.equal(unsafeReason.advisory_reason,'local_adviser_unavailable');
     const hallucination=await prepareFrozenSourceReviewAdvisory(options,{ask:async()=>({
       available:true,content:JSON.stringify({disposition:'static_observation',candidate_id:'C1',
         quote:'def invented_nonexistent_function():',
         rationale:'An invented observation that must be rejected by the anchor validator.',
         limitations:'No actual execution was performed.'})})});
     assert.equal(hallucination.advisory_status,'invalid_draft');
+    assert.equal(hallucination.advisory_reason,'quote_or_candidate_mismatch');
+    assert.equal(hallucination.disposition,null);
     assert.equal(hallucination.source_path,null);
   }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
 });
