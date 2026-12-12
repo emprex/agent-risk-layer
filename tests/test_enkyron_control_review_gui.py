@@ -481,6 +481,8 @@ class ControlReviewGuiTest(unittest.TestCase):
         self.view.reason.setPlainText("Recorded context rationale.")
         self.view.open_batch()
         self.assertIsNotNone(self.view.batch_dialog)
+        # Batch loads via QTimer.singleShot(0); drain the Qt event loop first.
+        self.app.processEvents()
         self.assertEqual(self.bridge.calls[-1][0], "control-batch-preview")
         self.view.batch_dialog.reject()
 

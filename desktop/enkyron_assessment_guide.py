@@ -7,8 +7,12 @@ from PySide6.QtWidgets import (
 )
 if __package__:
     from .enkyron_assessment_guide_state import intake_step, after_crm, scope_step
+    from .enkyron_t05_dialog import T05QualificationDialog
+    from .enkyron_control_review import needs_first_review
 else:
     from enkyron_assessment_guide_state import intake_step, after_crm, scope_step
+    from enkyron_t05_dialog import T05QualificationDialog
+    from enkyron_control_review import needs_first_review
 
 
 class AssessmentGuide(QWidget):
@@ -214,18 +218,58 @@ class AssessmentGuide(QWidget):
                 else:
                     ws.tabs.setCurrentIndex(1)
                 return
-            if (data.get("snapshot_id") != scope.get("snapshot_id")
-                    or data.get("target_sha") != scope.get("target_sha")):
+            if (data.get("integrity") != "verified" or data.get("snapshot_status") != "current"
+                    or any(data.get(k) != scope.get(k) for k in (
+                        "project_id", "assessment_id", "snapshot_id", "target_sha"))):
                 self.retry("Master Dossier refers to another snapshot; inspect its history.")
                 return
-            if not ws.engine_button.isEnabled():
-                self.retry("ARL Engine is unavailable.")
-                return
-            self.set_action("check", "8 · Preparation recorded. Inspect the current canonical ARL assessment.")
-            ws.tabs.setCurrentIndex(4)
-            ws.inspect_engine()
+            self.check_review_progress(token, scope)
 
         ws.bridge.call("master", self.ticket["id"], callback=received)
+
+    def check_review_progress(self, token, scope):
+        ws = self.workspace
+        self.label.setText("Checking the current control review queue…")
+
+        def received(data, error):
+            if not self.same_ticket(token):
+                return
+            if (error or not isinstance(data, dict) or data.get("available") is not True
+                    or any(data.get(k) != scope.get(k) for k in (
+                        "project_id", "assessment_id", "snapshot_id", "target_sha"))
+                    or data.get("tests_executed") != 0):
+                self.retry("Canonical control queue unavailable or stale.")
+                return
+            items = data.get("items")
+            if (not isinstance(items, list) or len(items) != 108
+                    or not all(isinstance(x, dict) for x in items)
+                    or {x.get("control_id") for x in items} !=
+                       {"ARL-KB-{:03d}".format(n) for n in range(1, 109)}):
+                self.retry("Incomplete control queue.")
+                return
+            if any(needs_first_review(x) for x in items):
+                self.set_action("check", "Initial applicability review remains. Continue in the existing review window.")
+                ws.open_control_review()
+                return
+            self.set_action("check", "Initial review complete. Continue pending source qualifications.")
+            self.open_pending_qualification(scope)
+
+        ws.bridge.call("control-queue", self.ticket["id"], callback=received)
+
+    def open_pending_qualification(self, scope):
+        ws = self.workspace
+        existing = getattr(ws, "t05_dialog", None)
+        if existing is not None and existing.isVisible():
+            existing.raise_()
+            existing.activateWindow()
+            return
+        dialog = T05QualificationDialog(
+            ws, ws.bridge, self.ticket["id"], None, None,
+            queue_binding={k: scope[k] for k in (
+                "project_id", "assessment_id", "snapshot_id", "target_sha")}
+        )
+        ws.t05_dialog = dialog
+        dialog.show()
 
     def scope_saved(self, result):
         if self.same_ticket(self.generation):
@@ -233,7 +277,7 @@ class AssessmentGuide(QWidget):
 
     def master_saved(self):
         if self.same_ticket(self.generation):
-            self.set_action("check", "Master recorded. Continue directly to ARL Engine.")
+            self.set_action("check", "Master recorded. Continue to the next pending assessment review.")
 
     def open_company_dialog(self):
         """Review an existing company without leaving the ticket; existing CRM API."""

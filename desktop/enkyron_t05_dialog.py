@@ -1,6 +1,7 @@
 """ENKYRON T05 human source-qualification dialog for existing ARL evidence.
 No tests, no new candidate batch and no automatic evidence trust promotion.
 """
+import re
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -8,17 +9,34 @@ from PySide6.QtWidgets import (
 )
 
 
+class ReviewDispositionCombo(QComboBox):
+    """Do not let scrolling the review silently change its disposition."""
+    def wheelEvent(self, event):
+        if self.view().isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+
 class T05QualificationDialog(QDialog):
     """Human disposition tied to one recorded candidate and frozen snapshot."""
 
     def __init__(self, parent, bridge, ticket_id, control_id, evidence_id,
-                 on_recorded=None):
+                 on_recorded=None, *, queue_binding=None):
         super().__init__(parent)
         self.bridge = bridge
         self.ticket_id = ticket_id
         self.control_id = control_id
         self.evidence_id = evidence_id
         self.on_recorded = on_recorded
+        self.queue_binding = dict(queue_binding) if queue_binding is not None else None
+        self.guided = self.queue_binding is not None
+        self.queue_criterion = None
+        self.loaded_binding = None
+        self.closed = False
+        self.writing = False
+        self.preview_request = None
+        self.finished.connect(lambda _code: setattr(self, "closed", True))
         self.preview_data = None
         self.loading = False
         self.criteria_by_number = {}
@@ -30,10 +48,15 @@ class T05QualificationDialog(QDialog):
         self.setMinimumSize(760, 630)
         layout = QVBoxLayout(self)
 
-        title = QLabel("EVIDENCE QUALIFICATION — " + control_id)
-        title.setStyleSheet("font-weight: bold; font-size: 16px;")
-        layout.addWidget(title)
-        self.identity = QLabel("Candidate: " + evidence_id)
+        self.heading = QLabel("EVIDENCE QUALIFICATION — " + (control_id or "Pending reviews"))
+        self.heading.setStyleSheet("font-weight: bold; font-size: 16px;")
+        layout.addWidget(self.heading)
+        self.progress = QLabel("")
+        self.progress.setWordWrap(True)
+        self.progress.setTextFormat(Qt.TextFormat.PlainText)
+        if self.guided:
+            layout.addWidget(self.progress)
+        self.identity = QLabel("Candidate: " + (evidence_id or "Loading"))
         self.identity.setWordWrap(True)
         layout.addWidget(self.identity)
         explanation = QLabel(
@@ -52,7 +75,7 @@ class T05QualificationDialog(QDialog):
         self.criterion.setMinimumContentsLength(36)
         self.criterion.currentIndexChanged.connect(self.select_criterion)
         form.addRow("Recorded criterion:", self.criterion)
-        self.disposition = QComboBox()
+        self.disposition = ReviewDispositionCombo()
         self.disposition.addItem(
             "Static source observation (criterion only)", "static_observation"
         )
@@ -118,15 +141,118 @@ class T05QualificationDialog(QDialog):
         self.preview_button.clicked.connect(self.preview)
         self.preview_button.setEnabled(False)
         actions.addWidget(self.preview_button)
-        self.record_button = QPushButton("Record evidence qualification")
+        self.record_button = QPushButton(
+            "Confirm & record · Next" if self.guided else "Record evidence qualification"
+        )
+        self.record_button.setObjectName("primary")
         self.record_button.setEnabled(False)
         self.record_button.clicked.connect(self.record)
         actions.addWidget(self.record_button)
+        self.reload_button = QPushButton("Reload pending reviews")
+        self.reload_button.clicked.connect(self.load_queue)
+        if self.guided:
+            actions.addWidget(self.reload_button)
         close = QPushButton("Close")
         close.clicked.connect(self.reject)
         actions.addWidget(close)
         layout.addLayout(actions)
         self.set_source_fields()
+        if self.guided:
+            self.criterion.setEnabled(False)
+            self.load_queue()
+        else:
+            self.load()
+
+    def same_ticket(self):
+        parent = self.parent()
+        return (not self.closed and parent is not None and
+                getattr(parent, "current_id", self.ticket_id) == self.ticket_id)
+
+    def matches_scope(self, result):
+        binding = self.queue_binding or self.loaded_binding
+        return not binding or all(result.get(k) == binding.get(k) for k in (
+            "project_id", "assessment_id", "snapshot_id", "target_sha"
+        ))
+
+    def reject(self):
+        if not self.writing:
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.writing:
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+    def load_queue(self):
+        if not self.guided or not self.same_ticket() or self.writing:
+            return
+        self.loading = True
+        self.reload_button.setEnabled(False)
+        self.preview_button.setEnabled(False)
+        self.record_button.setEnabled(False)
+        self.preview_data = None
+        self.preview_request = None
+        self.active_criterion = None
+        self.criteria_by_number = {}
+        self.latest_by_number = {}
+        self.drafts = {}
+        self.criterion.blockSignals(True)
+        self.criterion.clear()
+        self.criterion.blockSignals(False)
+        self.preview_view.clear()
+        self.progress.setText("Reading the current snapshot review queue…")
+        self.notice.setText("Preparing the next unreviewed criterion; no write requested.")
+        self.bridge.call("t05-queue", self.ticket_id, callback=self.queue_loaded)
+
+    def queue_loaded(self, result, error):
+        if not self.same_ticket():
+            return
+        self.loading = False
+        self.reload_button.setEnabled(True)
+        if (error or not isinstance(result, dict) or result.get("available") is not True
+                or result.get("ticket_id") != self.ticket_id or not self.matches_scope(result)
+                or result.get("evidence_accepted") is not False
+                or result.get("active_tests_executed") != 0):
+            self.progress.setText("Queue unavailable")
+            self.notice.setText("Review queue refused: " + str(error or "Scope mismatch"))
+            return
+        counts = [result.get(k) for k in (
+            "criteria_total", "criteria_reviewed", "criteria_pending",
+            "candidate_count", "qualified_candidates", "controls_with_candidates")]
+        if (any(type(n) is not int or n < 0 for n in counts)
+                or counts[0] != counts[1] + counts[2]
+                or counts[4] > counts[3] or counts[5] > min(108, counts[3])):
+            self.notice.setText("Review queue refused: inconsistent counts.")
+            return
+        total, done, pending, candidates, complete, controls = counts
+        self.progress.setText(
+            "{} / {} candidate criteria reviewed · {} pending · {} / {} candidates reviewed"
+            " · {} controls represented. This is not compliance or evidence verification."
+            .format(done, total, pending, complete, candidates, controls))
+        item = result.get("next")
+        if pending == 0 and item is None:
+            self.heading.setText("EVIDENCE QUALIFICATION — " +
+                                 ("Existing candidates reviewed" if total else "No recorded candidates"))
+            self.identity.setText("Snapshot: " + result["snapshot_id"])
+            self.notice.setText(
+                "No pending criteria in this candidate set. Close and use Evidence Requests "
+                "for missing candidates, owner evidence and separately authorised test planning. "
+                "No control verdict is implied.")
+            return
+        if (pending == 0 or not isinstance(item, dict)
+                or not re.fullmatch(r"ARL-KB-(?:00[1-9]|0[1-9][0-9]|10[0-8])",
+                                    str(item.get("control_id", "")))
+                or not re.fullmatch(r"cei_[a-f0-9]{32}", str(item.get("evidence_id", "")))
+                or type(item.get("criterion_number")) is not int
+                or not 1 <= item["criterion_number"] <= 40):
+            self.notice.setText("Review queue refused: invalid next criterion.")
+            return
+        self.control_id = item["control_id"]
+        self.evidence_id = item["evidence_id"]
+        self.queue_criterion = item["criterion_number"]
+        self.heading.setText("EVIDENCE QUALIFICATION — " + self.control_id)
+        self.identity.setText("Candidate: " + self.evidence_id)
         self.load()
 
     def identity_payload(self):
@@ -155,6 +281,7 @@ class T05QualificationDialog(QDialog):
     def invalidate_preview(self, *_):
         had_preview = self.preview_data is not None
         self.preview_data = None
+        self.preview_request = None
         self.record_button.setEnabled(False)
         if not self.loading:
             if had_preview:
@@ -174,21 +301,30 @@ class T05QualificationDialog(QDialog):
         self.preview_button.setEnabled(False)
         self.record_button.setEnabled(False)
         self.notice.setText("ARL is preparing the existing candidate and canonical criteria (read-only)…")
-        self.bridge.call(
-            "t05-read", payload=self.identity_payload(), callback=self.loaded
-        )
+        payload = self.identity_payload()
+        if self.guided:
+            payload["criterion_number"] = self.queue_criterion
+            self.reload_button.setEnabled(False)
+        self.bridge.call("t05-read", payload=payload, callback=self.loaded)
 
     def loaded(self, result, error):
+        if not self.same_ticket():
+            return
         self.loading = False
+        if self.guided:
+            self.reload_button.setEnabled(True)
         if error or not isinstance(result, dict) or not result.get("available"):
             self.notice.setText("Evidence qualification unavailable: " + str(error or "No response"))
             return
         if (result.get("ticket_id") != self.ticket_id or
                 result.get("control_id") != self.control_id or
                 result.get("evidence_id") != self.evidence_id or
-                result.get("candidate_verification_state") != "unverified"):
+                result.get("candidate_verification_state") != "unverified" or
+                not self.matches_scope(result)):
             self.notice.setText("Evidence review identity/verification mismatch; refused.")
             return
+        self.loaded_binding = {k: result.get(k) for k in (
+            "project_id", "assessment_id", "snapshot_id", "target_sha")}
         self.loading = True
         self.active_criterion = None
         self.criteria_by_number = {}
@@ -199,7 +335,8 @@ class T05QualificationDialog(QDialog):
         self.criterion.clear()
         for c in result.get("criteria", []):
             n = c.get("criterion_number")
-            if isinstance(n, int) and 1 <= n <= 40 and c.get("requirement"):
+            if (isinstance(n, int) and 1 <= n <= 40 and c.get("requirement")
+                    and (not self.guided or n == self.queue_criterion)):
                 self.criteria_by_number[n] = c
                 label = "Requirement {} — {}".format(n, c["requirement"])
                 if n in self.latest_by_number:
@@ -215,6 +352,11 @@ class T05QualificationDialog(QDialog):
             self.criterion.setCurrentIndex(self.criterion.findData(preferred[0]))
         self.criterion.blockSignals(False)
         self.loading = False
+        if self.guided and (self.queue_criterion not in pending or
+                not (self.criteria_by_number[self.queue_criterion].get("prepared_review"))):
+            self.notice.setText("This queue entry changed. Reload pending reviews before recording.")
+            self.preview_button.setEnabled(False)
+            return
         summary = []
         for item in reviews:
             summary.append(
@@ -238,6 +380,8 @@ class T05QualificationDialog(QDialog):
         )
         self.select_criterion()
         self.preview_button.setEnabled(self.criterion.count() > 0)
+        if self.guided and self.preview_button.isEnabled():
+            self.preview()
 
     def select_criterion(self, *_):
         if self.loading:
@@ -255,8 +399,11 @@ class T05QualificationDialog(QDialog):
         prepared = criterion.get("prepared_review") or {}
         values = self.drafts.get(number) or prior or prepared
         self.loading = True
-        self.disposition.setCurrentIndex(max(0, self.disposition.findData(
-            values.get("disposition", "evidence_gap"))))
+        choice = self.disposition.findData(values.get("disposition", "evidence_gap"))
+        self.disposition.blockSignals(True)
+        self.disposition.setCurrentIndex(choice if choice >= 0 else
+                                         self.disposition.findData("evidence_gap"))
+        self.disposition.blockSignals(False)
         self.source_path.setText(values.get("source_path") or "")
         self.first.setValue(values.get("source_start_line") or 1)
         self.last.setValue(values.get("source_end_line") or 1)
@@ -301,6 +448,8 @@ class T05QualificationDialog(QDialog):
         self.preview_button.setEnabled(True)
 
     def preview(self):
+        if not self.same_ticket() or self.active_criterion is None:
+            return
         self.invalidate_preview()
         self.preview_button.setEnabled(False)
         self.notice.setText("Reading this criterion and optional exact frozen source…")
@@ -309,7 +458,9 @@ class T05QualificationDialog(QDialog):
                          callback=lambda result, error: self.preview_loaded(result, error, request))
 
     def preview_loaded(self, result, error, request):
-        self.preview_button.setEnabled(True)
+        if not self.same_ticket():
+            return
+        self.preview_button.setEnabled(self.active_criterion is not None)
         if request != self.review_payload():
             self.invalidate_preview()
             self.notice.setText("Review changed while preview was loading. Preview the current criterion again.")
@@ -322,10 +473,14 @@ class T05QualificationDialog(QDialog):
         if (result.get("evidence_id") != self.evidence_id or
                 result.get("control_id") != self.control_id or
                 result.get("ticket_id") != self.ticket_id or
+                result.get("criterion_number") != request["criterion_number"] or
+                result.get("disposition") != request["disposition"] or
+                not self.matches_scope(result) or
                 result.get("evidence_accepted") is not False):
             self.notice.setText("Evidence preview did not match the selected record.")
             return
         self.preview_data = result
+        self.preview_request = request
         lines = [
             "DISPOSITION: " + str(result.get("disposition")),
             "CRITERION: " + str(result.get("criterion_number")),
@@ -354,11 +509,14 @@ class T05QualificationDialog(QDialog):
         ]
         self.preview_view.setPlainText("\n".join(lines))
         self.record_button.setEnabled(True)
-        self.notice.setText("Ready for explicit human confirmation.")
+        self.notice.setText(
+            "Review the disposition, source and rationale. Confirm & record moves to the next pending criterion."
+            if self.guided else "Ready for explicit human confirmation.")
 
     def record(self):
         preview = self.preview_data
-        if not preview or not self.record_button.isEnabled():
+        if (not self.same_ticket() or not preview or not self.record_button.isEnabled()
+                or self.preview_request != self.review_payload()):
             return
         question = (
             "Record this evidence qualification in the append-only "
@@ -366,7 +524,9 @@ class T05QualificationDialog(QDialog):
             "The existing candidate remains UNVERIFIED.\n"
             "No tests, security finding, PASS/FAIL or Master revision."
         )
-        if QMessageBox.question(
+        # In guided mode the primary action is itself the explicit human
+        # confirmation of the exact, visible read-only preview.
+        if not self.guided and QMessageBox.question(
             self, "Confirm evidence qualification", question,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No
@@ -381,12 +541,18 @@ class T05QualificationDialog(QDialog):
         self.record_button.setEnabled(False)
         self.preview_button.setEnabled(False)
         self.notice.setText("Recording confirmed source qualification…")
+        self.writing = True
         self.setEnabled(False)
         self.bridge.call("t05-record", payload=payload,
                          callback=lambda result, error: self.recorded(result, error, payload))
 
     def recorded(self, result, error, request):
+        self.writing = False
         self.setEnabled(True)
+        if not self.same_ticket():
+            self.record_button.setEnabled(False)
+            self.preview_button.setEnabled(False)
+            return
         if error or not isinstance(result, dict) or not (
             result.get("saved") is True or result.get("already_recorded") is True
         ):
@@ -394,12 +560,16 @@ class T05QualificationDialog(QDialog):
                 "Evidence qualification was NOT confirmed: " + str(error or "No recorded response")
                 + ". Reopen preview before retrying."
             )
-            self.preview_button.setEnabled(True)
+            self.preview_button.setEnabled(not self.guided)
             self.invalidate_preview()
+            if self.guided:
+                self.notice.setText("Record not confirmed. Reload the canonical queue before retrying.")
             return
         if (result.get("candidate_verification_state") != "unverified" or
                 result.get("evidence_accepted") is not False or
                 result.get("control_id") != self.control_id or
+                result.get("evidence_id") != self.evidence_id or
+                result.get("snapshot_id") != (self.loaded_binding or {}).get("snapshot_id") or
                 result.get("criterion_number") != request["criterion_number"]):
             self.notice.setText(
                 "Unexpected qualification acknowledgement. Check existing records."
@@ -417,4 +587,7 @@ class T05QualificationDialog(QDialog):
         )
         if callable(self.on_recorded):
             self.on_recorded()
-        self.load()
+        if self.guided:
+            self.load_queue()
+        else:
+            self.load()

@@ -126,6 +126,70 @@ function verifyCandidate(row,master,id){
   return existingCriteria(row);
 }
 
+// Metadata-only queue. Review counts are not evidence acceptance or control coverage.
+export async function readT05Queue(pool,ticketId,masterReader,
+  scopeReader=readLinkedAssessmentContext){
+  if(!TICKET.test(ticketId||''))refuse('valid ticket required for pending qualification queue');
+  const scope=await scopeReader(pool,ticketId);
+  const master=await masterReader(pool,ticketId);
+  verifyScope(master,scope,{ticket_id:ticketId});
+  const rows=(await pool.query(
+    'SELECT id,project_id,system_snapshot_id,entry_id,source_type,'+
+    'source_reference,limitations,integrity_digest,descriptor_json,'+
+    'verification_state,retention_status FROM control_evidence_items '+
+    "WHERE project_id=$1 AND system_snapshot_id=$2 AND verification_state='unverified' "+
+    "AND retention_status='active' AND source_type IN ('arl_static_projection_bundle','arl_frozen_source_candidate') "+
+    'ORDER BY entry_id,id LIMIT 217',
+    [master.project_id,master.snapshot_id])).rows;
+  if(rows.length>216)refuse('candidate queue exceeds its review bound; inspect records separately');
+  const candidates=new Map();
+  for(const row of rows){
+    if(!KB.test(row.entry_id||'')||!ID.test(row.id||'')||candidates.has(row.id))
+      refuse('invalid or duplicate candidate in pending queue');
+    const criteria=verifyCandidate(row,master,{ticket_id:ticketId,
+      control_id:row.entry_id,evidence_id:row.id});
+    candidates.set(row.id,{control_id:row.entry_id,evidence_id:row.id,criteria});
+  }
+  const reviews=rows.length?(await pool.query(
+    'SELECT DISTINCT ON (candidate_id,criterion_number) candidate_id,control_id,'+
+    'criterion_number,projection_sha256,disposition FROM enkyron_t05_source_qualifications '+
+    'WHERE ticket_id=$1 AND project_id=$2 AND assessment_id=$3 AND snapshot_id=$4 '+
+    'AND target_sha=$5 AND candidate_id=ANY($6::text[]) '+
+    'ORDER BY candidate_id,criterion_number,recorded_at DESC,id DESC LIMIT 8641',
+    [ticketId,master.project_id,master.assessment_id,master.snapshot_id,
+      master.target_sha,[...candidates.keys()]])).rows:[];
+  if(reviews.length>8640)refuse('qualification queue exceeds its review bound');
+  const reviewed=new Set();
+  for(const r of reviews){
+    const candidate=candidates.get(r.candidate_id);
+    const criterion=candidate?.criteria.find(c=>c.criterion_number===r.criterion_number);
+    const key=r.candidate_id+':'+r.criterion_number;
+    if(!criterion||candidate.control_id!==r.control_id||
+       criterion.projection_sha256!==r.projection_sha256||
+       !DISPOSITIONS.has(r.disposition)||reviewed.has(key))
+      refuse('recorded qualification no longer matches its exact candidate criterion');
+    reviewed.add(key);
+  }
+  let total=0,next=null,complete=0;
+  for(const c of candidates.values()){
+    total+=c.criteria.length;
+    const pending=c.criteria.filter(x=>!reviewed.has(c.evidence_id+':'+x.criterion_number));
+    if(!pending.length)complete++;
+    if(!next&&pending.length)next={control_id:c.control_id,evidence_id:c.evidence_id,
+      criterion_number:pending[0].criterion_number};
+  }
+  const after=await scopeReader(pool,ticketId);
+  verifyScope(master,after,{ticket_id:ticketId});
+  if(after.target_reference!==scope.target_reference)refuse('target changed during qualification queue read');
+  return {available:true,ticket_id:ticketId,project_id:master.project_id,
+    assessment_id:master.assessment_id,snapshot_id:master.snapshot_id,target_sha:master.target_sha,
+    candidate_count:candidates.size,qualified_candidates:complete,
+    controls_with_candidates:new Set(rows.map(r=>r.entry_id)).size,
+    criteria_total:total,criteria_reviewed:reviewed.size,criteria_pending:total-reviewed.size,
+    next,evidence_accepted:false,active_tests_executed:0,
+    notice:'Existing active unverified static candidates only; review counts are not evidence acceptance or control coverage.'};
+}
+
 async function current(pool,id,masterReader,scopeReader) {
   const scope=await scopeReader(pool,id.ticket_id);
   const master=await masterReader(pool,id.ticket_id);
@@ -140,12 +204,15 @@ async function current(pool,id,masterReader,scopeReader) {
   if(rows.length!==1)refuse('exact candidate not found');
   const criteria=verifyCandidate(rows[0],master,id);
   const reviews=(await pool.query(
-    'SELECT id,criterion_number,disposition,source_path,source_start_line,'+
+    'SELECT * FROM (SELECT DISTINCT ON (criterion_number) id,criterion_number,disposition,source_path,source_start_line,'+
     'source_end_line,source_excerpt_sha256,rationale,limitations,review_digest,'+
     'recorded_by,recorded_at FROM enkyron_t05_source_qualifications '+
-    'WHERE ticket_id=$1 AND candidate_id=$2 AND control_id=$3 '+
-    'ORDER BY recorded_at DESC,id DESC LIMIT 100',
-    [id.ticket_id,id.evidence_id,id.control_id])).rows;
+    'WHERE ticket_id=$1 AND candidate_id=$2 AND control_id=$3 AND project_id=$4 '+
+    'AND assessment_id=$5 AND snapshot_id=$6 AND target_sha=$7 '+
+    'ORDER BY criterion_number,recorded_at DESC,id DESC) latest '+
+    'ORDER BY recorded_at DESC,id DESC LIMIT 40',
+    [id.ticket_id,id.evidence_id,id.control_id,master.project_id,master.assessment_id,
+      master.snapshot_id,master.target_sha])).rows;
   const latest=new Map();
   for(const row of reviews)if(!latest.has(row.criterion_number))
     latest.set(row.criterion_number,row);
@@ -154,7 +221,7 @@ async function current(pool,id,masterReader,scopeReader) {
 
 // Resolve the original numbered criteria against the exact snapshot's KB check.
 // No new T04 candidates are created and the original fingerprints are retained.
-async function prepareRecordedCriteria(pool,data,id){
+async function prepareRecordedCriteria(pool,data,id,selectedCriterion=null){
   const rows=(await pool.query(
     `SELECT c.entry_digest,e.content_digest AS knowledge_digest,
             k.required_evidence_json,k.content_digest AS check_digest
@@ -184,7 +251,7 @@ async function prepareRecordedCriteria(pool,data,id){
       refuse('recorded criterion no longer matches the canonical source route');
     const prior=data.latest.get(c.criterion_number);
     // An already-recorded human review is restored rather than replaced.
-    const prepared=prior?null:prepareFrozenSourceReview({
+    const prepared=prior||(selectedCriterion!==null&&selectedCriterion!==c.criterion_number)?null:prepareFrozenSourceReview({
       repositoryPath:data.scope.target_reference,targetSha:data.scope.target_sha,
       requirement:item.requirement,collectors:item.collectors,readExcerpt:frozenSourceExcerpt
     });
@@ -200,7 +267,10 @@ export async function readT05Qualification(pool,input,masterReader,
   scopeReader=readLinkedAssessmentContext){
   const id=validateT05Identity(input);
   const data=await current(pool,id,masterReader,scopeReader);
-  const preparation=await prepareRecordedCriteria(pool,data,id);
+  const selected=input.criterion_number??null;
+  if(selected!==null&&(!Number.isSafeInteger(selected)||
+     !data.criteria.some(c=>c.criterion_number===selected)))refuse('selected queue criterion is unavailable');
+  const preparation=await prepareRecordedCriteria(pool,data,id,selected);
   const after=await scopeReader(pool,id.ticket_id);
   verifyScope(data.master,after,id);
   if(after.target_reference!==data.scope.target_reference)
@@ -318,6 +388,7 @@ export async function recordT05Qualification(pool,request,actor,masterReader,
         await client.query('COMMIT');
         return {saved:false,already_recorded:true,review_id:verified.expected_previous_id,
           control_id:input.control_id,criterion_number:input.criterion_number,
+          evidence_id:input.evidence_id,snapshot_id:verified.snapshot_id,
           candidate_verification_state:'unverified',evidence_accepted:false};
       }
     }
@@ -339,7 +410,7 @@ export async function recordT05Qualification(pool,request,actor,masterReader,
     await client.query('COMMIT');
     return {saved:true,already_recorded:false,review_id:reviewId,
       review_digest:verified.preview_digest,control_id:input.control_id,
-      criterion_number:input.criterion_number,
+      evidence_id:input.evidence_id,criterion_number:input.criterion_number,
       snapshot_id:verified.snapshot_id,
       candidate_verification_state:'unverified',evidence_accepted:false,
       active_tests_executed:0,

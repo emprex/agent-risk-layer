@@ -7,7 +7,7 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {
   validateT05Identity,validateT05Review,existingCriteria,frozenSourceExcerpt,
-  readT05Qualification,previewT05Qualification,recordT05Qualification
+  readT05Queue,readT05Qualification,previewT05Qualification,recordT05Qualification
 } from '../desktop/enkyron-t05-qualification.mjs';
 import {intelligenceDigest} from '../src/canonical-intelligence-digest.mjs';
 import {prepareFrozenSourceReview} from '../src/agent/frozen-source-review-preparation.mjs';
@@ -244,5 +244,68 @@ test('T05 is fail-closed if the candidate digest is inconsistent',async()=>{
     f.row.integrity_digest='f'.repeat(64);
     await assert.rejects(readT05Qualification(f.pool,f.identity,
       f.masterReader,f.scopeReader),/descriptor integrity/);
+  }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
+});
+
+
+test('T05 queue resumes from exact recorded criterion and advances across candidates without writes',async()=>{
+  const f=fixture();
+  try{
+    const secondId='cei_abcdef0123456789abcdef0123456789';
+    const descriptor=JSON.parse(f.row.descriptor_json);
+    descriptor.controlId='ARL-KB-036';
+    descriptor.sourceReference=descriptor.sourceReference.replace('ARL-KB-035','ARL-KB-036');
+    const second={...f.row,id:secondId,entry_id:'ARL-KB-036',
+      source_reference:descriptor.sourceReference,descriptor_json:JSON.stringify(descriptor),
+      integrity_digest:intelligenceDigest(descriptor)};
+    const reviews=[];
+    const calls=[];
+    const pool={async query(sql,params){
+      calls.push(sql);
+      assert.match(sql,/^SELECT /);
+      if(sql.includes('FROM control_evidence_items')){
+        assert.deepEqual(params,[projectId,snapshotId]);
+        return {rows:[f.row,second]};
+      }
+      assert.match(sql,/FROM enkyron_t05_source_qualifications/);
+      assert.deepEqual(params,[ticketId,projectId,assessmentId,snapshotId,f.sha,[evidenceId,secondId]]);
+      return {rows:reviews};
+    }};
+    const read=()=>readT05Queue(pool,ticketId,f.masterReader,f.scopeReader);
+    const review=(candidate_id,control_id,criterion_number)=>({
+      candidate_id,control_id,criterion_number,projection_sha256:projection,
+      disposition:'evidence_gap'});
+    let queue=await read();
+    assert.equal(queue.criteria_total,4);
+    assert.equal(queue.criteria_reviewed,0);
+    assert.equal(queue.candidate_count,2);
+    assert.deepEqual(queue.next,{control_id:'ARL-KB-035',evidence_id:evidenceId,criterion_number:1});
+    reviews.push(review(evidenceId,'ARL-KB-035',1));
+    queue=await read();
+    assert.equal(queue.next.criterion_number,3);
+    reviews.push(review(evidenceId,'ARL-KB-035',3));
+    queue=await read();
+    assert.equal(queue.qualified_candidates,1);
+    assert.equal(queue.next.evidence_id,secondId);
+    reviews.push(review(secondId,'ARL-KB-036',1),review(secondId,'ARL-KB-036',3));
+    queue=await read();
+    assert.equal(queue.criteria_pending,0);
+    assert.equal(queue.next,null);
+    assert.equal(queue.evidence_accepted,false);
+    reviews[0].projection_sha256='a'.repeat(64);
+    await assert.rejects(read(),/no longer matches/);
+    assert.ok(calls.every(sql=>sql.startsWith('SELECT')));
+  }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
+});
+
+test('guided T05 read prepares only the next selected criterion',async()=>{
+  const f=fixture();
+  try{
+    const loaded=await readT05Qualification(f.pool,{...f.identity,criterion_number:1},
+      f.masterReader,f.scopeReader);
+    assert.equal(loaded.criteria[0].prepared_review.disposition,'evidence_gap');
+    assert.equal(loaded.criteria[1].prepared_review,null);
+    await assert.rejects(readT05Qualification(f.pool,{...f.identity,criterion_number:2},
+      f.masterReader,f.scopeReader),/selected queue criterion/);
   }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
 });

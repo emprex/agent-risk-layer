@@ -196,7 +196,15 @@ class GuideBridge:
                 "current_revision_binding": not self.stale,
                 "latest": {"decision": "read_only_scope_reviewed", "revision": 1},
             },
-            "master": {"available": True, "snapshot_id": "sys_demo", "target_sha": SHA},
+            "master": {"available": True, "snapshot_id": "sys_demo", "target_sha": SHA,
+                       "project_id": "prj_demo", "assessment_id": "asm_demo",
+                       "integrity": "verified", "snapshot_status": "current"},
+            "control-queue": {"available": True, "snapshot_id": "sys_demo",
+                              "target_sha": SHA, "project_id": "prj_demo",
+                              "assessment_id": "asm_demo", "tests_executed": 0,
+                              "items": [{"control_id": "ARL-KB-{:03d}".format(n),
+                                         "stage": "test", "recorded_applicability": "applicable"}
+                                        for n in range(1, 109)]},
             "crm-ticket-options": {
                 "available": True, "items": [{"ticket_id": TICKET,
                     "ticket_number": "ARL-2026-000002", "client_name": "Synthetic lab"}]
@@ -231,6 +239,8 @@ class GuideWorkspace(QWidget):
         self.inspections = 0
         self.scope_dialogs = 0
         self.guide = AssessmentGuide(self)
+        self.pending_scope = None
+        self.guide.open_pending_qualification = lambda scope: setattr(self, "pending_scope", scope)
         self.guide.load_ticket(self.current_ticket,
             {"id": "review", "request_type": "assessment_request"}, "emprex")
 
@@ -252,10 +262,10 @@ class AssessmentGuideSmoke(unittest.TestCase):
     def test_resume_prepared_assessment_without_duplicate_writes(self):
         ws = GuideWorkspace(GuideBridge())
         ws.guide.advance()
-        self.assertEqual(ws.tabs.currentIndex(), 4)
-        self.assertEqual(ws.inspections, 1)
+        self.assertEqual(ws.inspections, 0)
+        self.assertEqual(ws.pending_scope["snapshot_id"], "sys_demo")
         self.assertEqual([op[0] for op in ws.bridge.operations],
-                         ["crm-ticket-company", "ticket-scope-review", "master"])
+                         ["crm-ticket-company", "ticket-scope-review", "master", "control-queue"])
         ws.close()
 
     def test_stale_scope_returns_to_review_not_engine(self):
