@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {readLinkedAssessmentContext} from './enkyron-ticket-assessment.mjs';
 import {intelligenceDigest} from '../src/canonical-intelligence-digest.mjs';
 import {buildCanonicalEvidenceRequirementPlan} from '../src/agent/canonical-evidence-requirement-plan.mjs';
-import {prepareFrozenSourceReview} from '../src/agent/frozen-source-review-preparation.mjs';
+import {prepareFrozenSourceReview,prepareFrozenSourceReviewAdvisory} from '../src/agent/frozen-source-review-preparation.mjs';
 
 const TICKET=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const KB=/^ARL-KB-(?:00[1-9]|0[1-9][0-9]|10[0-8])$/;
@@ -297,7 +297,7 @@ async function current(pool,id,masterReader,scopeReader) {
 
 // Resolve the original numbered criteria against the exact snapshot's KB check.
 // No new T04 candidates are created and the original fingerprints are retained.
-async function prepareRecordedCriteria(pool,data,id,selectedCriterion=null){
+async function prepareRecordedCriteria(pool,data,id,selectedCriterion=null,advisoryOptions={}){
   const rows=(await pool.query(
     `SELECT c.entry_digest,e.content_digest AS knowledge_digest,
             k.required_evidence_json,k.content_digest AS check_digest
@@ -321,32 +321,33 @@ async function prepareRecordedCriteria(pool,data,id,selectedCriterion=null){
      required.some(r=>typeof r!=='string'||!r.trim()||r.length>2000))
     refuse('invalid canonical criterion definition');
   const plan=buildCanonicalEvidenceRequirementPlan(required);
-  const criteria=data.criteria.map(c=>{
+  const criteria=await Promise.all(data.criteria.map(async c=>{
     const item=plan[c.criterion_number-1];
     if(!item||item.mode!=='machine_collectable'||!item.collectors.length)
       refuse('recorded criterion no longer matches the canonical source route');
     const prior=data.latest.get(c.criterion_number);
     // An already-recorded human review is restored rather than replaced.
-    const prepared=prior||(selectedCriterion!==null&&selectedCriterion!==c.criterion_number)?null:prepareFrozenSourceReview({
-      repositoryPath:data.scope.target_reference,targetSha:data.scope.target_sha,
-      requirement:item.requirement,collectors:item.collectors,readExcerpt:frozenSourceExcerpt
-    });
+    const options={repositoryPath:data.scope.target_reference,targetSha:data.scope.target_sha,
+      requirement:item.requirement,collectors:item.collectors,readExcerpt:frozenSourceExcerpt};
+    const prepared=prior||(selectedCriterion!==null&&selectedCriterion!==c.criterion_number)?null:
+      selectedCriterion===null?prepareFrozenSourceReview(options):
+        await prepareFrozenSourceReviewAdvisory(options,advisoryOptions);
     return {...c,requirement:item.requirement,collectors:item.collectors,
       prepared_review:prepared};
-  });
+  }));
   return {criteria,other_requirements:plan.flatMap((item,i)=>
     item.mode==='machine_collectable'?[]:[{criterion_number:i+1,
       requirement:item.requirement,route:item.mode}])};
 }
 
 export async function readT05Qualification(pool,input,masterReader,
-  scopeReader=readLinkedAssessmentContext){
+  scopeReader=readLinkedAssessmentContext,advisoryOptions={}){
   const id=validateT05Identity(input);
   const data=await current(pool,id,masterReader,scopeReader);
   const selected=input.criterion_number??null;
   if(selected!==null&&(!Number.isSafeInteger(selected)||
      !data.criteria.some(c=>c.criterion_number===selected)))refuse('selected queue criterion is unavailable');
-  const preparation=await prepareRecordedCriteria(pool,data,id,selected);
+  const preparation=await prepareRecordedCriteria(pool,data,id,selected,advisoryOptions);
   const after=await scopeReader(pool,id.ticket_id);
   verifyScope(data.master,after,id);
   if(after.target_reference!==data.scope.target_reference)

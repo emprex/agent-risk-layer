@@ -5,6 +5,7 @@ on:
     paths:
       - 'desktop/enkyron-t05-qualification.mjs'
       - 'src/agent/frozen-source-review-preparation.mjs'
+      - 'src/agent/ai/ollama-client.mjs'
       - 'desktop/enkyron_t05_dialog.py'
       - 'desktop/enkyron.py'
       - 'desktop/enkyron-bridge.mjs'

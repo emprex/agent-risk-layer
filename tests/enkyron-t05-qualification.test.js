@@ -11,7 +11,7 @@ import {
   recordT05SharedScope,validateT05SharedScopeRecord
 } from '../desktop/enkyron-t05-qualification.mjs';
 import {intelligenceDigest} from '../src/canonical-intelligence-digest.mjs';
-import {prepareFrozenSourceReview} from '../src/agent/frozen-source-review-preparation.mjs';
+import {prepareFrozenSourceReview,prepareFrozenSourceReviewAdvisory} from '../src/agent/frozen-source-review-preparation.mjs';
 
 const ticketId='43c04d1b-701d-4ba9-b46f-adfaa53e532d';
 const projectId='prj_3ff4bc1d53ff42fab0b5ffcbdb9f5074';
@@ -413,5 +413,76 @@ test('shared scope gap groups only equivalent identity limitations, preserves pr
     assert.ok(inserted.every(p=>p[10]==='evidence_gap'&&p[11]===null&&p[18]===null));
     assert.ok(inserted.every(p=>p[15].includes(group.group_digest)&&p[19]==='emprex'));
     assert.ok(calls.every(s=>!/^UPDATE |^DELETE |^TRUNCATE /i.test(s)));
+  }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
+});
+
+
+test('guided semantic preparation selects a bounded full Python function from exact candidates',async()=>{
+  const f=fixture();
+  try{
+    const requirement='ARL-KB-004 evidence for any capability or configuration materially affecting the impact classification';
+    fs.mkdirSync(path.join(f.dir,'gptme'));
+    fs.writeFileSync(path.join(f.dir,'gptme','guardrails.py'),
+      '"""Guardrail configuration."""\n'+ '\n'.repeat(40)+
+      'def guardrail_hook(mode):\n    if mode == "shadow":\n        return None\n    if mode == "enforce":\n        return False\n    return None\n');
+    fs.writeFileSync(path.join(f.dir,'gptme','capabilities.py'),
+      '"""Capability metadata."""\nimport json\n');
+    const git=(...args)=>execFileSync('git',['-C',f.dir,...args],{encoding:'utf8'}).trim();
+    git('add','gptme');
+    git('-c','commit.gpgsign=false','-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture context');
+    const options={repositoryPath:f.dir,targetSha:git('rev-parse','HEAD'),requirement,
+      collectors:['source_and_configuration'],readExcerpt:frozenSourceExcerpt};
+    const ask=async request=>{
+      assert.equal(request.baseUrl,'http://127.0.0.1:11434');
+      const candidates=JSON.parse(request.messages[1].content).candidates;
+      assert.ok(candidates.length<=4);
+      const selected=candidates.find(c=>c.path==='gptme/guardrails.py'&&c.excerpt.includes('def guardrail_hook'));
+      assert.ok(selected);
+      assert.equal(selected.kind,'python_function');
+      assert.ok(selected.excerpt.includes('return False'));
+      return {available:true,content:JSON.stringify({disposition:'static_observation',
+        candidate_id:selected.candidate_id,quote:'if mode == "enforce":',
+        rationale:'The selected function returns different results according to the configured guardrail mode.',
+        limitations:'The active configuration and actual enforcement are not observed.'})};
+    };
+    const result=await prepareFrozenSourceReviewAdvisory(options,{ask});
+    assert.equal(result.advisory_status,'unverified_local_ai_draft');
+    assert.equal(result.source_path,'gptme/guardrails.py');
+    assert.equal(result.source_start_line,42);
+    assert.equal(result.source_end_line,47);
+    assert.equal(result.source_excerpt_sha256,frozenSourceExcerpt(f.dir,options.targetSha,
+      result.source_path,result.source_start_line,result.source_end_line).source_excerpt_sha256);
+    const unavailable=await prepareFrozenSourceReviewAdvisory(options,{ask:async()=>({available:false})});
+    assert.equal(unavailable.disposition,'evidence_gap');
+    assert.equal(unavailable.source_path,null);
+    assert.ok(unavailable.alternatives.length);
+    const hallucination=await prepareFrozenSourceReviewAdvisory(options,{ask:async()=>({
+      available:true,content:JSON.stringify({disposition:'static_observation',candidate_id:'C1',
+        quote:'def invented_nonexistent_function():',
+        rationale:'An invented observation that must be rejected by the anchor validator.',
+        limitations:'No actual execution was performed.'})})});
+    assert.equal(hallucination.advisory_status,'invalid_draft');
+    assert.equal(hallucination.source_path,null);
+  }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
+});
+
+test('guided source qualification invokes local advice only for the selected pending technical criterion',async()=>{
+  const f=fixture();
+  try{
+    let calls=0;
+    const loaded=await readT05Qualification(f.pool,{...f.identity,criterion_number:3},
+      f.masterReader,f.scopeReader,{ask:async request=>{
+        calls++;
+        const c=JSON.parse(request.messages[1].content).candidates[0];
+        return {available:true,content:JSON.stringify({disposition:'static_observation',
+          candidate_id:c.candidate_id,quote:c.excerpt.split('\n').find(s=>s.trim().length>=8),
+          rationale:'The frozen source contains a relevant definition for human review of the criterion.',
+          limitations:'No runtime behavior or control result has been established.'})};
+      }});
+    assert.equal(calls,1);
+    assert.equal(loaded.criteria[0].prepared_review,null);
+    assert.equal(loaded.criteria[1].prepared_review.advisory_status,'unverified_local_ai_draft');
+    assert.equal(loaded.candidate_verification_state,'unverified');
+    assert.equal(f.events.filter(s=>s.startsWith('INSERT')).length,0);
   }finally{fs.rmSync(f.dir,{recursive:true,force:true});}
 });

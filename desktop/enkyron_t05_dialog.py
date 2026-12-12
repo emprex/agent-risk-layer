@@ -92,6 +92,15 @@ class T05QualificationDialog(QDialog):
         )
         self.disposition.currentIndexChanged.connect(self.set_source_fields)
         form.addRow("Review disposition:", self.disposition)
+        self.advisory_info = QLabel("")
+        self.advisory_info.setWordWrap(True)
+        self.advisory_info.setTextFormat(Qt.TextFormat.PlainText)
+        form.addRow("ARL preparation:", self.advisory_info)
+        self.alternatives = ReviewDispositionCombo()
+        self.alternatives.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.alternatives.setMinimumContentsLength(30)
+        self.alternatives.currentIndexChanged.connect(self.select_alternative)
+        form.addRow("Source candidates:", self.alternatives)
 
         self.source_path = QLineEdit()
         self.source_path.setPlaceholderText("Frozen Git path proposed by ARL, or reviewed by the engineer")
@@ -199,6 +208,7 @@ class T05QualificationDialog(QDialog):
             return
         self.loading = True
         self.shared_scope = None
+        self.clear_alternatives("Preparing the next criterion…")
         self.individual_button.hide()
         self.record_button.setText("Confirm && record · Next")
         self.disposition.setEnabled(True)
@@ -425,6 +435,7 @@ class T05QualificationDialog(QDialog):
         self.loading = True
         self.preview_button.setEnabled(False)
         self.record_button.setEnabled(False)
+        self.clear_alternatives("Searching frozen source; guided mode uses local Ollama for semantic advice.")
         self.notice.setText("ARL is preparing the existing candidate and canonical criteria (read-only)…")
         payload = self.identity_payload()
         if self.guided:
@@ -537,6 +548,7 @@ class T05QualificationDialog(QDialog):
         self.loading = False
         self.set_source_fields()
         self.invalidate_preview()
+        self.show_alternatives(prepared, prior)
         lines = [
             "RECORDED REQUIREMENT {}".format(number),
             criterion["requirement"],
@@ -572,6 +584,60 @@ class T05QualificationDialog(QDialog):
                             "ARL draft prepared. Review the source and edit the rationale before recording.")
         self.preview_button.setEnabled(True)
 
+    def clear_alternatives(self, message):
+        self.alternatives.blockSignals(True)
+        self.alternatives.clear()
+        self.alternatives.addItem("No alternative selected", None)
+        self.alternatives.blockSignals(False)
+        self.alternatives.setEnabled(False)
+        self.advisory_info.setText(message)
+
+    def show_alternatives(self, prepared, prior):
+        status = prepared.get("advisory_status")
+        if prior:
+            label = "Restored human decision."
+        elif status == "unverified_local_ai_draft":
+            label = "Local AI draft (" + str(prepared.get("advisory_model") or "Ollama") + ") — human review required."
+        elif status in ("unavailable", "invalid_draft", "disabled"):
+            label = "No grounded local AI draft. Select an exact source candidate or review the evidence gap."
+        elif status == "not_needed":
+            label = "Deterministic preparation; no local model required."
+        else:
+            label = "Bounded deterministic discovery — human review required."
+        self.clear_alternatives(label)
+        if prior:
+            return
+        self.alternatives.blockSignals(True)
+        for item in (prepared.get("alternatives") or [])[:4]:
+            if (not isinstance(item, dict) or not isinstance(item.get("source_path"), str)
+                    or type(item.get("source_start_line")) is not int
+                    or type(item.get("source_end_line")) is not int
+                    or not isinstance(item.get("preview_excerpt"), str)):
+                continue
+            label = "{} · L{}–{} · {}".format(item["source_path"], item["source_start_line"],
+                item["source_end_line"], item.get("source_kind") or "context")
+            self.alternatives.addItem(label, item)
+        self.alternatives.blockSignals(False)
+        self.alternatives.setEnabled(self.alternatives.count() > 1)
+
+    def select_alternative(self, *_):
+        if self.loading or self.writing or self.shared_scope is not None or self.active_criterion is None:
+            return
+        item = self.alternatives.currentData()
+        if not isinstance(item, dict):
+            return
+        self.loading = True
+        self.disposition.setCurrentIndex(self.disposition.findData("static_observation"))
+        self.source_path.setText(item["source_path"])
+        self.first.setValue(item["source_start_line"])
+        self.last.setValue(item["source_end_line"])
+        self.rationale.setPlainText(str(item.get("rationale") or ""))
+        self.limitations.setPlainText(str(item.get("limitations") or ""))
+        self.loading = False
+        self.set_source_fields()
+        self.advisory_info.setText("Alternative exact source selected — lexical candidate only, edit the rationale after review.")
+        self.preview()
+
     def preview(self):
         if not self.same_ticket() or self.active_criterion is None:
             return
@@ -586,6 +652,7 @@ class T05QualificationDialog(QDialog):
         if not self.same_ticket():
             return
         self.preview_button.setEnabled(self.active_criterion is not None)
+        self.record_button.setEnabled(False)
         if request != self.review_payload():
             self.invalidate_preview()
             self.notice.setText("Review changed while preview was loading. Preview the current criterion again.")
@@ -621,14 +688,14 @@ class T05QualificationDialog(QDialog):
                 result.get("previous_disposition") or "None"
             ),
             "",
+            "FROZEN SOURCE EXCERPT (read-only):",
+            str(result.get("preview_excerpt") or "Not applicable"),
+            "",
             "TECHNICAL RATIONALE:",
             str(result.get("rationale")),
             "",
             "LIMITATIONS:",
             str(result.get("limitations")),
-            "",
-            "FROZEN SOURCE EXCERPT (read-only):",
-            str(result.get("preview_excerpt") or "Not applicable"),
             "",
             "No evidence trust promotion, PASS/FAIL or dynamic test.",
         ]
