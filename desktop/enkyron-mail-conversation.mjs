@@ -153,6 +153,27 @@ async function inboxConversation(pool,actor,input){
 
   const incoming=Array.isArray(saved.items)?saved.items:[];
   const base={...saved,items:incoming,linked:false};
+  // Native replies have an exact local link established when filing the
+  // accepted attempt. Render their saved drafts even before provider caching.
+  try{
+    const replies=(await pool.query(
+      'SELECT DISTINCT s.provider_message_id,s.recipient_email,s.recorded_at,d.subject,d.body_text '+
+      'FROM enkyron_mail_local_events e JOIN enkyron_mail_send_attempts s '+
+      "ON s.workspace_key=e.workspace_key AND s.mailbox_key=e.mailbox_key "+
+      "AND s.draft_id::text=e.detail->>'draft_id' "+
+      "AND s.provider_message_id::text=e.detail->>'provider_message_id' "+
+      'JOIN enkyron_crm_mail_drafts d ON d.workspace_key=s.workspace_key AND d.id=s.draft_id '+
+      "WHERE e.workspace_key=$1 AND e.mailbox_key=$2 AND e.thread_id=$3 "+
+      "AND e.event_kind='thread_moved' AND e.detail->>'trigger'='reply_accepted' "+
+      "AND s.outcome='accepted' ORDER BY s.recorded_at DESC LIMIT 50",
+      [key,account,thread])).rows;
+    const seen=new Set(incoming.map(m=>String(m.id)));
+    const copies=replies.filter(r=>UUID.test(String(r.provider_message_id||''))&&
+      !seen.has(String(r.provider_message_id))).map(r=>sentCard(r,account));
+    if(copies.length)base.items=chronological([...incoming,...copies]);
+  }catch{
+    // Keep the cached conversation readable if its submission history is unavailable.
+  }
   if(!incoming.length)return base;
 
   const correspondent=[...new Set(incoming.map(m=>address(m.from))
@@ -198,7 +219,8 @@ async function inboxConversation(pool,actor,input){
       ...base,
       linked:true,
       items:chronological([
-        sentCard(matches[0],account),...incoming
+        ...base.items.some(item=>item.id===matches[0].provider_message_id)
+          ?base.items:[sentCard(matches[0],account),...base.items]
       ])
     };
   }catch{

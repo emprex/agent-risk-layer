@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {validateControlReviewRequest,recordTicketControlApplicability,prepareTicketSourceReview,shapeFullLocalControlQueue,canCorrectApplicability}
+import {validateControlReviewRequest,recordTicketControlApplicability,prepareTicketSourceReview,shapeFullLocalControlQueue,canCorrectApplicability,recordedApplicabilityDetail}
   from '../desktop/enkyron-ticket-controls.mjs';
 
 const ticket='3385aa99-e08a-4471-b8e5-9d0b36a8412b';
@@ -118,7 +118,8 @@ test('single canonical local read produces exactly 108 validated control stages'
   const items=Array.from({length:108},(_,i)=>({
     controlId:'ARL-KB-'+String(i+1).padStart(3,'0'),
     controlTitle:'Canonical control '+(i+1),
-    currentStage:i<6?'test':'applicability'
+    currentStage:i<6?'test':'applicability',
+    recordedApplicability:i<6?'applicable':i===6?'context_required':null
   }));
   const response={systemSnapshot:{id:scope.snapshot_id},
     total:108,items,hasMore:false,limit:108,offset:0};
@@ -126,6 +127,9 @@ test('single canonical local read produces exactly 108 validated control stages'
   assert.equal(queue.total,108);
   assert.equal(queue.stages.test,6);
   assert.equal(queue.stages.applicability,102);
+  assert.equal(queue.items[0].recorded_applicability,'applicable');
+  assert.equal(queue.items[6].recorded_applicability,'context_required');
+  assert.equal(queue.items[7].recorded_applicability,null);
   assert.equal(queue.snapshot_id,scope.snapshot_id);
   assert.equal(queue.tests_executed,0);
   assert.equal(queue.human_review_required,true);
@@ -146,6 +150,25 @@ test('trusted local full-queue capability is a non-serialisable symbol',async()=
   assert.equal(typeof LOCAL_OPERATOR_FULL_QUEUE,'symbol');
   assert.equal(JSON.stringify({[LOCAL_OPERATOR_FULL_QUEUE]:true}), '{}');
   assert.equal(JSON.parse('{"LOCAL_OPERATOR_FULL_QUEUE":true}')[LOCAL_OPERATOR_FULL_QUEUE], undefined);
+});
+
+test('recorded rationale comes from the latest human revision for every decision',()=>{
+  const reason='Exact saved rationale. '+'a'.repeat(1900);
+  for(const decision of ['applicable','context_required','not_applicable']){
+    assert.deepEqual(recordedApplicabilityDetail({
+      status:decision,reason:'Initial or stale evaluation text',
+      history:[{decision,reason},{decision:'applicable',reason:'Older revision text'}]
+    }),{recorded_applicability:decision,applicability_reason:reason});
+  }
+  assert.deepEqual(recordedApplicabilityDetail({
+    status:'context_required',reason:'Initial evaluation only',history:[]
+  }),{recorded_applicability:null,applicability_reason:'Initial evaluation only'});
+  assert.throws(()=>recordedApplicabilityDetail({
+    status:'context_required',history:[{decision:'context_required',reason:''}]
+  }),/inconsistent canonical applicability revision/);
+  assert.throws(()=>recordedApplicabilityDetail({
+    status:'applicable',history:[{decision:'context_required',reason:'Specific saved rationale.'}]
+  }),/inconsistent canonical applicability revision/);
 });
 
 test('pre-test applicability correction appends a revision only if no downstream activity',()=>{
@@ -185,4 +208,24 @@ test('correction flag is explicitly typed and human confirmation remains mandato
     ()=>validateControlReviewRequest({...valid,...change},{decision:true}),
     /Control review/
   );
+});
+
+test('one-shot bridge closes the canonical pool once, without eager import',async()=>{
+  const {createCanonicalControlDatabaseLifecycle}=await import('../desktop/enkyron-control-db-lifecycle.mjs');
+  let opens=0,closes=0;
+  const adapter={async close(){closes++;}};
+  const make=()=>createCanonicalControlDatabaseLifecycle(async()=>{opens++;return adapter;});
+  await make().close();
+  assert.equal(opens,0);
+  assert.equal(closes,0);
+  const used=make();
+  assert.deepEqual(await Promise.all([used.open(),used.open()]),[adapter,adapter]);
+  assert.equal(opens,1);
+  await Promise.all([used.close(),used.close()]);
+  assert.equal(closes,1);
+  await assert.rejects(used.open(),/already closed/);
+  const rejected=createCanonicalControlDatabaseLifecycle(async()=>{throw Error('fixture refused');});
+  await assert.rejects(rejected.open(),/fixture refused/);
+  await rejected.close();
+  assert.equal(closes,1);
 });

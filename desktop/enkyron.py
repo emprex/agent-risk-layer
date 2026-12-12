@@ -44,6 +44,7 @@ if __package__:
     from .enkyron_pilot_lab import PilotLabPanel
     from .enkyron_control_review import ControlReviewDialog
     from .enkyron_scope_review import ScopeReviewDialog
+    from .enkyron_assessment_guide import AssessmentGuide
     from .enkyron_t05_dialog import T05QualificationDialog
     from .enkyron_test_import import HistoricalTestImportDialog
 else:
@@ -59,6 +60,7 @@ else:
     from enkyron_pilot_lab import PilotLabPanel
     from enkyron_control_review import ControlReviewDialog
     from enkyron_scope_review import ScopeReviewDialog
+    from enkyron_assessment_guide import AssessmentGuide
     from enkyron_t05_dialog import T05QualificationDialog
     from enkyron_test_import import HistoricalTestImportDialog
 
@@ -403,7 +405,7 @@ class DesktopBridge:
         process.start()
         # Allow the canonical ARL reader's bounded 75s timeout to finish and
         # return a structured refusal before the Qt supervisor terminates it.
-        timer.start(95000 if action in ("pilot-lab-run", "pilot-lab-handoff", "operator-state", "assessment-link", "control-queue", "control-detail", "control-applicability-save", "source-review", "static-candidate-collect", "static-candidate-record", "batch-source-replay", "static-batch-preview", "static-batch-commit", "master-init-preview", "master-init-record") else
+        timer.start(195000 if action == "control-batch-advice" else 120000 if action == "t05-read" else 95000 if action in ("control-batch-preview", "control-batch-save", "pilot-lab-run", "pilot-lab-handoff", "operator-state", "assessment-link", "control-queue", "control-detail", "control-applicability-save", "source-review", "static-candidate-collect", "static-candidate-record", "batch-source-replay", "static-batch-preview", "static-batch-commit", "master-init-preview", "master-init-record") else
                     60000 if action in ("evidence-summary", "evidence-pack", "mail-attachment-quarantine", "mail-attachment-preview") else
                     45000 if action in ("assessment-report-open", "crm-csv-import-commit", "mail-local-sync", "mail-local-sync-bodies", "mail-attachment-binary", "mail-thread-conversation") else
                     15000)
@@ -902,6 +904,8 @@ class EnkyronWindow(QMainWindow):
         self.meta.setObjectName("subtle")
         self.meta.setWordWrap(True)
         body.addWidget(self.meta)
+        self.assessment_guide = AssessmentGuide(self)
+        body.addWidget(self.assessment_guide)
 
         self.tabs = QTabWidget()
         body.addWidget(self.tabs, 1)
@@ -1158,8 +1162,14 @@ class EnkyronWindow(QMainWindow):
         self.batch_record_button.clicked.connect(self.review_static_metadata_batch)
         evidence_l.addWidget(self.batch_record_button)
         work_actions = QHBoxLayout()
-        self.control_review_button = QPushButton("Continue assessment · Review controls…")
-        self.control_review_button.setObjectName("primary")
+        # The ticket-level guide is the single primary resume action.
+        # Keep the manual applicability tool available for corrections.
+        self.control_review_button = QPushButton("Review applicability decisions…")
+        self.control_review_button.setObjectName("manualApplicabilityReview")
+        self.control_review_button.setToolTip(
+            "Manual applicability review or correction. Use Continue assessment "
+            "at the top of the ticket to resume the next pending assessment step."
+        )
         self.control_review_button.setEnabled(False)
         self.control_review_button.clicked.connect(self.open_control_review)
         work_actions.addWidget(self.control_review_button)
@@ -1229,7 +1239,7 @@ class EnkyronWindow(QMainWindow):
             self.select_batch_review_control)
         review_layout.addWidget(self.batch_review_table, 1)
         self.batch_review_open = QPushButton(
-            "Review selected control · no automatic decision…")
+            "Review selected applicability decision…")
         self.batch_review_open.setEnabled(False)
         self.batch_review_open.clicked.connect(self.open_control_review)
         review_layout.addWidget(self.batch_review_open)
@@ -1631,12 +1641,12 @@ class EnkyronWindow(QMainWindow):
 
         prospects_page = QWidget()
         prospect_l = QVBoxLayout(prospects_page)
-        prospect_l.setSpacing(12)
+        prospect_l.setContentsMargins(10, 8, 10, 8)
+        prospect_l.setSpacing(6)
         prospect_l.addWidget(section_title("CRM · EXISTING COMMERCIAL PROSPECTS"))
         crm_warning = QLabel(
-            "Read-only inventory from sales_prospects, if installed locally. "
-            "Candidate companies and buyer names are NOT verified CRM entities. "
-            "No contacts are automatically created or merged."
+            "Read-only legacy inventory (sales_prospects). Candidates and buyers are "
+            "not verified CRM entities. No contacts are automatically created or merged."
         )
         crm_warning.setWordWrap(True)
         prospect_l.addWidget(crm_warning)
@@ -1651,9 +1661,8 @@ class EnkyronWindow(QMainWindow):
         prospect_l.addLayout(crm_actions)
         self.crm_notice = QLabel("Prospect inventory has not been read.")
         self.crm_notice.setWordWrap(True)
-        prospect_l.addWidget(self.crm_notice)
         pages_row = QHBoxLayout()
-        pages_row.addStretch()
+        pages_row.addWidget(self.crm_notice, 1)
         self.crm_previous = QPushButton("← Previous")
         self.crm_previous.setEnabled(False)
         self.crm_previous.clicked.connect(self.previous_prospect_page)
@@ -1670,6 +1679,8 @@ class EnkyronWindow(QMainWindow):
             ["Company candidate", "Buyer candidate", "Stage", "Source", "Updated"]
         )
         self.crm_table.setAlternatingRowColors(True)
+        self.crm_table.setMinimumHeight(140)
+        self.crm_table.verticalHeader().setDefaultSectionSize(26)
         for column in (0, 1, 3):
             self.crm_table.horizontalHeader().setSectionResizeMode(
                 column, QHeaderView.ResizeMode.Stretch
@@ -1685,7 +1696,20 @@ class EnkyronWindow(QMainWindow):
         )
         self.crm_table.itemSelectionChanged.connect(self.show_prospect)
         self.crm_table.cellDoubleClicked.connect(self.open_research_company_from_table)
-        prospect_l.addWidget(self.crm_table, 1)
+        # Give the prospect list the available space; the operator can resize
+        # the provenance pane without changing the selected record.
+        self.crm_prospect_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.crm_prospect_splitter.setChildrenCollapsible(False)
+        self.crm_prospect_splitter.setHandleWidth(8)
+        self.crm_prospect_splitter.setStyleSheet(
+            "QSplitter::handle { background: #d8e2ea; } "
+            "QSplitter::handle:hover { background: #176e81; }"
+        )
+        self.crm_prospect_splitter.addWidget(self.crm_table)
+        prospect_detail_page = QWidget()
+        prospect_detail_l = QVBoxLayout(prospect_detail_page)
+        prospect_detail_l.setContentsMargins(0, 4, 0, 0)
+        prospect_detail_l.setSpacing(4)
         prospect_header = QHBoxLayout()
         prospect_header.addWidget(section_title("CANDIDATE PROVENANCE"))
         prospect_header.addStretch()
@@ -1697,13 +1721,18 @@ class EnkyronWindow(QMainWindow):
         self.crm_plan_followup.setEnabled(False)
         self.crm_plan_followup.clicked.connect(self.open_prospect_followup)
         prospect_header.addWidget(self.crm_plan_followup)
-        prospect_l.addLayout(prospect_header)
+        prospect_detail_l.addLayout(prospect_header)
         self.crm_details = make_text_area()
-        self.crm_details.setMaximumHeight(180)
+        self.crm_details.setMinimumHeight(64)
         self.crm_details.setPlaceholderText(
             "Select a candidate for its source and recorded buyer details."
         )
-        prospect_l.addWidget(self.crm_details)
+        prospect_detail_l.addWidget(self.crm_details, 1)
+        self.crm_prospect_splitter.addWidget(prospect_detail_page)
+        self.crm_prospect_splitter.setStretchFactor(0, 1)
+        self.crm_prospect_splitter.setStretchFactor(1, 0)
+        self.crm_prospect_splitter.setSizes([480, 120])
+        prospect_l.addWidget(self.crm_prospect_splitter, 1)
         self.crm_tabs.addTab(prospects_page, "Existing prospect research")
         followups_page = QWidget()
         followups_l = QVBoxLayout(followups_page)
@@ -2626,7 +2655,7 @@ class EnkyronWindow(QMainWindow):
         self._mail_auto_running = True
         self.mail_inbox.refresh_button.setEnabled(False)
 
-        def complete(note="", refresh=False):
+        def complete(note="", refresh=False, reopened=False):
             self._mail_auto_running = False
             self.mail_inbox.refresh_button.setEnabled(self.mail_provider_ready)
             if note and self.mail_inbox.selected_folder == "inbox":
@@ -2634,6 +2663,8 @@ class EnkyronWindow(QMainWindow):
                 self.mail_inbox.connection_label.setVisible(True)
             if refresh:
                 self.load_local_mail_metadata()
+            if reopened and self.mail_inbox.selected_folder == "sent" and not self.mail_inbox.reply_editor.isVisible():
+                self.load_mail_sent()
             if not refresh or self.mail_inbox.selected_folder != "inbox":
                 return
             if (self.mail_inbox._local_page != 0
@@ -2675,7 +2706,8 @@ class EnkyronWindow(QMainWindow):
                     warning = ("Inbox checked automatically at {} · "
                                "{} new, {} updated conversation(s).").format(
                                    checked, new, updated)
-                complete(warning, refresh=changed)
+                reopened = bool(isinstance(result, dict) and result.get("reopened_threads"))
+                complete(warning, refresh=changed or reopened, reopened=reopened)
                 if not failure and isinstance(result, dict):
                     self.archive_mail_batch()
             self.bridge.call("mail-local-sync-bodies",
@@ -5390,6 +5422,10 @@ class EnkyronWindow(QMainWindow):
                             "another reply. Do not retry blindly.")
                         return
                     if outcome=="accepted":
+                        if (result.get("filing") or {}).get("moved"):
+                            self.load_local_mail_metadata()
+                            if self.mail_inbox.selected_folder == "inbox":
+                                self.load_local_mail(self.mail_inbox.selected_mailbox)
                         self.sync_local_mail(scope["mailbox"])
                         QMessageBox.information(self,"Reply status",
                             str(result.get("notice") or
@@ -5475,6 +5511,10 @@ class EnkyronWindow(QMainWindow):
                 self._reply_context = None
                 self.load_mail_sent()
                 if outcome == "accepted":
+                    if (result.get("filing") or {}).get("moved"):
+                        self.load_local_mail_metadata()
+                        if self.mail_inbox.selected_folder == "inbox":
+                            self.load_local_mail(self.mail_inbox.selected_mailbox)
                     self.sync_local_mail(ctx["mailbox"])
                     QMessageBox.information(self, "Reply status",
                         str(result.get("notice") or
@@ -5653,7 +5693,12 @@ class EnkyronWindow(QMainWindow):
                 return
             entries = data.get("items") or []
             self.mail_sent_items = entries
-            self.mail_inbox.show_local_records("sent", entries)
+            self.mail_inbox.show_local_records("sent", entries,
+                more=bool(data.get("conversations_more")),
+                conversations=data.get("conversations"))
+            if data.get("conversation_unavailable") and self.mail_inbox.selected_folder == "sent":
+                self.mail_inbox.connection_label.setText("Sent conversation listing unavailable; showing submission history.")
+                self.mail_inbox.connection_label.setVisible(True)
             self.mail_sent_table.setRowCount(len(entries))
             for n, entry in enumerate(entries):
                 fields = [
@@ -6764,6 +6809,8 @@ class EnkyronWindow(QMainWindow):
         self.bridge.call("crm-companies", "", callback=received)
 
     def module_changed(self, index):
+        if hasattr(self, "assessment_guide"):
+            self.assessment_guide.navigation_changed(index)
         # Reuse the CRM data pages without surrounding Mail in CRM controls.
         self.crm_header_panel.setVisible(index != 3)
         self.crm_tabs.tabBar().setVisible(index != 3)
@@ -21742,6 +21789,7 @@ class EnkyronWindow(QMainWindow):
                     "Active tests remain NOT AUTHORISED."
                     .format(result["revision"])
                 )
+                self.assessment_guide.scope_saved(result)
 
         dialog = ScopeReviewDialog(
             self, self.bridge, ticket_id, on_saved=scope_recorded
@@ -22402,6 +22450,7 @@ class EnkyronWindow(QMainWindow):
         self.ticket_views.setCurrentIndex(1)
         self.current_id = ticket_id
         self.current_ticket = None
+        self.assessment_guide.reset()
         self.ticket_related_mail.setEnabled(True)
         # Restore the control for this ticket, never the previous client's.
         self.record_control.blockSignals(True)
@@ -22511,13 +22560,13 @@ class EnkyronWindow(QMainWindow):
             self.title.setText("{}   |   {}".format(ticket["ticket_number"], ticket["title"]))
             self._refresh_ticket_identity_labels()
             self.scope.setPlainText(
-                "System owner: {}\nTarget: {} ({})\n\n{}".format(
+                "System owner (historical intake): {}\nTarget: {} ({})\n\n{}".format(
                     ticket["system_owner"], ticket["target_reference"],
                     ticket["target_kind"], ticket["scope_text"]
                 )
             )
             self.binding.setPlainText(
-                "Project: {}\nAssessment: {}\nPermission reference (not verified): {}".format(
+                "Project: {}\nAssessment: {}\nIntake permission reference (not verified): {}".format(
                     ticket.get("linked_project_id") or "Not linked — planning ticket",
                     ticket.get("linked_assessment_id") or "Not linked",
                     ticket.get("permission_reference") or "Not provided"
@@ -22632,6 +22681,7 @@ class EnkyronWindow(QMainWindow):
                 self.control_review_button.isEnabled() and
                 ticket.get("ticket_number") == "ARL-2026-000002")
             self.record_button.setEnabled(self.engine_button.isEnabled())
+            self.assessment_guide.load_ticket(ticket, review, data.get("local_operator"))
             self.status.setText("Ticket loaded from PostgreSQL. This is not a security verdict.")
             if self.tabs.currentIndex() == 1:
                 self.load_master()
@@ -22732,6 +22782,7 @@ class EnkyronWindow(QMainWindow):
                     self.master_create.setText("Preview initial Master revision…")
                     return
                 self.load_master()  # Re-read and verify SHA-256 via the existing Master reader.
+                self.assessment_guide.master_saved()
             self.bridge.call("master-init-record", payload=payload, callback=recorded)
             return
 

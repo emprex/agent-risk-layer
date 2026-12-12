@@ -2,6 +2,7 @@
 // No artificial scope skips, no test execution, no automatic decisions.
 import {readLinkedAssessmentContext} from './enkyron-ticket-assessment.mjs';
 import {performance} from 'node:perf_hooks';
+import {openCanonicalControlDatabase} from './enkyron-control-db-lifecycle.mjs';
 
 const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const CONTROL=/^ARL-KB-(?:00[1-9]|0[1-9][0-9]|10[0-8])$/;
@@ -49,11 +50,11 @@ export async function canonicalControlBinding(pool,ticketId){
   if(!process.env.DATABASE_URL?.trim())
     refused('canonical PostgreSQL DATABASE_URL is not configured');
   process.env.ARL_LOCAL_MODE='1';
-  const [{enableLocalCliMode},{findExistingLocalAssessmentContext}] = await Promise.all([
-    import('../src/agent/local-cli-mode.mjs'),
-    import('../src/agent/local-assessment-context.mjs')
-  ]);
+  const {enableLocalCliMode}=await import('../src/agent/local-cli-mode.mjs');
   enableLocalCliMode(process.env);
+  // Register the separate canonical pool before subsequent imports/queries.
+  await openCanonicalControlDatabase();
+  const {findExistingLocalAssessmentContext}=await import('../src/agent/local-assessment-context.mjs');
   const binding=await findExistingLocalAssessmentContext(scope.target_reference);
   if(!binding || binding.projectId!==scope.project_id ||
      binding.assessmentId!==scope.assessment_id)
@@ -76,6 +77,7 @@ function safeControlItem(item){
     title:String(item.controlTitle||item.controlId).slice(0,220),
     category:String(item.category||'').slice(0,100),
     suggested_by_arl:item.suggested?.level==='suggested',
+    recorded_applicability:DECISIONS.has(item.recordedApplicability)?item.recordedApplicability:null,
     chain_status:String(item.chainStatus||'unknown').slice(0,100),
     next_action:String(item.nextAction||'').slice(0,500)};
 }
@@ -212,6 +214,20 @@ export function canCorrectApplicability(detail){
     detail[key]===undefined || (Array.isArray(detail[key]) && detail[key].length===0));
 }
 
+// The canonical history distinguishes an actual human review from the
+// initial evaluation, which can also report context_required.
+export function recordedApplicabilityDetail(applicability){
+  const latest=applicability?.history?.[0];
+  if(!latest)return {
+    recorded_applicability:null,
+    applicability_reason:String(applicability?.reason||'')
+  };
+  if(!DECISIONS.has(latest.decision) || typeof latest.reason!=='string' ||
+     latest.reason.trim().length<10 || latest.decision!==applicability.status)
+    refused('inconsistent canonical applicability revision; reload before review');
+  return {recorded_applicability:latest.decision,applicability_reason:latest.reason};
+}
+
 export async function readTicketControlDetail(pool,payload){
   const {ticketId,controlId}=validateControlReviewRequest(payload);
   const {scope,binding}=await canonicalControlBinding(pool,ticketId);
@@ -231,7 +247,7 @@ export async function readTicketControlDetail(pool,payload){
     stage,chain_status:String(detail.chain.chainStatus||'').slice(0,100),
     next_action:String(detail.chain.nextAction||'').slice(0,900),
     applicability_status:String(detail.applicability?.status||'unknown').slice(0,50),
-    applicability_reason:String(detail.applicability?.reason||'').slice(0,1800),
+    ...recordedApplicabilityDetail(detail.applicability),
     correction_allowed:canCorrectApplicability(detail),
     evaluation_digest:String(detail.applicability?.evaluationDigest||''),
     check_objective:String(detail.testDefinition?.objective||'').slice(0,1500),
