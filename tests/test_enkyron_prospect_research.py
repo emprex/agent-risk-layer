@@ -106,4 +106,20 @@ class ResearchTests(unittest.TestCase):
         self.assertIn('country', out['conflicts'])
         self.assertEqual(out['candidates']['general_email']['value'], 'contact@example.com')
 
+    def test_activity_evidence_is_bounded_and_sourced(self):
+        def fetch(url, site):
+            if url.endswith('/contact'):
+                return url, '<p>Contact sales at contact@example.com for AI software services.</p>'
+            return url, ('<meta name="description" content="Software for customer success teams">'
+                         '<p>Our AI agents automate customer success and account management workflows.</p>'
+                         '<script>Hidden script claims about agent software and false capabilities.</script>'
+                         '<p hidden>Hidden AI platform claims should never become an excerpt.</p>'
+                         '<p>Contact contact@example.com for our AI agent platform services.</p>'
+                         '<a href="/contact">Contact</a>')
+        out = research('https://example.com/', fetch)
+        self.assertEqual(len(out['activity_evidence']), 2)
+        self.assertTrue(all(x['source'] == 'https://example.com/' for x in out['activity_evidence']))
+        self.assertTrue(any('account management' in x['text'] for x in out['activity_evidence']))
+        self.assertTrue(all('@' not in x['text'] and 'Hidden' not in x['text'] for x in out['activity_evidence']))
+
 if __name__ == '__main__': unittest.main()

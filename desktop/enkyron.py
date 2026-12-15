@@ -321,12 +321,12 @@ class DesktopBridge:
             if callback:
                 callback(None, "ENKYRON is closing")
             return
-        if action == "crm-prospect-research" and (
+        if action in ("crm-prospect-research", "crm-prospect-qualify") and (
                 os.environ.get("ENKYRON_UX_PREVIEW_READ_ONLY") == "1"
                 or os.environ.get("ENKYRON_UAT_DATABASE") is not None
                 or os.environ.get("ENKYRON_UAT_GUARD") is not None):
             if callback:
-                callback(None, "External website research is disabled in synthetic UAT.")
+                callback(None, "Prospect research and AI are disabled in synthetic UAT.")
             return
         # Synthetic UX preview is not a laboratory execution environment.
         # This gate runs BEFORE QProcess creation, including the direct Python
@@ -365,6 +365,12 @@ class DesktopBridge:
             process.setProgram(sys.executable)
             process.setArguments([
                 "-I", "-B", str(ROOT / "desktop" / "enkyron_prospect_research.py"), arg
+            ])
+        elif action == "crm-prospect-qualify":
+            # The advisory worker reuses the ARL Ollama client; no CRM/mail imports.
+            process.setProgram("node")
+            process.setArguments([
+                str(ROOT / "desktop" / "enkyron-prospect-ai.mjs")
             ])
         elif action in ("test-import-preview", "test-import-record"):
             process.setProgram("node")
@@ -446,7 +452,7 @@ class DesktopBridge:
         process.start()
         # Allow the canonical ARL reader's bounded 75s timeout to finish and
         # return a structured refusal before the Qt supervisor terminates it.
-        timer.start(195000 if action == "control-batch-advice" else 120000 if action == "t05-read" else 95000 if action in ("control-batch-preview", "control-batch-save", "pilot-lab-run", "pilot-lab-handoff", "operator-state", "assessment-link", "control-queue", "control-detail", "control-applicability-save", "source-review", "static-candidate-collect", "static-candidate-record", "batch-source-replay", "static-batch-preview", "static-batch-commit", "master-init-preview", "master-init-record") else
+        timer.start(195000 if action == "control-batch-advice" else 120000 if action == "t05-read" else 105000 if action == "crm-prospect-qualify" else 95000 if action in ("control-batch-preview", "control-batch-save", "pilot-lab-run", "pilot-lab-handoff", "operator-state", "assessment-link", "control-queue", "control-detail", "control-applicability-save", "source-review", "static-candidate-collect", "static-candidate-record", "batch-source-replay", "static-batch-preview", "static-batch-commit", "master-init-preview", "master-init-record") else
                     60000 if action in ("evidence-summary", "evidence-pack", "mail-attachment-quarantine", "mail-attachment-preview") else
                     45000 if action in ("crm-prospect-research", "assessment-report-open", "crm-csv-import-commit", "mail-local-sync", "mail-local-sync-bodies", "mail-attachment-binary", "mail-thread-conversation") else
                     15000)
@@ -21291,7 +21297,16 @@ class EnkyronWindow(QMainWindow):
             scroll.setWidget(form_widget)
             research_button = QPushButton("Research company")
             research_button.setToolTip("Read public HTTPS pages on the selected website. No CRM or email action.")
-            layout.addWidget(research_button)
+            qualify_button = QPushButton("Qualify with local AI")
+            qualify_button.setEnabled(False)
+            qualify_button.setToolTip(
+                "Suggest an English sector and commercial rationale from public excerpts using local Ollama."
+            )
+            research_actions = QHBoxLayout()
+            research_actions.addWidget(research_button)
+            research_actions.addWidget(qualify_button)
+            layout.addLayout(research_actions)
+            research_state = {"website": None, "evidence": [], "conflicts": [], "report": ""}
             research_result = QPlainTextEdit()
             research_result.setReadOnly(True)
             research_result.setMaximumHeight(150)
@@ -21312,6 +21327,8 @@ class EnkyronWindow(QMainWindow):
                                         "Enter the public HTTPS website to research.")
                     return
                 research_button.setEnabled(False)
+                qualify_button.setEnabled(False)
+                research_state.update(website=None, evidence=[], conflicts=[], report="")
                 research_result.setPlainText("Reading public website pages…")
 
                 def research_received(result, error):
@@ -21344,8 +21361,14 @@ class EnkyronWindow(QMainWindow):
                         lines.append("Unavailable: " + url)
                     if not candidates:
                         lines.append("No unambiguous structured information found.")
+                    evidence = result.get("activity_evidence") or []
+                    lines.append("Activity excerpts available for local AI: {}".format(len(evidence)))
                     lines.append("Review all proposals. Unknown fields remain blank.")
-                    research_result.setPlainText("\n".join(lines))
+                    report = "\n".join(lines)
+                    research_state.update(website=requested_website, evidence=evidence,
+                                          conflicts=result.get("conflicts") or [], report=report)
+                    research_result.setPlainText(report)
+                    qualify_button.setEnabled(bool(evidence))
                     changed = False
                     if (self.crm_review_choice.currentData() or {}).get("mode") == "create":
                         for key, field in self.crm_review_company_fields.items():
@@ -21371,7 +21394,75 @@ class EnkyronWindow(QMainWindow):
                 self.bridge.call("crm-prospect-research", requested_website,
                                  callback=research_received)
 
+            def qualify_company():
+                requested_website = candidate_website.text().strip()
+                if (requested_website != research_state["website"]
+                        or not research_state["evidence"]):
+                    qualify_button.setEnabled(False)
+                    QMessageBox.warning(dialog, "Research required",
+                                        "Research the current website before requesting AI advice.")
+                    return
+                qualify_button.setEnabled(False)
+                research_button.setEnabled(False)
+                research_result.setPlainText(
+                    research_state["report"] + "\n\nRequesting local Ollama advice…"
+                )
+
+                def qualification_received(result, error):
+                    if self.crm_review_dialog is not dialog or not dialog.isVisible():
+                        return
+                    research_button.setEnabled(True)
+                    if candidate_website.text().strip() != requested_website:
+                        research_state.update(website=None, evidence=[], conflicts=[], report="")
+                        research_result.setPlainText("Website changed. Run research again.")
+                        return
+                    qualify_button.setEnabled(bool(research_state["evidence"]))
+                    if error or not isinstance(result, dict) or not result.get("available"):
+                        reason = error or (result.get("reason", "AI unavailable")
+                                           if isinstance(result, dict) else "Invalid AI response")
+                        research_result.setPlainText(
+                            research_state["report"] + "\n\nLocal AI unavailable: " + str(reason)
+                        )
+                        return
+                    evidence = result.get("evidence") or []
+                    lines = [
+                        research_state["report"],
+                        "",
+                        "LOCAL AI SUGGESTIONS — HUMAN REVIEW REQUIRED",
+                        "Model: " + str(result.get("model") or "Unknown"),
+                        "Sector: " + (result.get("sector") or "Unknown"),
+                        "Activity: " + (result.get("activity_summary") or "Unknown"),
+                        "Commercial rationale: " + (result.get("review_rationale") or "Unknown"),
+                    ]
+                    for item in evidence:
+                        lines.append("Evidence: {}\n  Source: {}".format(
+                            item.get("text", ""), item.get("source", "")
+                        ))
+                    research_result.setPlainText("\n".join(lines))
+                    sector = self.crm_review_company_fields["sector"]
+                    if ((self.crm_review_choice.currentData() or {}).get("mode") == "create"
+                            and not sector.text().strip() and result.get("sector")
+                            and "sector" not in research_state["conflicts"]):
+                        sector.setText(result["sector"])
+                        sector.setToolTip("Local AI sector suggestion — review the cited excerpts.")
+                    if result.get("review_rationale") and not self.crm_review_note.toPlainText().strip():
+                        sources = list(dict.fromkeys(
+                            item.get("source", "") for item in evidence if item.get("source")
+                        ))
+                        draft_note = (
+                            "AI-assisted commercial draft (verify identity and sources before saving):\n"
+                            + result["review_rationale"] + "\nSource: " + ", ".join(sources)
+                        )
+                        if len(draft_note) <= 1000:
+                            self.crm_review_note.setPlainText(draft_note)
+                    self.crm_review_check.setChecked(False)
+
+                self.bridge.call("crm-prospect-qualify",
+                                 payload={"evidence": research_state["evidence"]},
+                                 callback=qualification_received)
+
             research_button.clicked.connect(research_company)
+            qualify_button.clicked.connect(qualify_company)
             actions = QHBoxLayout()
             cancel = QPushButton("Cancel")
             cancel.clicked.connect(dialog.reject)

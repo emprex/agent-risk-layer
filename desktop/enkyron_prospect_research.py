@@ -296,6 +296,30 @@ def text_candidates(html, kind, site=None):
     return results
 
 
+ACTIVITY_WORDS = re.compile(
+    r"\b(?:ai|artificial intelligence|mcp|agents?|agentic|platform|software|"
+    r"customer success|account management|automation|automatisation|saas|api|"
+    r"intelligence artificielle|solutions?|services?)\b", re.I
+)
+
+
+def activity_snippets(html, descriptions):
+    """Select short published business-text excerpts, not instructions."""
+    parser = PublishedText()
+    try:
+        parser.feed(html)
+        parser.close()
+        parser.flush()
+    except (ValueError, RecursionError):
+        return []
+    ranked = sorted(
+        (b for b in parser.blocks if 45 <= len(b) <= 500 and ACTIVITY_WORDS.search(b)),
+        key=lambda b: -len(set(m.group(0).lower() for m in ACTIVITY_WORDS.finditer(b)))
+    )
+    return list(dict.fromkeys(b for b in [*descriptions, *ranked]
+                              if 20 <= len(b) <= 500 and "@" not in b))[:3]
+
+
 def research(raw, fetch=fetch_html):
     first = public_url(raw)
     site = site_key(urlsplit(first).hostname)
@@ -305,6 +329,7 @@ def research(raw, fetch=fetch_html):
     values = {}
     home_descriptions = {}
     fallback_descriptions = {}
+    activity_evidence = []
     sources = []
     errors = []
 
@@ -336,6 +361,11 @@ def research(raw, fetch=fetch_html):
             continue
         if final not in sources:
             sources.append(final)
+        if url in (root, first) or page_kind(final) == "about":
+            for snippet in activity_snippets(html, page.descriptions):
+                if len(activity_evidence) < 8 and not any(
+                        item["text"] == snippet for item in activity_evidence):
+                    activity_evidence.append({"source": final, "text": snippet})
         for org in page.organizations:
             org_url = org.get("url")
             if org_url:
@@ -390,6 +420,7 @@ def research(raw, fetch=fetch_html):
                   for field, items in values.items() if len(items) == 1}
     return {"website": first, "sources": sources, "unavailable_pages": errors,
             "candidates": candidates, "conflicts": [k for k, v in values.items() if len(v) > 1],
+            "activity_evidence": activity_evidence,
             "retrieved_at": datetime.now(timezone.utc).isoformat(),
             "notice": "Published candidates only; not independently verified. No CRM or email action performed."}
 
