@@ -86,7 +86,7 @@ CRM_CONTACT_ROLES = (
     "Head of IT", "Head of Compliance", "Compliance Officer", "DPO",
     "Security Engineer", "AI Engineer", "Software Engineer", "Developer",
     "Product Manager", "Head of Sales", "Business Development",
-    "Partnerships", "Procurement", "Consultant", "Other", "Unknown",
+    "Partnerships", "Procurement", "Consultant", "General Enquiries", "Other", "Unknown",
 )
 
 
