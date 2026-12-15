@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QProcess, QTimer, Qt, QSize, QUrl, QSaveFile, QIODevice
+from PySide6.QtCore import QDate, QProcess, QTimer, Qt, QSize, QUrl, QSaveFile, QIODevice, QSettings
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFormLayout, QFrame, QHBoxLayout,
@@ -28,8 +28,10 @@ from PySide6.QtWidgets import (
 
 if __package__:
     from .enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing
+    from .enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
 else:
     from enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing
+    from enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
 
 if __package__:
     from .enkyron_proposal_pdf import export_draft_pdf
@@ -1552,6 +1554,10 @@ class EnkyronWindow(QMainWindow):
         self.crm_contact_edit.setEnabled(False)
         self.crm_contact_edit.clicked.connect(self.open_edit_contact)
         contacts_heading.addWidget(self.crm_contact_edit)
+        self.crm_contact_outreach = QPushButton("Prepare outreach…")
+        self.crm_contact_outreach.setEnabled(False)
+        self.crm_contact_outreach.clicked.connect(self.open_selected_contact_outreach)
+        contacts_heading.addWidget(self.crm_contact_outreach)
         self.crm_contact_tickets_button = QPushButton("Contact ticket links…")
         self.crm_contact_tickets_button.setEnabled(False)
         self.crm_contact_tickets_button.clicked.connect(self.open_contact_ticket_links)
@@ -6044,6 +6050,48 @@ class EnkyronWindow(QMainWindow):
                     parent,"Attachment not added",str(error)[:200]
                 )
 
+    def _prepare_outreach_brochure(self, dialog):
+        """Ask once for the exact approved PDF and reuse only unchanged bytes."""
+        settings = QSettings("AgentRiskLayer", "ENKYRON")
+        path = settings.value("outreach/brochure_path", "", type=str)
+        approved = settings.value("outreach/brochure_sha256", "", type=str)
+        if path and approved:
+            try:
+                if brochure_digest(path) == approved:
+                    attach_brochure(dialog.m05_files_key, path, approved,
+                                    list_outgoing, add_outgoing, remove_outgoing)
+                    self._m05_outgoing_show(dialog.m05_files_key, dialog.m05_files_label)
+                    return
+            except (OSError, ValueError):
+                pass
+            QMessageBox.information(
+                dialog, "Brochure approval required",
+                "The saved brochure is unavailable or has changed. Select it again."
+            )
+        path, _ = QFileDialog.getOpenFileName(
+            dialog, "Select the commercial brochure (one-time approval)",
+            str(Path.home()), "PDF (*.pdf)"
+        )
+        if not path:
+            QMessageBox.information(
+                dialog, "No brochure attached",
+                "The draft remains unsent. Use Attach files before sending if required."
+            )
+            return
+        try:
+            approved = brochure_digest(path)
+            attach_brochure(dialog.m05_files_key, path, approved,
+                            list_outgoing, add_outgoing, remove_outgoing)
+            self._m05_outgoing_show(dialog.m05_files_key, dialog.m05_files_label)
+            settings.setValue("outreach/brochure_path", path)
+            settings.setValue("outreach/brochure_sha256", approved)
+            settings.sync()
+        except Exception as error:
+            QMessageBox.warning(
+                dialog, "Brochure not attached",
+                str(error)[:200] + "\nExpected: " + BROCHURE_FILENAME
+            )
+
     def _m05_outgoing_show(self, key, label):
         files = list_outgoing(key)
         label.setText("Files ({}): {}".format(
@@ -7721,6 +7769,7 @@ class EnkyronWindow(QMainWindow):
             self.crm_company_csv_button.setEnabled(True)
             self.crm_company_edit.setEnabled(False)
             self.crm_contact_edit.setEnabled(False)
+            self.crm_contact_outreach.setEnabled(False)
             self.crm_contact_tickets_button.setEnabled(False)
             self.crm_privacy_button.setEnabled(False)
             self.crm_retention_button.setEnabled(False)
@@ -7796,6 +7845,7 @@ class EnkyronWindow(QMainWindow):
             self.crm_company_csv_button.setEnabled(True)
             self.crm_company_edit.setEnabled(False)
             self.crm_contact_edit.setEnabled(False)
+            self.crm_contact_outreach.setEnabled(False)
             self.crm_contact_tickets_button.setEnabled(False)
             self.crm_privacy_button.setEnabled(False)
             self.crm_retention_button.setEnabled(False)
@@ -7824,6 +7874,7 @@ class EnkyronWindow(QMainWindow):
             and company["record_version"] >= 1
         )
         self.crm_contact_edit.setEnabled(False)
+        self.crm_contact_outreach.setEnabled(False)
         self.crm_contact_tickets_button.setEnabled(False)
         self.crm_privacy_button.setEnabled(False)
         self.crm_retention_button.setEnabled(False)
@@ -7857,6 +7908,7 @@ class EnkyronWindow(QMainWindow):
                 return
             self.crm_contact_items = []
             self.crm_contact_edit.setEnabled(False)
+            self.crm_contact_outreach.setEnabled(False)
             self.crm_contact_tickets_button.setEnabled(False)
             self.crm_privacy_button.setEnabled(False)
             self.crm_retention_button.setEnabled(False)
@@ -7880,6 +7932,7 @@ class EnkyronWindow(QMainWindow):
                     )
             self.crm_contacts_table.blockSignals(False)
             self.crm_contact_edit.setEnabled(False)
+            self.crm_contact_outreach.setEnabled(False)
             more = " First 100; paging pending." if data.get("more") else ""
             self.crm_contacts_notice.setText(
                 f"{len(self.crm_contact_items)} contact(s). "
@@ -7892,6 +7945,12 @@ class EnkyronWindow(QMainWindow):
     def contact_selected(self):
         row = self.crm_contacts_table.currentRow()
         selected = 0 <= row < len(self.crm_contact_items)
+        self.crm_contact_outreach.setEnabled(
+            bool(self.crm_company_id) and selected
+            and bool(self.crm_contact_items[row].get("email"))
+            and self.crm_contact_items[row].get("marketing_permission") != "opt_out"
+            and self.crm_contact_items[row].get("relationship_state") != "inactive"
+        )
         self.crm_contact_tickets_button.setEnabled(bool(self.crm_company_id) and selected)
         self.crm_privacy_button.setEnabled(bool(self.crm_company_id) and selected)
         self.crm_retention_button.setEnabled(bool(self.crm_company_id) and selected)
@@ -7900,6 +7959,53 @@ class EnkyronWindow(QMainWindow):
             isinstance(self.crm_contact_items[row].get("record_version"), int)
             and self.crm_contact_items[row]["record_version"] >= 1
             if selected else False
+        )
+
+    def open_selected_contact_outreach(self):
+        row = self.crm_contacts_table.currentRow()
+        if not self.crm_company_id or not 0 <= row < len(self.crm_contact_items):
+            return
+        self.open_prospect_outreach(
+            self.crm_company_id, self.crm_contact_items[row]["id"]
+        )
+
+    def open_prospect_outreach(self, company_id, contact_id):
+        """Prepare an unsent proposal from the exact registered CRM records."""
+        if self.crm_draft_dialog and self.crm_draft_dialog.isVisible():
+            self.crm_draft_dialog.raise_()
+            QMessageBox.information(
+                self, "Email editor already open",
+                "Finish the existing draft before preparing another email."
+            )
+            return
+        if getattr(self, "_prospect_outreach_pending", False):
+            return
+        self._prospect_outreach_pending = True
+
+        def received(data, error):
+            self._prospect_outreach_pending = False
+            draft = data.get("draft") if isinstance(data, dict) else None
+            if (error or not isinstance(draft, dict)
+                    or not data.get("available")
+                    or draft.get("company_id") != company_id
+                    or draft.get("recipient_contact_id") != contact_id):
+                QMessageBox.warning(
+                    self, "Outreach unavailable",
+                    str(error or "The registered company and contact could not be confirmed.")
+                )
+                return
+            if self.crm_draft_dialog and self.crm_draft_dialog.isVisible():
+                QMessageBox.information(
+                    self, "Email editor already open",
+                    "Finish the existing draft and prepare outreach again."
+                )
+                return
+            self.show_mail_draft_dialog({**draft, "_outreach_proposal": True})
+
+        self.bridge.call(
+            "crm-prepare-outreach",
+            payload={"company_id": company_id, "contact_id": contact_id},
+            callback=received
         )
 
     def open_contact_ticket_links(self):
@@ -19580,6 +19686,11 @@ class EnkyronWindow(QMainWindow):
             "Compose a message, save it locally or send with explicit recipient "
             "confirmation when Resend is configured. Saving never sends."
         )
+        if draft.get("_outreach_proposal"):
+            warning.setText(
+                "Prepared outreach — review the registered recipient, lawful contact "
+                "basis, message and brochure. No email has been sent. Saving never sends."
+            )
         if draft.get("_m03_reply_copy_only"):
             warning.setText(
                 "SEPARATE UNSENT DRAFT: this is a copy of your reply "
@@ -19790,7 +19901,9 @@ class EnkyronWindow(QMainWindow):
             "loaded_body": draft.get("body_text") or "",
             "mailbox_key": draft.get("mailbox_key") or "direction",
             "loaded_mailbox": draft.get("mailbox_key") or "direction",
-            "recipient_contact_id": None,
+            "recipient_contact_id": (
+                draft.get("recipient_contact_id") if draft.get("_outreach_proposal") else None
+            ),
             "original_company_id": draft.get("company_id"),
         }
         self.crm_draft_dialog = dialog
@@ -19804,6 +19917,8 @@ class EnkyronWindow(QMainWindow):
             self.crm_mail_to.textEdited.connect(self.mail_recipient_text_edited)
             self.crm_mail_to_completer.activated[str].connect(self.choose_mail_recipient)
         dialog.show()
+        if draft.get("_outreach_proposal") and not read_only:
+            self._prepare_outreach_brochure(dialog)
         if submitted:
             # A provider submission is not proof of delivery. Resolve the
             # actual Resend event with the existing ACL-scoped, read-only GET.
@@ -21471,8 +21586,17 @@ class EnkyronWindow(QMainWindow):
             self.crm_review_submit = QPushButton("Save to CRM")
             self.crm_review_submit.setObjectName("primary")
             self.crm_review_submit.setEnabled(self.crm_review_choice.count() > 0)
-            self.crm_review_submit.clicked.connect(self.confirm_prospect_link)
+            self.crm_review_submit.clicked.connect(lambda: self.confirm_prospect_link())
             actions.addWidget(self.crm_review_submit)
+            self.crm_review_outreach_submit = QPushButton("Save & prepare outreach…")
+            self.crm_review_outreach_submit.setEnabled(self.crm_review_choice.count() > 0)
+            self.crm_review_outreach_submit.setVisible(
+                not bool(self.crm_invoice_link_return_proposal_id)
+            )
+            self.crm_review_outreach_submit.clicked.connect(
+                lambda: self.confirm_prospect_link(True)
+            )
+            actions.addWidget(self.crm_review_outreach_submit)
             layout.addLayout(actions)
             self.crm_review_id = candidate_id
             self.crm_review_digest = data["source_digest"]
@@ -21481,7 +21605,7 @@ class EnkyronWindow(QMainWindow):
 
         self.bridge.call("crm-prospect-review", candidate_id, callback=received)
 
-    def confirm_prospect_link(self):
+    def confirm_prospect_link(self, prepare_outreach=False):
         dialog = self.crm_review_dialog
         if not dialog or not dialog.isVisible():
             return
@@ -21503,6 +21627,12 @@ class EnkyronWindow(QMainWindow):
                 QMessageBox.warning(dialog, "Contact name required",
                                     "Enter a reviewed contact name or deselect contact creation.")
                 return
+        if prepare_outreach and (not contact or not contact.get("email")):
+            QMessageBox.warning(
+                dialog, "Reviewed contact required",
+                "Select contact creation and enter a professional email before preparing outreach."
+            )
+            return
         answer = QMessageBox.question(
             dialog, "Confirm CRM association",
             "Create or associate this company in Companies & Contacts? "
@@ -21511,6 +21641,7 @@ class EnkyronWindow(QMainWindow):
             + ("Create contact: {} ({})\n".format(
                 contact["full_name"], contact["email"] or "no email recorded")
                 if contact else "No contact will be created.\n")
+            + ("Open an unsent outreach draft after saving. " if prepare_outreach else "")
             + "No email will be sent.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No
@@ -21536,13 +21667,16 @@ class EnkyronWindow(QMainWindow):
         if contact is not None:
             payload["contact"] = contact
         self.crm_review_submit.setEnabled(False)
+        self.crm_review_outreach_submit.setEnabled(False)
 
         def received(data, error):
             if error or not data or not data.get("company_id"):
                 QMessageBox.warning(dialog, "Association refused",
                                     error or "CRM association was not recorded.")
                 self.crm_review_submit.setEnabled(True)
+                self.crm_review_outreach_submit.setEnabled(True)
                 return
+            was_open = dialog.isVisible()
             dialog.accept()
             self.crm_details.setPlainText(
                 "HUMAN-REVIEWED ASSOCIATION SAVED\n"
@@ -21571,6 +21705,8 @@ class EnkyronWindow(QMainWindow):
                         "Select the commercial proposal again to refresh its "
                         "invoice preparation checklist."
                     )
+            elif prepare_outreach and was_open and data.get("contact_id"):
+                self.open_prospect_outreach(data["company_id"], data["contact_id"])
 
         self.bridge.call("crm-prospect-link", payload=payload, callback=received)
 
