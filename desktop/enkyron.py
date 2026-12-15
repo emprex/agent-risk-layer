@@ -321,6 +321,13 @@ class DesktopBridge:
             if callback:
                 callback(None, "ENKYRON is closing")
             return
+        if action == "crm-prospect-research" and (
+                os.environ.get("ENKYRON_UX_PREVIEW_READ_ONLY") == "1"
+                or os.environ.get("ENKYRON_UAT_DATABASE") is not None
+                or os.environ.get("ENKYRON_UAT_GUARD") is not None):
+            if callback:
+                callback(None, "External website research is disabled in synthetic UAT.")
+            return
         # Synthetic UX preview is not a laboratory execution environment.
         # This gate runs BEFORE QProcess creation, including the direct Python
         # pilot bridge that does not pass through the Node UAT allowlist.
@@ -353,6 +360,12 @@ class DesktopBridge:
             module = ("desktop.enkyron_operator_state" if action == "operator-state"
                       else "desktop.enkyron_evidence")
             process.setArguments(["-m", module])
+        elif action == "crm-prospect-research":
+            # Isolated standard-library reader: no CRM or mail service imports.
+            process.setProgram(sys.executable)
+            process.setArguments([
+                "-I", "-B", str(ROOT / "desktop" / "enkyron_prospect_research.py"), arg
+            ])
         elif action in ("test-import-preview", "test-import-record"):
             process.setProgram("node")
             process.setArguments([
@@ -435,7 +448,7 @@ class DesktopBridge:
         # return a structured refusal before the Qt supervisor terminates it.
         timer.start(195000 if action == "control-batch-advice" else 120000 if action == "t05-read" else 95000 if action in ("control-batch-preview", "control-batch-save", "pilot-lab-run", "pilot-lab-handoff", "operator-state", "assessment-link", "control-queue", "control-detail", "control-applicability-save", "source-review", "static-candidate-collect", "static-candidate-record", "batch-source-replay", "static-batch-preview", "static-batch-commit", "master-init-preview", "master-init-record") else
                     60000 if action in ("evidence-summary", "evidence-pack", "mail-attachment-quarantine", "mail-attachment-preview") else
-                    45000 if action in ("assessment-report-open", "crm-csv-import-commit", "mail-local-sync", "mail-local-sync-bodies", "mail-attachment-binary", "mail-thread-conversation") else
+                    45000 if action in ("crm-prospect-research", "assessment-report-open", "crm-csv-import-commit", "mail-local-sync", "mail-local-sync-bodies", "mail-attachment-binary", "mail-thread-conversation") else
                     15000)
 
 
@@ -21276,11 +21289,89 @@ class EnkyronWindow(QMainWindow):
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setWidget(form_widget)
+            research_button = QPushButton("Research company")
+            research_button.setToolTip("Read public HTTPS pages on the selected website. No CRM or email action.")
+            layout.addWidget(research_button)
+            research_result = QPlainTextEdit()
+            research_result.setReadOnly(True)
+            research_result.setMaximumHeight(150)
+            research_result.setPlaceholderText(
+                "Public website results, source URLs and verification status appear here."
+            )
+            form.insertRow(0, "Public research", research_result)
             layout.addWidget(scroll, 1)
             self.crm_review_check = QCheckBox(
                 "I have reviewed the source, company mapping and any contact entered."
             )
             layout.addWidget(self.crm_review_check)
+
+            def research_company():
+                requested_website = candidate_website.text().strip()
+                if not requested_website:
+                    QMessageBox.warning(dialog, "Website required",
+                                        "Enter the public HTTPS website to research.")
+                    return
+                research_button.setEnabled(False)
+                research_result.setPlainText("Reading public website pages…")
+
+                def research_received(result, error):
+                    if self.crm_review_dialog is not dialog or not dialog.isVisible():
+                        return
+                    research_button.setEnabled(True)
+                    if error or not isinstance(result, dict):
+                        research_result.setPlainText(error or "Research unavailable.")
+                        return
+                    if candidate_website.text().strip() != requested_website:
+                        research_result.setPlainText(
+                            "Website changed during research. Run research again."
+                        )
+                        return
+                    candidates = result.get("candidates") or {}
+                    lines = [
+                        "PUBLISHED CANDIDATES — NOT INDEPENDENTLY VERIFIED",
+                        "Retrieved: " + str(result.get("retrieved_at") or "Unknown"),
+                    ]
+                    for field, item in candidates.items():
+                        lines.append("{}: {}\n  Source: {}".format(
+                            field.replace("_", " ").capitalize(),
+                            item.get("value", ""), item.get("source", "")
+                        ))
+                    for field in result.get("conflicts", []):
+                        lines.append("Conflicting values — not prefilled: " + field)
+                    for url in result.get("sources", []):
+                        lines.append("Read: " + url)
+                    for url in result.get("unavailable_pages", []):
+                        lines.append("Unavailable: " + url)
+                    if not candidates:
+                        lines.append("No unambiguous structured information found.")
+                    lines.append("Review all proposals. Unknown fields remain blank.")
+                    research_result.setPlainText("\n".join(lines))
+                    changed = False
+                    if (self.crm_review_choice.currentData() or {}).get("mode") == "create":
+                        for key, field in self.crm_review_company_fields.items():
+                            item = candidates.get(key) or {}
+                            if not field.text().strip() and item.get("value"):
+                                field.setText(item["value"])
+                                changed = True
+                    contact_fields = self.crm_review_contact_fields
+                    # A shared mailbox must not be attached to a named buyer.
+                    general = candidates.get("general_email") or {}
+                    if general.get("value") and not any(
+                            field.text().strip() for field in contact_fields.values()):
+                        contact_fields["full_name"].setText("General Enquiries")
+                        contact_fields["job_title"].setText("General Enquiries")
+                        contact_fields["email"].setText(general["value"])
+                        phone = candidates.get("general_phone") or {}
+                        if phone.get("value"):
+                            contact_fields["phone"].setText(phone["value"])
+                        changed = True
+                    if changed:
+                        self.crm_review_check.setChecked(False)
+
+                self.bridge.call("crm-prospect-research", requested_website,
+                                 callback=research_received)
+
+            research_button.clicked.connect(research_company)
             actions = QHBoxLayout()
             cancel = QPushButton("Cancel")
             cancel.clicked.connect(dialog.reject)
