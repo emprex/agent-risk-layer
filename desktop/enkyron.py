@@ -20580,11 +20580,69 @@ class EnkyronWindow(QMainWindow):
             "draft_id": draft_id, "expected_revision": revision,
         }, callback=received)
 
+    def refresh_mail_send_readiness(self, dialog, mailbox):
+        """Check actual local configuration when the Mail page has not loaded."""
+        if getattr(dialog, "_mail_send_status_pending", False):
+            return
+        dialog._mail_send_status_pending = True
+        self.crm_mail_send.setEnabled(False)
+
+        def received(data, error):
+            dialog._mail_send_status_pending = False
+            if self.crm_draft_dialog is not dialog or not dialog.isVisible():
+                return
+            self.crm_mail_send.setEnabled(True)
+            if self.crm_mail_from.currentData() != mailbox:
+                QMessageBox.information(
+                    dialog, "Sender changed",
+                    "Review the current sender and click Send email again."
+                )
+                return
+            if error or not isinstance(data, dict):
+                QMessageBox.warning(
+                    dialog, "Email connection unavailable",
+                    "Could not read the local mail configuration. "
+                    "Your draft remains unsent. Save it or retry the connection check."
+                )
+                return
+            if data.get("schema_ready") is not True:
+                QMessageBox.warning(
+                    dialog, "Mail database update required",
+                    "The mail database is not ready. Your draft remains unsent."
+                )
+                return
+            if data.get("provider_configured") is not True:
+                QMessageBox.information(
+                    dialog, "Resend connection needed",
+                    "The local Resend configuration could not be loaded. "
+                    "Your draft remains unsent."
+                )
+                return
+            mailboxes = data.get("mailboxes")
+            if not isinstance(mailboxes, list) or not any(
+                    isinstance(item, dict) and item.get("key") == mailbox
+                    and item.get("can_send") is True for item in mailboxes):
+                QMessageBox.warning(
+                    dialog, "Mailbox permission unavailable",
+                    "Sending is not permitted from the selected mailbox. "
+                    "Your draft remains unsent."
+                )
+                return
+            # This is only UI readiness, not an authorization token. The
+            # backend independently rechecks permission, config and exact draft.
+            # Do not mark the Mail page loaded or start inbox polling here.
+            self.mail_provider_ready = True
+            self.request_mail_send()
+
+        self.bridge.call("mail-status", callback=received)
+
     def request_mail_send(self):
         """Human-approved send of the exact saved draft revision."""
         dialog = self.crm_draft_dialog
         ctx = self.crm_draft_context or {}
-        if not dialog or not dialog.isVisible() or ctx.get("mail_state") == "external_send_reported":
+        if (not dialog or not dialog.isVisible()
+                or ctx.get("mail_state") != "draft"
+                or getattr(dialog, "_mail_send_status_pending", False)):
             return
         try:
             groups = self._m03_mail_groups()
@@ -20608,8 +20666,7 @@ class EnkyronWindow(QMainWindow):
                     "Enter To, Subject and Body before reviewing this email.")
                 return
             if not self.mail_provider_ready:
-                QMessageBox.information(dialog, "Resend connection needed",
-                    "Configure Resend before requesting a professional send.")
+                self.refresh_mail_send_readiness(dialog, self.crm_mail_from.currentData())
                 return
             self.crm_mail_send.setEnabled(False)
             self.save_mail_draft(send_after=True)
@@ -20631,9 +20688,7 @@ class EnkyronWindow(QMainWindow):
                 "Enter one valid recipient, a subject and a message body.")
             return
         if not self.mail_provider_ready:
-            QMessageBox.information(dialog, "Resend connection needed",
-                "You can save the draft now. Sending requires the "
-                "professional Resend connection to be provisioned.")
+            self.refresh_mail_send_readiness(dialog, mailbox)
             return
         sender = ("guillaume.strohecker@agentrisklayer.com"
                   if mailbox=="direction" else "support@agentrisklayer.com")

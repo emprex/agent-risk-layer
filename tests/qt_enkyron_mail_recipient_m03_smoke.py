@@ -141,6 +141,60 @@ class M03RecipientComposerSmoke(unittest.TestCase):
         info.assert_called_once()
         bridge.assert_not_called()
 
+    def prepare_cold_send(self):
+        self.window.crm_mail_to.setText("one@example.com")
+        self.window.crm_mail_subject.setText("Synthetic CRM outreach")
+        self.window.crm_mail_body.setPlainText("Unsent text.")
+        self.window.mail_provider_ready = False
+        self.window.mail_status_loaded = False
+        self.window.crm_mail_from.setCurrentIndex(
+            self.window.crm_mail_from.findData("direction")
+        )
+
+    def test_cold_crm_send_checks_status_then_requires_confirmation(self):
+        self.prepare_cold_send()
+        with patch.object(DesktopBridge, "call") as bridge, \
+             patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.No) as confirm, \
+             patch.object(self.window, "save_mail_draft") as save:
+            self.window.request_mail_send()
+            self.window.request_mail_send()
+            bridge.assert_called_once()
+            self.assertEqual(bridge.call_args.args[0], "mail-status")
+            self.assertFalse(self.window.crm_mail_send.isEnabled())
+            confirm.assert_not_called()
+            bridge.call_args.kwargs["callback"]({
+                "schema_ready": True, "provider_configured": True,
+                "mailboxes": [{"key": "direction", "can_send": True}]
+            }, None)
+            confirm.assert_called_once()
+            save.assert_not_called()
+            bridge.assert_called_once()
+            self.assertTrue(self.window.crm_mail_send.isEnabled())
+            self.assertTrue(self.window.mail_provider_ready)
+            self.assertFalse(self.window.mail_status_loaded)
+
+    def test_cold_crm_send_denied_configuration_or_permission(self):
+        self.prepare_cold_send()
+        for response, error in (
+                (None, "Local service failed"),
+                ({"schema_ready": False}, None),
+                ({"schema_ready": True, "provider_configured": False}, None),
+                ({"schema_ready": True, "provider_configured": True,
+                  "mailboxes": [{"key": "direction", "can_send": False}]}, None)):
+            with patch.object(DesktopBridge, "call") as bridge, \
+                 patch.object(QMessageBox, "warning"), \
+                 patch.object(QMessageBox, "information"), \
+                 patch.object(QMessageBox, "question") as confirm, \
+                 patch.object(self.window, "save_mail_draft") as save:
+                self.window.request_mail_send()
+                bridge.assert_called_once()
+                bridge.call_args.kwargs["callback"](response, error)
+                confirm.assert_not_called()
+                save.assert_not_called()
+                self.assertFalse(self.window.mail_provider_ready)
+                self.assertTrue(self.window.crm_mail_send.isEnabled())
+
     def test_unsaved_cc_is_protected(self):
         self.window.crm_mail_cc.setText(
             "manager@example.com"
