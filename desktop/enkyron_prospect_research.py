@@ -324,6 +324,18 @@ def text_candidates(html, kind, site=None):
     results = []
     for index, block in enumerate(parser.blocks):
         if kind in ("legal", "terms", "privacy"):
+            # Contract introductions identify the provider even without a label.
+            # Require both a contractual predicate and an explicit corporate suffix
+            # followed by a definition or jurisdiction; never scan arbitrary mentions.
+            contract = re.search(
+                r"^(?:these\s+(?:customer\s+)?terms(?:\s+and\s+conditions|\s+of\s+(?:use|service))?|this\s+agreement)\b.{0,400}?\bbetween\s+(?:you|customer(?:\s*\([^)]{1,120}\))?)\s+and\s+"
+                r"([A-Za-zÀ-ž0-9][A-Za-zÀ-ž0-9 &,'’-]{1,140}?\s+(?:Inc\.?|LLC|Ltd\.?|Limited|Corporation|Corp\.?|GmbH|SAS|PLC))"
+                r"(?=\s*(?:,\s+(?:a|an)\s+|\(\s*[“\"']))",
+                block, re.I)
+            if contract:
+                value = clean(contract.group(1), 160)
+                if value:
+                    results.append(("legal_name", value, 160))
             # Explicit legal operator statements, not arbitrary company mentions.
             identity = re.match(r"^(?:this (?:website|service|platform) is operated by|(?:website|service|platform) operator\s*:|legal entity\s*:|contracting entity\s*:)\s+([A-Za-zÀ-ž0-9][A-Za-zÀ-ž0-9 &,'().-]{1,155}?)(?=\s+(?:with|registered|located|having|whose|and having)\b|[.;]\s|$)", block, re.I)
             if identity:
@@ -527,6 +539,16 @@ def research(raw, fetch=fetch_html, discover=None):
     contact_options = [{"value": email, "source": source,
                         "role_hint": email.split("@", 1)[0].lower()}
                        for email, source in values.get("general_email", {}).items()]
+    # Case and terminal punctuation alone do not constitute different entities.
+    # Retain the original published spelling, preferring mixed case when available.
+    if "legal_name" in values:
+        normalized = {}
+        for value, source in values["legal_name"].items():
+            key = value.casefold().rstrip(". ")
+            previous = normalized.get(key)
+            if previous is None or (previous[0].isupper() and not value.isupper()):
+                normalized[key] = (value, source)
+        values["legal_name"] = dict(normalized.values())
     candidates = {field: {"value": next(iter(items)), "source": next(iter(items.values())),
                            "status": "published_candidate"}
                   for field, items in values.items() if len(items) == 1}
