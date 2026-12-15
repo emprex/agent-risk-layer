@@ -249,6 +249,27 @@ async function sentConversation(pool,actor,input){
   const account=mailbox(row.mailbox_key);
   await permission(pool,key,account);
   const correspondent=address(row.recipient_email);
+  // A native reply may have an exact durable filing link even when the
+  // conversation has returned to Inbox. Do not depend on subject guessing.
+  try{
+    const linked=(await pool.query(
+      "SELECT thread_id FROM enkyron_mail_local_events WHERE workspace_key=$1 "+
+      "AND mailbox_key=$2 AND event_kind='thread_moved' "+
+      "AND detail->>'trigger'='reply_accepted' AND detail->>'draft_id'=$3 "+
+      "AND detail->>'provider_message_id'=$4 ORDER BY occurred_at DESC,id DESC LIMIT 1",
+      [key,account,draftId,row.provider_message_id])).rows[0];
+    if(linked&&UUID.test(String(linked.thread_id||''))){
+      const result=await inboxConversation(pool,actor,{mailbox:account,thread_id:linked.thread_id});
+      const items=Array.isArray(result.items)?result.items:[];
+      if(items.length){
+        const combined=items.some(item=>item.id===row.provider_message_id)
+          ?items:[...items,sentCard(row,account)];
+        return {...result,linked:true,mailbox:account,thread_id:linked.thread_id,items:chronological(combined)};
+      }
+    }
+  }catch{
+    // Preserve independent saved-send preview if conversation lookup fails.
+  }
   if(!correspondent||!topic(row.subject))
     return {linked:false,items:[]};
 

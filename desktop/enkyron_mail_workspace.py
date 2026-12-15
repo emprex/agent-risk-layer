@@ -1544,10 +1544,22 @@ class MailInboxView(QWidget):
         self.items = list(records[:200])
         self._has_more = bool(more or len(records) > 200)
         self.thread_list.blockSignals(True)
+        # Suppress a submission only if its exact replacement conversation
+        # is actually present in this folder and mailbox projection.
+        visible_threads = set()
+        if kind == "sent" and isinstance(conversations, list):
+            for record in conversations[:200]:
+                if not isinstance(record, dict):
+                    continue
+                account, thread = record.get("mailbox"), record.get("id")
+                if (account in self._mailboxes and isinstance(thread, str)
+                        and _MAIL_UUID.fullmatch(thread)
+                        and self.selected_mailbox in ("all", account)):
+                    visible_threads.add((account, thread))
         for index, record in enumerate(self.items):
             if not isinstance(record, dict):
                 continue
-            if kind == "sent" and isinstance(conversations, list) and record.get("reply_thread_id"):
+            if kind == "sent" and (record.get("mailbox_key"), record.get("reply_thread_id")) in visible_threads:
                 continue
             account = record.get("mailbox_key")
             # Do not attribute a draft with missing account metadata to an account.
