@@ -2,7 +2,6 @@
 import http.client
 import ipaddress
 import json
-import os
 import re
 import socket
 import ssl
@@ -323,61 +322,11 @@ def activity_snippets(html, descriptions):
                               if 20 <= len(b) <= 500 and "@" not in b))[:3]
 
 
-def search_public_pages(site, key, request=None):
-    """One bounded basic search. Results are discovery hints, not extracted facts."""
-    if not key:
-        return [], "Web search not configured"
-    if not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", key):
-        return [], "Web search credential invalid"
-    if not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,63}", site):
-        return [], "Invalid search domain"
-    payload = {"query": "site:" + site + " company legal terms contact about API",
-               "search_depth": "basic", "auto_parameters": False,
-               "max_results": 8, "include_answer": False,
-               "include_raw_content": False, "include_images": False}
-    def send():
-        host = "api.tavily.com"
-        conn = PublicHTTPS(host, public_addresses(host)[0])
-        try:
-            conn.request("POST", "/search", body=json.dumps(payload).encode("utf-8"),
-                         headers={"Authorization": "Bearer " + key,
-                                  "Content-Type": "application/json",
-                                  "Accept": "application/json",
-                                  "Accept-Encoding": "identity"})
-            with conn.getresponse() as response:
-                if response.status != 200 or response.getheader("Content-Encoding", "identity").lower() != "identity":
-                    raise ValueError("Search unavailable")
-                data = response.read(1024 * 1024 + 1)
-                if len(data) > 1024 * 1024:
-                    raise ValueError("Search response too large")
-                return json.loads(data)
-        finally:
-            conn.close()
-    try:
-        data = request(payload) if request else send()
-        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
-            raise ValueError("Invalid results")
-        urls = []
-        for item in data["results"][:8]:
-            if not isinstance(item, dict):
-                continue
-            try:
-                url = public_url(item.get("url"), site)
-            except (ValueError, TypeError):
-                continue
-            if page_kind(url) and url not in urls:
-                urls.append(url)
-        return urls, "Web search completed; result URLs require direct retrieval"
-    except (ValueError, OSError, http.client.HTTPException, RecursionError):
-        return [], "Web search unavailable; direct research continues"
-
-
-def research(raw, fetch=fetch_html, search=None):
+def research(raw, fetch=fetch_html):
     first = public_url(raw)
     site = site_key(urlsplit(first).hostname)
     root = "https://" + urlsplit(first).hostname + "/"
-    search_urls, search_status = search(site) if search else ([], "Web search not requested")
-    pending = list(dict.fromkeys([root, first, *search_urls]))
+    pending = list(dict.fromkeys([root, first]))
     seen = set()
     values = {}
     home_descriptions = {}
@@ -474,16 +423,13 @@ def research(raw, fetch=fetch_html, search=None):
     return {"website": first, "sources": sources, "unavailable_pages": errors,
             "candidates": candidates, "conflicts": [k for k, v in values.items() if len(v) > 1],
             "activity_evidence": activity_evidence,
-            "web_search_status": search_status,
-            "web_search_candidates": search_urls,
             "retrieved_at": datetime.now(timezone.utc).isoformat(),
             "notice": "Published candidates only; not independently verified. No CRM or email action performed."}
 
 
 if __name__ == "__main__":
     try:
-        result = research(sys.argv[1], search=lambda site: search_public_pages(
-            site, os.environ.get("ENKYRON_TAVILY_API_KEY", "")))
+        result = research(sys.argv[1])
         print(json.dumps({"ok": True, "result": result}, ensure_ascii=False))
     except (IndexError, ValueError, OSError):
         print(json.dumps({"ok": False, "error": "Research requires an accessible public HTTPS website."}))

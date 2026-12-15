@@ -21783,10 +21783,6 @@ class EnkyronWindow(QMainWindow):
                         ))
                     for field in result.get("conflicts", []):
                         lines.append("Conflicting values — not prefilled: " + field)
-                    if result.get("web_search_status"):
-                        lines.append(str(result["web_search_status"]))
-                    for url in result.get("web_search_candidates", []):
-                        lines.append("Web search candidate: " + url)
                     for url in result.get("sources", []):
                         lines.append("Read: " + url)
                     for url in result.get("unavailable_pages", []):
