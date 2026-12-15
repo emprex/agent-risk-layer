@@ -1,9 +1,10 @@
 """Standalone sent-mail viewer: movable, read-only, no resend."""
 import os
 import unittest
+from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QDialog, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QDialog, QPlainTextEdit, QPushButton, QMessageBox
 from desktop.enkyron import EnkyronWindow, DesktopBridge
 
 class MailViewerSmoke(unittest.TestCase):
@@ -15,7 +16,7 @@ class MailViewerSmoke(unittest.TestCase):
         old=DesktopBridge.call
         calls=[]
         DesktopBridge.call=lambda _self,action,arg="",payload=None,callback=None:(
-            calls.append((action,arg,payload))
+            calls.append((action,arg,payload,callback))
         )
         window=None
         try:
@@ -47,6 +48,38 @@ class MailViewerSmoke(unittest.TestCase):
             self.assertIn("Resend",dialog.windowTitle())
             self.assertTrue(dialog.findChild(type(window.crm_mail_company_label),
                 "enkyronSubmittedMailReceipt"))
+            self.assertNotIn("mail-send-draft",[x[0] for x in calls])
+            schedule = dialog.findChild(QPushButton, "enkyronSubmittedOutreachFollowup")
+            self.assertIsNotNone(schedule)
+            self.assertTrue(schedule.isVisible())
+            schedule.click()
+            schedule.click()  # a pending preview must not start twice
+            previews = [x for x in calls if x[0] == "crm-outreach-followup"]
+            self.assertEqual(len(previews), 1)
+            self.assertEqual(previews[0][2], {
+                "draft_id": "11111111-2222-4333-8444-555555555555",
+                "confirmed": False,
+            })
+            with patch("desktop.enkyron.QMessageBox.information") as info:
+                previews[0][3]({"available": False,
+                                "reason": "accepted_company_send_not_found"}, None)
+                self.assertTrue(info.called)
+                self.assertIn("accepted_company_send_not_found", info.call_args.args[2])
+            schedule.click()
+            previews = [x for x in calls if x[0] == "crm-outreach-followup"]
+            self.assertEqual(len(previews), 2)
+            with patch("desktop.enkyron.QMessageBox.exec",
+                       return_value=QMessageBox.StandardButton.No):
+                previews[-1][3]({
+                    "available": True, "expected_sha256": "a" * 64,
+                    "proposal": {
+                        "draft_id": "11111111-2222-4333-8444-555555555555",
+                        "company_id": "22222222-3333-4444-8555-666666666666",
+                        "company_name": "Zeus AI", "recipient_email": "sam@get-zeus.com",
+                        "due_date": "2026-12-22", "action_text": "Review whether a reply arrived."
+                    }
+                }, None)
+            self.assertEqual(len([x for x in calls if x[0] == "crm-outreach-followup"]), 2)
             self.assertNotIn("mail-send-draft",[x[0] for x in calls])
             window.close()
             self.assertFalse(dialog.isVisible())

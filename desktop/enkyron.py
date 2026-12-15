@@ -19878,6 +19878,24 @@ class EnkyronWindow(QMainWindow):
         self.crm_mail_send.setVisible(not read_only)
         self.crm_mail_send.clicked.connect(self.request_mail_send)
         buttons.addWidget(self.crm_mail_send)
+        if (submitted and outcome == "accepted" and draft.get("company_id")
+                and draft.get("mailbox_key") == "direction"
+                and isinstance(draft.get("id"), str)
+                and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}",
+                                 draft["id"], re.I)):
+            schedule = QPushButton("Schedule follow-up · J+7…")
+            schedule.setObjectName("enkyronSubmittedOutreachFollowup")
+            schedule.setToolTip(
+                "Review a local CRM reminder from this recorded send. Never sends email."
+            )
+            schedule.clicked.connect(
+                lambda _checked=False, ident=draft["id"]:
+                self.offer_accepted_outreach_followup(
+                    ident, "Resend accepted this recorded email.",
+                    parent=dialog
+                )
+            )
+            buttons.addWidget(schedule)
         if existing and not read_only:
             report_button = QPushButton("Record external send…")
             report_button.setObjectName("crmMailManualSend")
@@ -20700,32 +20718,52 @@ class EnkyronWindow(QMainWindow):
             notice = str(result.get("notice") or
                          "Resend accepted the message. Delivery is not confirmed.")
             followup = result.get("followup")
-            if (draft_id and isinstance(followup, dict)
-                    and followup.get("updated") is False):
+            if draft_id and not (
+                    isinstance(followup, dict) and followup.get("updated") is True):
                 self.offer_accepted_outreach_followup(draft_id, notice)
             else:
                 QMessageBox.information(self, "Resend send result", notice)
 
-    def offer_accepted_outreach_followup(self, draft_id, send_notice):
-        """Propose a dated CRM reminder, never another outbound email."""
+    def offer_accepted_outreach_followup(self, draft_id, send_notice, parent=None):
+        """Recover or propose a dated CRM reminder, never another outbound email."""
+        pending = getattr(self, "_outreach_followup_pending_ids", None)
+        if pending is None:
+            pending = self._outreach_followup_pending_ids = set()
+        if draft_id in pending:
+            return
+        pending.add(draft_id)
+        owner = parent or self
+
         def received(data, error):
+            if parent is not None and not parent.isVisible():
+                pending.discard(draft_id)
+                return
             if error or not isinstance(data, dict):
+                pending.discard(draft_id)
                 QMessageBox.information(
-                    self, "Resend send result",
+                    owner, "Follow-up unavailable",
                     send_notice + "\n\nCompany reminder could not be prepared. "
                     "Review company follow-ups manually. Do not resend the email."
+                    + ("\n\nDetails: " + str(error)[:300] if error else "")
                 )
                 return
             if not data.get("available"):
+                pending.discard(draft_id)
                 reason = data.get("reason")
                 extra = {
-                    "existing_opportunity_preserved": "Existing opportunity preserved.",
-                    "existing_followup_preserved": "Existing company follow-up preserved.",
-                    "contact_no_longer_eligible": "No reminder proposed: contact no longer eligible.",
-                }.get(reason, "")
+                    "accepted_company_send_not_found": "No matching accepted send and company record found.",
+                    "not_eligible_single_prospect_send": "This is not an eligible single-recipient prospect email.",
+                    "existing_opportunity_preserved": "Existing opportunity preserved. Check its next action and date.",
+                    "existing_followup_preserved": "Existing company follow-up preserved. Check the company follow-up history.",
+                    "contact_no_longer_eligible": "No reminder proposed: contact missing, ambiguous, inactive or opted out.",
+                    "invalid_send_time": "The recorded acceptance time is invalid.",
+                    "invalid_due_date": "The calculated reminder date is invalid.",
+                    "send_changed": "The recorded send changed during review.",
+                    "proposal_changed": "The reminder proposal changed.",
+                }.get(reason, "The reminder is not available for this recorded send.")
                 QMessageBox.information(
-                    self, "Resend send result",
-                    send_notice + ("\n\n" + extra if extra else "")
+                    owner, "Follow-up unavailable",
+                    send_notice + "\n\n" + extra + "\nReason: " + str(reason or "unknown")[:120]
                 )
                 return
             proposal = data.get("proposal")
@@ -20736,13 +20774,14 @@ class EnkyronWindow(QMainWindow):
                     or not all(isinstance(proposal.get(k), str) and proposal[k]
                                for k in ("company_id", "company_name", "recipient_email",
                                          "due_date", "action_text"))):
+                pending.discard(draft_id)
                 QMessageBox.information(
-                    self, "Resend send result",
+                    owner, "Follow-up unavailable",
                     send_notice + "\n\nInvalid reminder proposal. Review manually."
                 )
                 return
             company_id = proposal["company_id"]
-            prompt = QMessageBox(self)
+            prompt = QMessageBox(owner)
             prompt.setWindowTitle("Schedule follow-up · J+7")
             prompt.setTextFormat(Qt.TextFormat.PlainText)
             prompt.setText(
@@ -20758,14 +20797,16 @@ class EnkyronWindow(QMainWindow):
             )
             prompt.setDefaultButton(QMessageBox.StandardButton.No)
             if prompt.exec() != QMessageBox.StandardButton.Yes:
+                pending.discard(draft_id)
                 return
 
             def saved(result, save_error):
+                pending.discard(draft_id)
                 if (save_error or not isinstance(result, dict)
                         or not result.get("available") or not result.get("id")
                         or result.get("company_id") != company_id):
                     QMessageBox.warning(
-                        self, "Follow-up not confirmed",
+                        owner, "Follow-up not confirmed",
                         "The email has already been accepted. Review company "
                         "follow-ups before creating another reminder. Do not resend."
                     )
@@ -20779,7 +20820,7 @@ class EnkyronWindow(QMainWindow):
                         and self.crm_dossier_company_id == company_id):
                     self.refresh_company_dossier()
                 QMessageBox.information(
-                    self, "Company follow-up scheduled",
+                    owner, "Company follow-up scheduled",
                     "Local reminder saved for {}. No additional email was sent."
                     .format(result.get("due_date") or proposal["due_date"])
                 )
