@@ -7,12 +7,15 @@ import socket
 import ssl
 import sys
 import unicodedata
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PAGES = 6
+MAX_SITEMAPS = 3
+MAX_SITEMAP_URLS = 24
 GENERIC = re.compile(r"(?:info|hello|contact|sales|enquiries|inquiries|business|support)@([a-z0-9.-]+\.[a-z]{2,})", re.I)
 ORG_TYPES = {"Organization", "Corporation", "LocalBusiness", "SoftwareCompany"}
 PAGE_SLUGS = {
@@ -93,14 +96,14 @@ class PublicHTTPS(http.client.HTTPSConnection):
             raise
 
 
-def fetch_html(url, site):
+def fetch_document(url, site, content_types):
     # Resolve and pin the validated IPv4 address; never follow off-site redirects.
     for _ in range(3):
         url = public_url(url, site)
         p = urlsplit(url)
         conn = PublicHTTPS(p.hostname, public_addresses(p.hostname)[0])
         try:
-            conn.request("GET", p.path, headers={"Accept": "text/html,application/xhtml+xml",
+            conn.request("GET", p.path, headers={"Accept": ", ".join(content_types),
                          "User-Agent": "ENKYRON-Public-Research/1.0", "Accept-Encoding": "identity"})
             with conn.getresponse() as response:
                 if response.status in (301, 302, 303, 307, 308):
@@ -109,8 +112,8 @@ def fetch_html(url, site):
                         raise ValueError("Redirect without location")
                     url = public_url(urljoin(url, location), site)
                     continue
-                if response.status != 200 or response.headers.get_content_type() not in ("text/html", "application/xhtml+xml"):
-                    raise ValueError("Public HTML page unavailable")
+                if response.status != 200 or response.headers.get_content_type() not in content_types:
+                    raise ValueError("Public document unavailable")
                 if response.getheader("Content-Encoding", "identity").lower() != "identity":
                     raise ValueError("Compressed response refused")
                 data = response.read(MAX_BYTES + 1)
@@ -120,6 +123,61 @@ def fetch_html(url, site):
         finally:
             conn.close()
     raise ValueError("Redirect limit reached")
+
+
+def fetch_html(url, site):
+    return fetch_document(url, site, ("text/html", "application/xhtml+xml"))
+
+
+def fetch_sitemap(url, site):
+    return fetch_document(url, site, ("application/xml", "text/xml"))
+
+
+def sitemap_candidates(root, site, fetch=fetch_sitemap):
+    """Discover same-site HTML candidates; never treat XML as evidence."""
+    pending = [urljoin(root, "/sitemap.xml")]
+    seen = set()
+    candidates = set()
+    ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+    while pending and len(seen) < MAX_SITEMAPS:
+        url = pending.pop(0)
+        if url in seen:
+            continue
+        seen.add(url)
+        try:
+            final, xml = fetch(url, site)
+            public_url(final, site)
+            # Reject DTD/entity declarations before parsing untrusted XML.
+            if not isinstance(xml, str) or len(xml.encode("utf-8")) > MAX_BYTES:
+                continue
+            if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", xml, re.I) or "\x00" in xml:
+                continue
+            tree = ET.fromstring(xml)
+            if tree.tag in (ns + "urlset", "urlset"):
+                child = ns + "url" if tree.tag.startswith(ns) else "url"
+                is_index = False
+            elif tree.tag in (ns + "sitemapindex", "sitemapindex"):
+                child = ns + "sitemap" if tree.tag.startswith(ns) else "sitemap"
+                is_index = True
+            else:
+                continue
+            loc = ns + "loc" if tree.tag.startswith(ns) else "loc"
+            for item in tree.iterfind(child):
+                try:
+                    target = public_url(item.findtext(loc), site)
+                except (ValueError, TypeError):
+                    continue
+                if is_index:
+                    if (urlsplit(target).path.lower().endswith(".xml")
+                            and target not in seen and target not in pending
+                            and len(pending) < MAX_SITEMAPS):
+                        pending.append(target)
+                elif page_kind(target):
+                    candidates.add(target)
+        except (OSError, ValueError, http.client.HTTPException, ET.ParseError, RecursionError):
+            continue
+    order = ("legal", "contact", "about", "privacy", "terms")
+    return sorted(candidates, key=lambda url: (order.index(page_kind(url)), url))[:MAX_SITEMAP_URLS]
 
 
 def clean(value, limit):
@@ -322,11 +380,14 @@ def activity_snippets(html, descriptions):
                               if 20 <= len(b) <= 500 and "@" not in b))[:3]
 
 
-def research(raw, fetch=fetch_html):
+def research(raw, fetch=fetch_html, discover=None):
     first = public_url(raw)
     site = site_key(urlsplit(first).hostname)
     root = "https://" + urlsplit(first).hostname + "/"
-    pending = list(dict.fromkeys([root, first]))
+    # Custom fixture fetchers stay network-free unless discovery is injected.
+    if discover is None:
+        discover = sitemap_candidates if fetch is fetch_html else lambda root, site: []
+    pending = list(dict.fromkeys([root, first, *discover(root, site)]))
     seen = set()
     values = {}
     home_descriptions = {}
