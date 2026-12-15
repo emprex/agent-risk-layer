@@ -317,8 +317,8 @@ def text_candidates(html, kind, site=None):
     parser.flush()
     results = []
     for index, block in enumerate(parser.blocks):
-        if kind in ("legal", "contact", "about", "terms", "privacy"):
-            # Published role mailboxes in prose, never guessed addresses.
+        if kind in ("legal", "terms", "privacy") or (kind == "contact" and re.match(r"^contact\s+", block, re.I)):
+            # Legal prose or explicit contact instructions only; preserve strict contact-card rules.
             for match in re.finditer(r"(?<![\w.+-])(?:info|hello|contact|sales|enquiries|inquiries|business|support|api|partnerships)@[a-z0-9.-]+\.[a-z]{2,63}(?![\w.-])", block, re.I):
                 email = match.group(0)
                 mailbox = GENERIC.fullmatch(email)

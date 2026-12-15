@@ -19,6 +19,10 @@ class PublishedContactTests(unittest.TestCase):
         html = '<p hidden>api@example.com</p><p>jane@example.com</p><p>sales@other.example</p>'
         self.assertFalse(text_candidates(html, "terms", "example.com"))
 
+    def test_prose_does_not_relax_contact_card_or_about_rules(self):
+        self.assertEqual(text_candidates("<p>Learn more at contact@example.com Paris, France</p>", "contact", "example.com"), [])
+        self.assertEqual(text_candidates("<p>contact@example.com Paris, France</p>", "about", "example.com"), [])
+
     def test_conflicting_mailboxes_not_prefilled(self):
         root = "https://example.com/"
         def fetch(url, site):
