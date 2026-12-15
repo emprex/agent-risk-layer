@@ -21536,11 +21536,8 @@ class EnkyronWindow(QMainWindow):
                 self.crm_review_company_fields[key] = field
                 form.addRow(label, field)
             self.crm_review_choice = QComboBox()
-            selected_id = self.crm_company_id
-            selected = next(
-                (c for c in self.crm_company_items if c.get("id") == selected_id),
-                None
-            ) if selected_id else None
+            if matches or data.get("more_matches"):
+                self.crm_review_choice.addItem("Select a verified company association…", None)
             if not matches and not data.get("more_matches"):
                 self.crm_review_choice.addItem(
                     "Create company in Companies & Contacts",
@@ -21553,15 +21550,7 @@ class EnkyronWindow(QMainWindow):
                     ),
                     {"mode": "existing", "company_id": company["id"]}
                 )
-            if selected and selected_id not in {
-                c.get("id") for c in matches
-            }:
-                self.crm_review_choice.addItem(
-                    "Link selected company: {} · {}".format(
-                        selected.get("name") or "", selected_id
-                    ),
-                    {"mode": "existing", "company_id": selected_id}
-                )
+            # Never carry an unrelated selection over from the CRM workspace.
             form.addRow("Association decision", self.crm_review_choice)
 
             def update_review_fields():

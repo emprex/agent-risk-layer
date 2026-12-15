@@ -41,6 +41,7 @@ COUNTRY_ALIASES = {
     "Japan": ("jp", "japan", "japon"), "South Korea": ("kr", "south korea", "corée du sud"),
     "Brazil": ("br", "brazil", "brésil"), "Israel": ("il", "israel", "israël"),
     "United Arab Emirates": ("ae", "united arab emirates", "émirats arabes unis"),
+    "Georgia": ("ge", "georgia", "géorgie"),
 }
 COUNTRIES = {alias: country for country, aliases in COUNTRY_ALIASES.items() for alias in aliases}
 VISIBLE_COUNTRIES = {alias: country for alias, country in COUNTRIES.items() if len(alias) > 3}
@@ -317,6 +318,13 @@ def text_candidates(html, kind, site=None):
     parser.flush()
     results = []
     for index, block in enumerate(parser.blocks):
+        if kind in ("legal", "terms", "privacy"):
+            # Explicit legal operator statements, not arbitrary company mentions.
+            identity = re.match(r"^(?:this (?:website|service|platform) is operated by|(?:website|service|platform) operator\s*:|legal entity\s*:|contracting entity\s*:)\s+([A-Za-zÀ-ž0-9][A-Za-zÀ-ž0-9 &,'().-]{1,155}?)(?=\s+(?:with|registered|located|having|whose|and having)\b|[.;]\s|$)", block, re.I)
+            if identity:
+                value = clean(identity.group(1).rstrip(" ."), 160)
+                if value:
+                    results.append(("legal_name", value, 160))
         if kind in ("legal", "terms", "privacy") or (kind == "contact" and re.match(r"^contact\s+", block, re.I)):
             # Legal prose or explicit contact instructions only; preserve strict contact-card rules.
             for match in re.finditer(r"(?<![\w.+-])(?:info|hello|contact|sales|enquiries|inquiries|business|support|api|partnerships)@[a-z0-9.-]+\.[a-z]{2,63}(?![\w.-])", block, re.I):
