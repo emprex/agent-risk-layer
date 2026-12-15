@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch
-from desktop.enkyron_prospect_research import public_url, public_addresses, research
+from desktop.enkyron_prospect_research import public_url, public_addresses, research, text_candidates
 
 class ResearchTests(unittest.TestCase):
     def test_url_boundary(self):
@@ -71,5 +71,39 @@ class ResearchTests(unittest.TestCase):
         self.assertNotIn('city', out['candidates'])
         self.assertNotIn('country', out['candidates'])
         self.assertNotIn('legal_name', out['candidates'])
+
+    def test_combined_contact_card_from_operator_diagnostic(self):
+        html = '<div><span>contact@phano.ai</span> <span>Paris, France</span></div>'
+        expected = {('general_email', 'contact@phano.ai', 254),
+                    ('city', 'Paris', 120), ('country', 'France', 90)}
+        self.assertEqual(set(text_candidates(html, 'contact')), expected)
+        self.assertEqual(set(text_candidates(html, 'contact', 'phano.ai')), expected)
+        def fetch(url, site):
+            if url.endswith('/en/contact'):
+                return url, html
+            return url, '<a href="/en/contact">Contact</a>'
+        out = research('https://phano.ai/', fetch)
+        for field, value, _ in expected:
+            self.assertEqual(out['candidates'][field]['value'], value)
+            self.assertEqual(out['candidates'][field]['source'], 'https://phano.ai/en/contact')
+
+    def test_combined_contact_card_rejects_foreign_and_personal_mailboxes(self):
+        for prefix in ('contact@other.example', 'person@example.com', 'Learn more at contact@example.com'):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(text_candidates('<p>'+prefix+' Paris, France</p>', 'contact', 'example.com'), [])
+        self.assertEqual(text_candidates('<div hidden>contact@example.com Paris, France</div>', 'contact', 'example.com'), [])
+        self.assertEqual(text_candidates('<p>contact@example.com Paris, France</p>', 'about', 'example.com'), [])
+
+    def test_combined_contact_card_keeps_location_conflicts(self):
+        def fetch(url, site):
+            if url.endswith('/contact'):
+                return url, '<p>contact@example.com Paris, France</p><p>London, United Kingdom</p>'
+            return url, '<a href="/contact">Contact</a>'
+        out = research('https://example.com/', fetch)
+        self.assertNotIn('city', out['candidates'])
+        self.assertNotIn('country', out['candidates'])
+        self.assertIn('city', out['conflicts'])
+        self.assertIn('country', out['conflicts'])
+        self.assertEqual(out['candidates']['general_email']['value'], 'contact@example.com')
 
 if __name__ == '__main__': unittest.main()

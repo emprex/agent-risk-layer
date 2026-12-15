@@ -245,7 +245,7 @@ LABELS = (
 )
 
 
-def text_candidates(html, kind):
+def text_candidates(html, kind, site=None):
     # Only extract explicit identity/location statements on appropriate pages.
     if kind not in ("legal", "contact", "about"):
         return []
@@ -273,14 +273,23 @@ def text_candidates(html, kind):
             if value:
                 results.append((field, value, limit))
         if kind == "contact":
-            # An explicit standalone city/country on a contact page is a
-            # published contact location, not proof of a registered office.
-            location = re.fullmatch(r"([\wÀ-ÖØ-öø-ÿ .'-]{2,80}),\s*([^,]{4,60})", block)
+            # Contact cards can combine a generic mailbox and a location in
+            # one HTML text block. Only split an explicit mailbox prefix;
+            # never infer a location from arbitrary surrounding prose.
+            location_block = block
+            combined = re.fullmatch(r"(?:e-?mail\s*[:：]\s*)?(\S+@\S+)\s+(.+)", block, re.I)
+            mailbox = GENERIC.fullmatch(combined.group(1)) if combined else None
+            if mailbox and (site is None or site_key(mailbox.group(1).lower()) == site):
+                location_block = combined.group(2)
+            # A published contact location is not proof of a registered office.
+            location = re.fullmatch(r"([\wÀ-ÖØ-öø-ÿ .'-]{2,80}),\s*([^,]{4,60})", location_block)
             if location:
                 city, country = location.groups()
                 normalized = VISIBLE_COUNTRIES.get(country.strip().casefold())
                 if normalized and not any(c.isdigit() for c in city):
                     results.extend([("city", city.strip(), 120), ("country", normalized, 90)])
+                    if location_block != block:
+                        results.append(("general_email", combined.group(1), 254))
             email = re.fullmatch(r"(?:e-?mail\s*[:：]\s*)?(\S+@\S+)", block, re.I)
             if email and GENERIC.fullmatch(email.group(1)):
                 results.append(("general_email", email.group(1), 254))
@@ -351,7 +360,7 @@ def research(raw, fetch=fetch_html):
             for description in page.descriptions:
                 fallback_descriptions.setdefault(description, final)
         try:
-            for field, value, limit in text_candidates(html, page_kind(final) or page_kind(url)):
+            for field, value, limit in text_candidates(html, page_kind(final) or page_kind(url), site):
                 if field == "general_email":
                     page.emails.append(value)
                 else:
