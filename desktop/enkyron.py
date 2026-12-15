@@ -29,9 +29,11 @@ from PySide6.QtWidgets import (
 if __package__:
     from .enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing
     from .enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
+    from .enkyron_prospect_discovery import qualification_evidence
 else:
     from enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing
     from enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
+    from enkyron_prospect_discovery import qualification_evidence
 
 if __package__:
     from .enkyron_proposal_pdf import export_draft_pdf
@@ -21742,6 +21744,7 @@ class EnkyronWindow(QMainWindow):
                     return
                 research_button.setEnabled(False)
                 qualify_button.setEnabled(False)
+                self.crm_review_check.setChecked(False)
                 research_state.update(website=None, evidence=[], conflicts=[], report="")
                 research_result.setPlainText("Reading public website pages…")
 
@@ -21749,19 +21752,21 @@ class EnkyronWindow(QMainWindow):
                     if self.crm_review_dialog is not dialog or not dialog.isVisible():
                         return
                     research_button.setEnabled(True)
-                    if error or not isinstance(result, dict):
-                        research_result.setPlainText(error or "Research unavailable.")
-                        return
                     if candidate_website.text().strip() != requested_website:
                         research_result.setPlainText(
                             "Website changed during research. Run research again."
                         )
                         return
+                    site_error = error or ("Invalid website research response"
+                                           if not isinstance(result, dict) else None)
+                    if site_error:
+                        result = {}
                     candidates = result.get("candidates") or {}
-                    lines = [
-                        "PUBLISHED CANDIDATES — NOT INDEPENDENTLY VERIFIED",
-                        "Retrieved: " + str(result.get("retrieved_at") or "Unknown"),
-                    ]
+                    lines = ["PUBLISHED CANDIDATES — NOT INDEPENDENTLY VERIFIED"]
+                    if site_error:
+                        lines.append("Website collection unavailable: " + str(site_error)[:300])
+                    else:
+                        lines.append("Website retrieval: " + str(result.get("retrieved_at") or "Unknown"))
                     discovered = discovery_state.get("selected")
                     if discovered and discovered.get("url") == requested_website:
                         lines.extend([
@@ -21784,8 +21789,24 @@ class EnkyronWindow(QMainWindow):
                         lines.append("Unavailable: " + url)
                     if not candidates:
                         lines.append("No unambiguous structured information found.")
-                    evidence = result.get("activity_evidence") or []
+                    site_evidence = result.get("activity_evidence") or []
+                    evidence = qualification_evidence(requested_website, site_evidence, discovered)
+                    registry_evidence = [item for item in evidence
+                                         if item["source"].startswith(
+                                             "https://registry.modelcontextprotocol.io/v0.1/servers/")]
+                    if registry_evidence:
+                        lines.append("Publisher-supplied MCP Registry evidence — not independent verification:")
+                        for item in registry_evidence:
+                            lines.append("{}\n  Source: {}".format(item["text"], item["source"]))
+                    if registry_evidence and not site_evidence:
+                        lines.append("Qualification can use the registry alone. Website identity and contacts remain unverified.")
                     lines.append("Activity excerpts available for local AI: {}".format(len(evidence)))
+                    if not evidence:
+                        lines.append("Local AI disabled: no usable public activity excerpts. Try another verified website or continue manually.")
+                    qualify_button.setToolTip(
+                        "Classify the available public excerpts using local Ollama."
+                        if evidence else "No usable public activity evidence. Research another verified site."
+                    )
                     lines.append("Review all proposals. Unknown fields remain blank.")
                     report = "\n".join(lines)
                     research_state.update(website=requested_website, evidence=evidence,

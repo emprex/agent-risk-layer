@@ -148,6 +148,42 @@ def publisher_matches(ident, query):
     return len(parts) >= 2 and parts[1] == query
 
 
+def registry_description(server):
+    """Public publisher-supplied activity text, not a verified company fact."""
+    description = safe_text(server.get("description"), 450)
+    if len(description) < 12 or "@" in description:
+        return ""
+    return "MCP Registry publisher description: " + description
+
+
+def qualification_evidence(website, site_evidence, selected=None):
+    """Prefer website excerpts, supplement with the explicitly selected server."""
+    result = []
+    if isinstance(site_evidence, list):
+        for item in site_evidence[:8]:
+            if not isinstance(item, dict):
+                continue
+            source = safe_text(item.get("source"))
+            excerpt = safe_text(item.get("text"))
+            if not public_candidate(source) or not excerpt or "@" in excerpt:
+                continue
+            row = {"source": source, "text": excerpt}
+            if row not in result:
+                result.append(row)
+    if (isinstance(selected, dict) and selected.get("url") == website
+            and selected.get("status") == "active"):
+        ident = safe_text(selected.get("server"))
+        excerpt = safe_text(selected.get("activity_description"))
+        source = BASE + "/v0.1/servers/" + quote(ident, safe="") + "/versions/latest"
+        if (re.fullmatch(SERVER, ident) and selected.get("source") == source
+                and excerpt.startswith("MCP Registry publisher description: ")
+                and "@" not in excerpt and len(result) < 8):
+            row = {"source": source, "text": excerpt}
+            if row not in result:
+                result.append(row)
+    return result
+
+
 def discover(name, get=registry_get, evidence=()):
     name = safe_text(name, 160)
     if len(name) < 3 or not any(c.isalnum() for c in name):
@@ -179,7 +215,8 @@ def discover(name, get=registry_get, evidence=()):
             seen.add(key)
             candidates.append({"url": url, "kind": kind, "server": server["name"],
                                "status": meta["status"], "source": BASE + source,
-                               "previous_server": previous})
+                               "previous_server": previous,
+                               "activity_description": registry_description(server)})
 
     def process(server, meta, detail):
         nonlocal replacement_budget

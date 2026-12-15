@@ -1,5 +1,7 @@
 import unittest
-from desktop.enkyron_prospect_discovery import discover, public_candidate, imported_server_ids, OFFICIAL
+from desktop.enkyron_prospect_discovery import (
+    discover, public_candidate, imported_server_ids, qualification_evidence, OFFICIAL
+)
 
 
 def entry(name, website=None, status="active", message=None, **extra):
@@ -101,6 +103,47 @@ class DiscoveryTests(unittest.TestCase):
             "https://registry.modelcontextprotocol.io/?q=ai.example%2Fmcp"])
         self.assertEqual(len(calls), 1)
         self.assertEqual(result["candidates"], [])
+
+    def test_registry_activity_fallback_when_website_has_no_excerpts(self):
+        description = "Real-time web search, reasoning, and research through Perplexity's API"
+        result = discover("Perplexity API Platform", lambda _: {"servers": [
+            entry("ai.perplexity/mcp-server", title="Perplexity API Platform", description=description)
+        ]})
+        selected = result["candidates"][0]
+        self.assertEqual(qualification_evidence(selected["url"], [], selected), [{
+            "source": selected["source"],
+            "text": "MCP Registry publisher description: " + description
+        }])
+        self.assertEqual(qualification_evidence(selected["url"], None, selected),
+                         qualification_evidence(selected["url"], [], selected))
+
+    def test_registry_activity_requires_selected_current_matching_source(self):
+        selected = discover("example", lambda _: {"servers": [
+            entry("ai.example/mcp", "https://example.com/", description="API research and agent tools")
+        ]})["candidates"][0]
+        for bad in ({**selected, "status": "deprecated"},
+                    {**selected, "source": "https://other.com/"},
+                    {**selected, "activity_description": ""},
+                    {**selected, "activity_description": "MCP Registry publisher description: email a@example.com"}):
+            self.assertEqual(qualification_evidence(selected["url"], [], bad), [])
+        self.assertEqual(qualification_evidence("https://other.com/", [], selected), [])
+        self.assertEqual(qualification_evidence(selected["url"], [], None), [])
+        empty = discover("example", lambda _: {"servers": [
+            entry("ai.example/mcp", "https://example.com/")
+        ]})["candidates"][0]
+        self.assertEqual(qualification_evidence(empty["url"], [], empty), [])
+
+    def test_website_evidence_preferred_bounded_and_deduplicated(self):
+        selected = discover("example", lambda _: {"servers": [
+            entry("ai.example/mcp", "https://example.com/", description="API research and agent tools")
+        ]})["candidates"][0]
+        excerpt = {"source": "https://example.com/about", "text": "Our AI software supports customer teams."}
+        evidence = qualification_evidence(selected["url"], [excerpt, excerpt], selected)
+        self.assertEqual(len(evidence), 2)
+        self.assertEqual(evidence[0], excerpt)
+        self.assertEqual(evidence[1]["source"], selected["source"])
+        full = [{**excerpt, "text": str(i) + excerpt["text"]} for i in range(8)]
+        self.assertEqual(qualification_evidence(selected["url"], full, selected), full)
 
     def test_ambiguous_candidates_remain_separate(self):
         result = discover("example", lambda _: {"servers": [entry("ai.example/a", "https://one.com/"),
