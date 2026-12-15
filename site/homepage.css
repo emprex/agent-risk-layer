@@ -53,3 +53,8 @@
 @media(max-width:620px){.arl-home .arl-site-shell{width:calc(100% - 28px)}.arl-home .home-hero .actions{flex-direction:column}.arl-home .home-hero .trustline{gap:9px}.arl-home .home-light .home-card .button{width:auto}.arl-home .home-method>div{padding:16px}}
 @media(max-width:420px){.arl-home .home-hero h1{font-size:2.6rem}.arl-home .home-hero-grid{gap:18px}}
 @media(prefers-reduced-motion:reduce){html:has(body.arl-home){scroll-behavior:auto}}
+
+/* Three public service cards; product grid remains unchanged. */
+@media(min-width:1001px){.arl-home .home-services .home-card-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.arl-home .home-light #cyber-investigations:before{background:linear-gradient(90deg,#087f86,#2471dc)}
+.arl-home #cyber-investigations .home-card-icon{background:#def6f2;color:#087f86}
