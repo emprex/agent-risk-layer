@@ -20653,9 +20653,9 @@ class EnkyronWindow(QMainWindow):
         if confirmation_sha256 is not None:
             payload["confirmation_sha256"] = confirmation_sha256
         self.bridge.call("mail-send-draft", payload=payload,
-            callback=lambda result,error:self.mail_send_completed(dialog,result,error))
+            callback=lambda result,error:self.mail_send_completed(dialog,result,error,draft_id))
 
-    def mail_send_completed(self,dialog,result,error):
+    def mail_send_completed(self,dialog,result,error,draft_id=None):
         """Resolve a single submitted revision; never suggest blind resending."""
         if not dialog.isVisible():
             return
@@ -20697,11 +20697,105 @@ class EnkyronWindow(QMainWindow):
                     "Check Resend and Sent before any new email. Do not retry.")
             )
         else:
-            QMessageBox.information(
-                self, "Resend send result",
-                str(result.get("notice") or
-                    "Resend accepted the message. Delivery is not confirmed.")
+            notice = str(result.get("notice") or
+                         "Resend accepted the message. Delivery is not confirmed.")
+            followup = result.get("followup")
+            if (draft_id and isinstance(followup, dict)
+                    and followup.get("updated") is False):
+                self.offer_accepted_outreach_followup(draft_id, notice)
+            else:
+                QMessageBox.information(self, "Resend send result", notice)
+
+    def offer_accepted_outreach_followup(self, draft_id, send_notice):
+        """Propose a dated CRM reminder, never another outbound email."""
+        def received(data, error):
+            if error or not isinstance(data, dict):
+                QMessageBox.information(
+                    self, "Resend send result",
+                    send_notice + "\n\nCompany reminder could not be prepared. "
+                    "Review company follow-ups manually. Do not resend the email."
+                )
+                return
+            if not data.get("available"):
+                reason = data.get("reason")
+                extra = {
+                    "existing_opportunity_preserved": "Existing opportunity preserved.",
+                    "existing_followup_preserved": "Existing company follow-up preserved.",
+                    "contact_no_longer_eligible": "No reminder proposed: contact no longer eligible.",
+                }.get(reason, "")
+                QMessageBox.information(
+                    self, "Resend send result",
+                    send_notice + ("\n\n" + extra if extra else "")
+                )
+                return
+            proposal = data.get("proposal")
+            digest = data.get("expected_sha256")
+            if (not isinstance(proposal, dict) or proposal.get("draft_id") != draft_id
+                    or not isinstance(digest, str)
+                    or re.fullmatch(r"[a-f0-9]{64}", digest) is None
+                    or not all(isinstance(proposal.get(k), str) and proposal[k]
+                               for k in ("company_id", "company_name", "recipient_email",
+                                         "due_date", "action_text"))):
+                QMessageBox.information(
+                    self, "Resend send result",
+                    send_notice + "\n\nInvalid reminder proposal. Review manually."
+                )
+                return
+            company_id = proposal["company_id"]
+            prompt = QMessageBox(self)
+            prompt.setWindowTitle("Schedule follow-up · J+7")
+            prompt.setTextFormat(Qt.TextFormat.PlainText)
+            prompt.setText(
+                "Resend accepted the email. Delivery is not verified.\n\n"
+                "Company: {}\nRecipient: {}\nDue date: {}\n\n{}\n\n"
+                "Save this local reminder? No email will be sent.".format(
+                    proposal["company_name"], proposal["recipient_email"],
+                    proposal["due_date"], proposal["action_text"]
+                )
             )
+            prompt.setStandardButtons(
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            prompt.setDefaultButton(QMessageBox.StandardButton.No)
+            if prompt.exec() != QMessageBox.StandardButton.Yes:
+                return
+
+            def saved(result, save_error):
+                if (save_error or not isinstance(result, dict)
+                        or not result.get("available") or not result.get("id")
+                        or result.get("company_id") != company_id):
+                    QMessageBox.warning(
+                        self, "Follow-up not confirmed",
+                        "The email has already been accepted. Review company "
+                        "follow-ups before creating another reminder. Do not resend."
+                    )
+                    return
+                self.load_sales_overview()
+                if (self.navigation.currentRow() == 4
+                        or (self.calendar_detached_window is not None
+                            and self.calendar_detached_window.isVisible())):
+                    self.calendar_view.request_range()
+                if (self.crm_dossier_dialog and self.crm_dossier_dialog.isVisible()
+                        and self.crm_dossier_company_id == company_id):
+                    self.refresh_company_dossier()
+                QMessageBox.information(
+                    self, "Company follow-up scheduled",
+                    "Local reminder saved for {}. No additional email was sent."
+                    .format(result.get("due_date") or proposal["due_date"])
+                )
+
+            self.bridge.call(
+                "crm-outreach-followup",
+                payload={"draft_id": draft_id, "confirmed": True,
+                         "expected_sha256": digest},
+                callback=saved
+            )
+
+        self.bridge.call(
+            "crm-outreach-followup",
+            payload={"draft_id": draft_id, "confirmed": False},
+            callback=received
+        )
 
     def open_activity_history(self):
         row = self.crm_followup_table.currentRow()
