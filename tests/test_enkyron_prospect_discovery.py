@@ -38,11 +38,19 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn("deprecated", result["notices"][0])
 
     def test_remote_host_is_hint_not_website(self):
-        result = discover("example", lambda _: {"servers": [entry("ai.example/server", remotes=[
+        result = discover("example", lambda _: {"servers": [entry("io.github.example/server", remotes=[
             {"url": "https://api.example.com/private/mcp?key=secret"}, {"url": "https://127.0.0.1/"}]) ]})
         self.assertEqual(len(result["candidates"]), 1)
         self.assertEqual(result["candidates"][0]["url"], "https://api.example.com/")
         self.assertEqual(result["candidates"][0]["kind"], "remote_host_hint")
+
+    def test_namespace_precedes_remote_mcp_endpoint(self):
+        result = discover("pathbound", lambda _: {"servers": [
+            entry("ai.pathbound/pathbound", remotes=[{"url": "https://mcp.pathbound.ai/mcp"}])
+        ]})
+        self.assertEqual(len(result["candidates"]), 1)
+        self.assertEqual(result["candidates"][0]["url"], "https://pathbound.ai/")
+        self.assertEqual(result["candidates"][0]["kind"], "publisher_namespace_hint")
 
     def test_untrusted_redirect_and_inactive_fail_closed(self):
         for value in ("http://example.com/", "https://user:pass@example.com/", "https://127.0.0.1/",

@@ -198,16 +198,18 @@ def discover(name, get=registry_get, evidence=()):
     def add(server, meta, source, previous=""):
         website = public_candidate(server.get("websiteUrl"))
         urls = [(website, "publisher_website")] if website else []
-        if not website and isinstance(server.get("remotes"), list):
-            for remote in server["remotes"][:5]:
-                if isinstance(remote, dict):
-                    url = public_candidate(remote.get("url"), origin_only=True)
-                    if url:
-                        urls.append((url, "remote_host_hint"))
-        if not urls:
+        if not website:
+            # A publisher namespace is a better website hint than a tool endpoint.
+            # Neither is proof of company identity; retain explicit human selection.
             domain = publisher_domain(server["name"])
             if domain:
                 urls.append((domain, "publisher_namespace_hint"))
+            elif isinstance(server.get("remotes"), list):
+                for remote in server["remotes"][:5]:
+                    if isinstance(remote, dict):
+                        url = public_candidate(remote.get("url"), origin_only=True)
+                        if url:
+                            urls.append((url, "remote_host_hint"))
         for url, kind in urls:
             key = (url, server["name"])
             if key in seen or len(candidates) >= 12:
