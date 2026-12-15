@@ -17,6 +17,11 @@ _KEEP = frozenset({
     "h1", "h2", "h3", "h4", "blockquote", "pre", "code",
     "ul", "ol", "li", "table", "thead", "tbody", "tr", "td", "th",
 })
+# Email layout tables lose their column widths when sanitized. Qt can then
+# squeeze nested cells to a single character. Render them as flowing blocks
+# instead, retaining all cell contents and the existing inert-resource policy.
+_FLOW_TAGS = {tag: "div" for tag in ("table", "thead", "tbody", "tr", "td", "th")}
+
 _VOID = frozenset({"br", "hr"})
 _BLOCK_CONTENT = frozenset({
     "script", "style", "head", "title", "svg", "iframe", "object",
@@ -116,7 +121,7 @@ class _SafeEmailHTML(HTMLParser):
             return
         if tag in _KEEP and len(self.open_tags) < 64:
             self.open_tags.append(tag)
-            self.result.append("<" + tag + ">")
+            self.result.append("<" + _FLOW_TAGS.get(tag, tag) + ">")
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -140,7 +145,7 @@ class _SafeEmailHTML(HTMLParser):
         if tag in self.open_tags:
             while self.open_tags:
                 last = self.open_tags.pop()
-                self.result.append("</" + last + ">")
+                self.result.append("</" + _FLOW_TAGS.get(last, last) + ">")
                 if last == tag:
                     break
 
@@ -168,5 +173,6 @@ def safe_mail_html(value, allow_remote_images=False):
     except (ValueError, AssertionError):
         return ""
     while parser.open_tags:
-        parser.result.append("</" + parser.open_tags.pop() + ">")
+        tag = parser.open_tags.pop()
+        parser.result.append("</" + _FLOW_TAGS.get(tag, tag) + ">")
     return "".join(parser.result)[:120000]
