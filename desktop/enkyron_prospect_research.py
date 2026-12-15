@@ -16,7 +16,7 @@ MAX_BYTES = 2 * 1024 * 1024
 MAX_PAGES = 6
 MAX_SITEMAPS = 3
 MAX_SITEMAP_URLS = 24
-GENERIC = re.compile(r"(?:info|hello|contact|sales|enquiries|inquiries|business|support)@([a-z0-9.-]+\.[a-z]{2,})", re.I)
+GENERIC = re.compile(r"(?:info|hello|contact|sales|enquiries|inquiries|business|support|api|partnerships)@([a-z0-9.-]+\.[a-z]{2,})", re.I)
 ORG_TYPES = {"Organization", "Corporation", "LocalBusiness", "SoftwareCompany"}
 PAGE_SLUGS = {
     "legal": {"legal", "legal-notice", "legal-notices", "mentions-legales", "imprint", "impressum"},
@@ -309,7 +309,7 @@ LABELS = (
 
 def text_candidates(html, kind, site=None):
     # Only extract explicit identity/location statements on appropriate pages.
-    if kind not in ("legal", "contact", "about"):
+    if kind not in ("legal", "contact", "about", "terms", "privacy"):
         return []
     parser = PublishedText()
     parser.feed(html)
@@ -317,6 +317,13 @@ def text_candidates(html, kind, site=None):
     parser.flush()
     results = []
     for index, block in enumerate(parser.blocks):
+        if kind in ("legal", "contact", "about", "terms", "privacy"):
+            # Published role mailboxes in prose, never guessed addresses.
+            for match in re.finditer(r"(?<![\w.+-])(?:info|hello|contact|sales|enquiries|inquiries|business|support|api|partnerships)@[a-z0-9.-]+\.[a-z]{2,63}(?![\w.-])", block, re.I):
+                email = match.group(0)
+                mailbox = GENERIC.fullmatch(email)
+                if mailbox and (site is None or site_key(mailbox.group(1).lower()) == site):
+                    results.append(("general_email", email, 254))
         for field, label, limit in LABELS:
             match = re.fullmatch(label + r"\s*[:：]\s*(.+)", block, re.I)
             if match:

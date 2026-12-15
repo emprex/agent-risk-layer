@@ -1,0 +1,32 @@
+import unittest
+from desktop.enkyron_prospect_research import research, text_candidates
+
+
+class PublishedContactTests(unittest.TestCase):
+    def test_api_mailbox_in_terms_prose(self):
+        root = "https://example.com/"
+        terms = root + "api-terms-of-service"
+        def fetch(url, site):
+            if url == root:
+                return url, '<a href="/api-terms-of-service">Terms</a>'
+            return url, "<p>For API questions, contact api@example.com or support@other.example.</p><p>Legal name: Example Inc.</p>"
+        result = research(root, fetch)
+        self.assertEqual(result["candidates"]["general_email"]["value"], "api@example.com")
+        self.assertEqual(result["candidates"]["general_email"]["source"], terms)
+        self.assertEqual(result["candidates"]["legal_name"]["value"], "Example Inc.")
+
+    def test_hidden_and_personal_mailboxes_are_not_proposed(self):
+        html = '<p hidden>api@example.com</p><p>jane@example.com</p><p>sales@other.example</p>'
+        self.assertFalse(text_candidates(html, "terms", "example.com"))
+
+    def test_conflicting_mailboxes_not_prefilled(self):
+        root = "https://example.com/"
+        def fetch(url, site):
+            return url, '<a href="/contact">Contact</a>' if url == root else '<p>Contact sales@example.com or support@example.com for help.</p>'
+        result = research(root, fetch)
+        self.assertNotIn("general_email", result["candidates"])
+        self.assertIn("general_email", result["conflicts"])
+
+
+if __name__ == "__main__":
+    unittest.main()
