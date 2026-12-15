@@ -149,8 +149,9 @@ QLabel#sectionTitle { font-size: 15px; font-weight: bold; }
 QLabel#subtle { color: #587184; }
 QPushButton { border-radius: 6px; border: 1px solid #cbd9e2; padding: 9px 14px; background: white; }
 QPushButton:hover { background: #eaf2f6; }
-QPushButton#primary { background: #146b7b; color: white; border: 1px solid #146b7b; }
-QPushButton#primary:hover { background: #115966; }
+QPushButton#primary, QPushButton#enkyronMailSend { background: #146b7b; color: white; border: 1px solid #146b7b; }
+QPushButton#primary:hover, QPushButton#enkyronMailSend:hover { background: #115966; }
+QPushButton#enkyronMailSend:disabled { background: #e8edf1; color: #8193a1; border: 1px solid #cbd9e2; }
 QPushButton:disabled { background: #e8edef; color: #8193a1; }
 QLineEdit, QPlainTextEdit { border: 1px solid #cfdae3; border-radius: 6px; padding: 8px; background: white; }
 QTabWidget::pane { border: 1px solid #d8e2ea; background: white; }
@@ -19738,7 +19739,7 @@ class EnkyronWindow(QMainWindow):
         buttons.addWidget(close)
         buttons.addStretch()
         self.crm_mail_save = QPushButton("Save draft")
-        self.crm_mail_save.setObjectName("primary")
+        self.crm_mail_save.setObjectName("enkyronMailSave")
         self.crm_mail_save.clicked.connect(lambda: self.save_mail_draft())
         self.crm_mail_save.setVisible(not read_only)
         buttons.addWidget(self.crm_mail_save)
