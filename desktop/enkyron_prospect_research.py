@@ -12,9 +12,45 @@ from html.parser import HTMLParser
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 MAX_BYTES = 512 * 1024
-MAX_PAGES = 4
+MAX_PAGES = 6
 GENERIC = re.compile(r"(?:info|hello|contact|sales|enquiries|inquiries|business|support)@([a-z0-9.-]+\.[a-z]{2,})", re.I)
 ORG_TYPES = {"Organization", "Corporation", "LocalBusiness", "SoftwareCompany"}
+PAGE_SLUGS = {
+    "legal": {"legal", "legal-notice", "legal-notices", "mentions-legales", "imprint", "impressum"},
+    "contact": {"contact", "contact-us", "nous-contacter"},
+    "about": {"about", "about-us", "company", "a-propos"},
+    "privacy": {"privacy", "privacy-policy", "politique-de-confidentialite"},
+    "terms": {"terms", "terms-of-service", "terms-and-conditions", "cgu", "cgv"},
+}
+COUNTRY_ALIASES = {
+    "France": ("fr", "france"), "United Kingdom": ("gb", "uk", "united kingdom", "royaume-uni"),
+    "United States": ("us", "usa", "united states", "united states of america", "états-unis"),
+    "Germany": ("de", "germany", "allemagne", "deutschland"),
+    "Spain": ("es", "spain", "espagne", "españa"), "Italy": ("it", "italy", "italie", "italia"),
+    "Netherlands": ("nl", "netherlands", "the netherlands", "pays-bas"),
+    "Belgium": ("be", "belgium", "belgique"), "Switzerland": ("ch", "switzerland", "suisse"),
+    "Ireland": ("ie", "ireland", "irlande"), "Canada": ("ca", "canada"),
+    "Australia": ("au", "australia", "australie"), "India": ("in", "india", "inde"),
+    "Singapore": ("sg", "singapore", "singapour"), "Portugal": ("pt", "portugal"),
+    "Sweden": ("se", "sweden", "suède"), "Denmark": ("dk", "denmark", "danemark"),
+    "Norway": ("no", "norway", "norvège"), "Finland": ("fi", "finland", "finlande"),
+    "Austria": ("at", "austria", "autriche"), "Poland": ("pl", "poland", "pologne"),
+    "Japan": ("jp", "japan", "japon"), "South Korea": ("kr", "south korea", "corée du sud"),
+    "Brazil": ("br", "brazil", "brésil"), "Israel": ("il", "israel", "israël"),
+    "United Arab Emirates": ("ae", "united arab emirates", "émirats arabes unis"),
+}
+COUNTRIES = {alias: country for country, aliases in COUNTRY_ALIASES.items() for alias in aliases}
+VISIBLE_COUNTRIES = {alias: country for alias, country in COUNTRIES.items() if len(alias) > 3}
+
+
+def page_kind(url):
+    slug = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1].lower()
+    return next((kind for kind, slugs in PAGE_SLUGS.items() if slug in slugs), None)
+
+
+def country_name(value):
+    return COUNTRIES.get(value.casefold(), value) if isinstance(value, str) else value
+
 
 
 def site_key(host):
@@ -144,15 +180,132 @@ class Page(HTMLParser):
                     stack.append(node["@graph"])
 
 
+
+class PublishedText(HTMLParser):
+    """Bounded HTML text blocks; no scripts, rendering, or interpretation."""
+    BLOCKS = {"address", "article", "aside", "div", "dl", "dt", "dd", "footer", "header",
+              "h1", "h2", "h3", "h4", "li", "main", "nav", "p", "section", "td", "th", "br"}
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+            "param", "source", "track", "wbr"}
+    SKIP = {"head", "script", "style", "template", "noscript", "svg", "form"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack = []
+        self.hidden = 0
+        self.chunks = []
+        self.blocks = []
+
+    def flush(self):
+        value = clean(" ".join(self.chunks), 1000)
+        self.chunks = []
+        if value and len(self.blocks) < 2000:
+            self.blocks.append(value)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        hidden = (tag in self.SKIP or "hidden" in attrs
+                  or (attrs.get("aria-hidden") or "").lower() == "true"
+                  or bool(re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)",
+                                    attrs.get("style") or "", re.I)))
+        if tag in self.BLOCKS or hidden:
+            self.flush()
+        if tag not in self.VOID:
+            if len(self.stack) >= 256:
+                raise ValueError("HTML nesting limit")
+            self.stack.append((tag, hidden))
+            self.hidden += int(hidden)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in self.VOID:
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag in self.BLOCKS:
+            self.flush()
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                self.hidden -= sum(int(hidden) for _, hidden in self.stack[i:])
+                del self.stack[i:]
+                break
+
+    def handle_data(self, data):
+        if not self.hidden and len(self.blocks) < 2000:
+            self.chunks.append(data)
+
+
+LABELS = (
+    ("legal_name", r"(?:legal name|registered company name|raison sociale|dénomination sociale)", 160),
+    ("registration_number", r"(?:company registration number|registration number|company number|siren|siret|numéro d'immatriculation)", 40),
+    ("sector", r"(?:industry|sector|secteur d'activité)", 120),
+    ("city", r"(?:city|ville)", 120),
+    ("country", r"(?:country|pays)", 90),
+    ("general_phone", r"(?:telephone|phone|téléphone)", 80),
+)
+
+
+def text_candidates(html, kind):
+    # Only extract explicit identity/location statements on appropriate pages.
+    if kind not in ("legal", "contact", "about"):
+        return []
+    parser = PublishedText()
+    parser.feed(html)
+    parser.close()
+    parser.flush()
+    results = []
+    for index, block in enumerate(parser.blocks):
+        for field, label, limit in LABELS:
+            match = re.fullmatch(label + r"\s*[:：]\s*(.+)", block, re.I)
+            if match:
+                value = match.group(1)
+            elif re.fullmatch(label + r"\s*[:：]?", block, re.I) and index + 1 < len(parser.blocks):
+                value = parser.blocks[index + 1]
+            else:
+                continue
+            if field == "registration_number" and not re.fullmatch(r"(?=.*\d)[A-Za-z0-9 .-]{3,40}", value):
+                continue
+            if field == "general_phone" and not re.fullmatch(r"\+?[\d ()-]{7,30}", value):
+                continue
+            if field == "country":
+                value = VISIBLE_COUNTRIES.get(value.casefold(), "")
+            value = clean(value, limit)
+            if value:
+                results.append((field, value, limit))
+        if kind == "contact":
+            # An explicit standalone city/country on a contact page is a
+            # published contact location, not proof of a registered office.
+            location = re.fullmatch(r"([\wÀ-ÖØ-öø-ÿ .'-]{2,80}),\s*([^,]{4,60})", block)
+            if location:
+                city, country = location.groups()
+                normalized = VISIBLE_COUNTRIES.get(country.strip().casefold())
+                if normalized and not any(c.isdigit() for c in city):
+                    results.extend([("city", city.strip(), 120), ("country", normalized, 90)])
+            email = re.fullmatch(r"(?:e-?mail\s*[:：]\s*)?(\S+@\S+)", block, re.I)
+            if email and GENERIC.fullmatch(email.group(1)):
+                results.append(("general_email", email.group(1), 254))
+    return results
+
+
 def research(raw, fetch=fetch_html):
     first = public_url(raw)
     site = site_key(urlsplit(first).hostname)
     root = "https://" + urlsplit(first).hostname + "/"
-    pending = list(dict.fromkeys([first, root]))
+    pending = list(dict.fromkeys([root, first]))
     seen = set()
     values = {}
+    home_descriptions = {}
+    fallback_descriptions = {}
     sources = []
     errors = []
+
+    def rank(url):
+        if url == root:
+            return -2
+        if url == first:
+            return -1
+        kind = page_kind(url)
+        return ("legal", "contact", "about", "privacy", "terms").index(kind) if kind else 9
 
     def propose(field, value, source, limit):
         value = clean(value, limit)
@@ -188,12 +341,24 @@ def research(raw, fetch=fetch_html):
             address = org.get("address")
             if isinstance(address, dict):
                 propose("city", address.get("addressLocality"), final, 120)
-                propose("country", address.get("addressCountry"), final, 90)
+                propose("country", country_name(address.get("addressCountry")), final, 90)
             if isinstance(org.get("email"), str):
                 page.emails.append(org["email"].removeprefix("mailto:"))
-        if final == root or len(sources) == 1:
+        if url == root:
             for description in page.descriptions:
-                propose("description", description, final, 500)
+                home_descriptions.setdefault(description, final)
+        elif url == first:
+            for description in page.descriptions:
+                fallback_descriptions.setdefault(description, final)
+        try:
+            for field, value, limit in text_candidates(html, page_kind(final) or page_kind(url)):
+                if field == "general_email":
+                    page.emails.append(value)
+                else:
+                    propose(field, value, final, limit)
+        except (ValueError, RecursionError):
+            # Keep previously extracted structured data if text parsing fails.
+            pass
         for email in page.emails:
             match = GENERIC.fullmatch(email.strip())
             if match and site_key(match.group(1).lower()) == site:
@@ -203,9 +368,14 @@ def research(raw, fetch=fetch_html):
                 target = public_url(urljoin(final, link), site)
             except (ValueError, TypeError):
                 continue
-            if (re.search(r"/(?:about|contact|company|legal|imprint|privacy|terms)(?:[/-]|$)", urlsplit(target).path, re.I)
-                    and target not in seen and target not in pending and len(pending) < 12):
+            if page_kind(target) and target not in seen and target not in pending:
                 pending.append(target)
+        pending = sorted(set(pending), key=lambda target: (rank(target), target))[:24]
+    # A product homepage is more useful than API documentation metadata.
+    if home_descriptions:
+        values["description"] = home_descriptions
+    elif "description" not in values and fallback_descriptions:
+        values["description"] = fallback_descriptions
     candidates = {field: {"value": next(iter(items)), "source": next(iter(items.values())),
                            "status": "published_candidate"}
                   for field, items in values.items() if len(items) == 1}

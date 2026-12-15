@@ -37,4 +37,39 @@ class ResearchTests(unittest.TestCase):
         self.assertNotIn('legal_name',out['candidates'])
         self.assertIn('legal_name',out['conflicts'])
         self.assertIn('https://example.com/about',out['unavailable_pages'])
+    def test_contact_legal_priority_and_homepage_description(self):
+        calls = []
+        def fetch(url, site):
+            calls.append(url)
+            if url.endswith('/docs/platform'):
+                return url, '<meta name="description" content="API documentation">'
+            if url.endswith('/contact'):
+                return url, '<div>Paris, <span>France</span></div><p>contact@example.com</p><form><p>Berlin, Germany</p></form><script>London, United Kingdom</script>'
+            if url.endswith('/mentions-legales'):
+                return url, '<p>Raison sociale : Example SAS</p><dl><dt>SIREN</dt><dd>123 456 789</dd></dl><div hidden>Ville : Marseille</div>'
+            return url, '<meta name="description" content="AI software for customers">' + ''.join('<a href="/about">About</a>' for _ in range(30)) + '<a href="/privacy">Privacy</a><a href="/contact">Contact</a><a href="/mentions-legales">Legal</a>'
+        out = research('https://example.com/docs/platform', fetch)
+        self.assertEqual(calls[:4], ['https://example.com/', 'https://example.com/docs/platform',
+            'https://example.com/mentions-legales', 'https://example.com/contact'])
+        self.assertEqual(out['candidates']['description']['value'], 'AI software for customers')
+        self.assertEqual(out['candidates']['city']['value'], 'Paris')
+        self.assertEqual(out['candidates']['country']['value'], 'France')
+        self.assertEqual(out['candidates']['legal_name']['value'], 'Example SAS')
+        self.assertEqual(out['candidates']['registration_number']['value'], '123 456 789')
+        self.assertEqual(out['candidates']['general_email']['value'], 'contact@example.com')
+        self.assertEqual(out['candidates']['city']['source'], 'https://example.com/contact')
+        self.assertLessEqual(len(calls), 6)
+
+    def test_unlabelled_marketing_and_conflicting_locations(self):
+        def fetch(url, site):
+            if url.endswith('/contact'):
+                return url, '<p>Paris, France</p><p>London, United Kingdom</p><div style="display:none">Berlin, Germany</div>'
+            return url, '<p>Trusted by customers in Berlin, Germany</p><p>We serve France</p><a href="/contact">Contact</a>'
+        out = research('https://example.com/', fetch)
+        self.assertIn('city', out['conflicts'])
+        self.assertIn('country', out['conflicts'])
+        self.assertNotIn('city', out['candidates'])
+        self.assertNotIn('country', out['candidates'])
+        self.assertNotIn('legal_name', out['candidates'])
+
 if __name__ == '__main__': unittest.main()
