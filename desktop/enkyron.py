@@ -78,6 +78,33 @@ CRM_SECTORS = (
 
 
 
+CRM_CONTACT_ROLES = (
+    "Founder", "Co-Founder", "Founder & CEO", "Co-Founder & CEO",
+    "CEO", "President", "Managing Director", "COO", "CFO", "CTO", "CIO",
+    "CISO", "Chief AI Officer", "Chief Product Officer", "Chief Risk Officer",
+    "VP Engineering", "Head of Engineering", "Head of Security", "Head of AI",
+    "Head of IT", "Head of Compliance", "Compliance Officer", "DPO",
+    "Security Engineer", "AI Engineer", "Software Engineer", "Developer",
+    "Product Manager", "Head of Sales", "Business Development",
+    "Partnerships", "Procurement", "Consultant", "Other", "Unknown",
+)
+
+
+class CRMRoleSelector(QComboBox):
+    """Controlled role vocabulary; preserve an existing legacy title verbatim."""
+
+    def __init__(self, current=""):
+        super().__init__()
+        self.setEditable(False)
+        self.addItems(["", *CRM_CONTACT_ROLES])
+        if current and current not in CRM_CONTACT_ROLES:
+            self.addItem(current)
+        self.setCurrentText(current)
+
+    def text(self):
+        return self.currentText()
+
+
 class MailRecipientCompleter(QCompleter):
     """Display contact names but insert only the email address."""
 
@@ -8379,6 +8406,8 @@ class EnkyronWindow(QMainWindow):
         for key, label, maximum in fields:
             if kind == "company" and key == "sector":
                 editor = crm_sector_selector(str(record.get(key) or ""))
+            elif kind == "contact" and key == "job_title":
+                editor = CRMRoleSelector(str(record.get(key) or ""))
             else:
                 editor = QLineEdit()
                 editor.setMaxLength(maximum)
@@ -11332,9 +11361,12 @@ class EnkyronWindow(QMainWindow):
         inputs = {}
         form = QFormLayout()
         for key, label, limit in fields:
-            entry = QLineEdit()
-            entry.setMaxLength(limit)
-            entry.setText(str((contact or {}).get(key) or ""))
+            if key == "job_title":
+                entry = CRMRoleSelector(str((contact or {}).get(key) or ""))
+            else:
+                entry = QLineEdit()
+                entry.setMaxLength(limit)
+                entry.setText(str((contact or {}).get(key) or ""))
             entry.setObjectName("crmDossierContact_" + key)
             inputs[key] = entry
             form.addRow(label, entry)
@@ -11612,7 +11644,10 @@ class EnkyronWindow(QMainWindow):
             )
 
         for widget in inputs.values():
-            widget.textChanged.connect(changed)
+            if isinstance(widget, QComboBox):
+                widget.currentTextChanged.connect(changed)
+            else:
+                widget.textChanged.connect(changed)
         rationale.textChanged.connect(enabled)
         confirm.toggled.connect(enabled)
         cancel.clicked.connect(finish)
@@ -13636,8 +13671,7 @@ class EnkyronWindow(QMainWindow):
         self.crm_contact_name_input = QLineEdit()
         self.crm_contact_name_input.setMaxLength(160)
         form.addRow("Full name *", self.crm_contact_name_input)
-        self.crm_contact_job_input = QLineEdit()
-        self.crm_contact_job_input.setMaxLength(160)
+        self.crm_contact_job_input = CRMRoleSelector()
         form.addRow("Role", self.crm_contact_job_input)
         self.crm_contact_email_input = QLineEdit()
         self.crm_contact_email_input.setMaxLength(254)
