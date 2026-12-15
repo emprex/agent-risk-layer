@@ -323,7 +323,8 @@ class DesktopBridge:
             if callback:
                 callback(None, "ENKYRON is closing")
             return
-        if action in ("crm-prospect-research", "crm-prospect-qualify") and (
+        if action in ("crm-prospect-discover", "crm-prospect-research",
+                      "crm-prospect-qualify") and (
                 os.environ.get("ENKYRON_UX_PREVIEW_READ_ONLY") == "1"
                 or os.environ.get("ENKYRON_UAT_DATABASE") is not None
                 or os.environ.get("ENKYRON_UAT_GUARD") is not None):
@@ -362,6 +363,12 @@ class DesktopBridge:
             module = ("desktop.enkyron_operator_state" if action == "operator-state"
                       else "desktop.enkyron_evidence")
             process.setArguments(["-m", module])
+        elif action == "crm-prospect-discover":
+            # Metadata lookup only: never invoke an MCP server or tool.
+            process.setProgram(sys.executable)
+            process.setArguments([
+                "-I", "-B", str(ROOT / "desktop" / "enkyron_prospect_discovery.py"), arg
+            ])
         elif action == "crm-prospect-research":
             # Isolated standard-library reader: no CRM or mail service imports.
             process.setProgram(sys.executable)
@@ -456,7 +463,7 @@ class DesktopBridge:
         # return a structured refusal before the Qt supervisor terminates it.
         timer.start(195000 if action == "control-batch-advice" else 120000 if action == "t05-read" else 105000 if action == "crm-prospect-qualify" else 95000 if action in ("control-batch-preview", "control-batch-save", "pilot-lab-run", "pilot-lab-handoff", "operator-state", "assessment-link", "control-queue", "control-detail", "control-applicability-save", "source-review", "static-candidate-collect", "static-candidate-record", "batch-source-replay", "static-batch-preview", "static-batch-commit", "master-init-preview", "master-init-record") else
                     60000 if action in ("evidence-summary", "evidence-pack", "mail-attachment-quarantine", "mail-attachment-preview") else
-                    45000 if action in ("crm-prospect-research", "assessment-report-open", "crm-csv-import-commit", "mail-local-sync", "mail-local-sync-bodies", "mail-attachment-binary", "mail-thread-conversation") else
+                    45000 if action in ("crm-prospect-discover", "crm-prospect-research", "assessment-report-open", "crm-csv-import-commit", "mail-local-sync", "mail-local-sync-bodies", "mail-attachment-binary", "mail-thread-conversation") else
                     15000)
 
 
@@ -21546,7 +21553,10 @@ class EnkyronWindow(QMainWindow):
             scroll.setWidgetResizable(True)
             scroll.setWidget(form_widget)
             research_button = QPushButton("Research company")
-            research_button.setToolTip("Read public HTTPS pages on the selected website. No CRM or email action.")
+            research_button.setToolTip(
+                "Find website candidates in the MCP Registry when no site is recorded; "
+                "then read public HTTPS pages on the reviewed site. No CRM or email action."
+            )
             qualify_button = QPushButton("Qualify with local AI")
             qualify_button.setEnabled(False)
             qualify_button.setToolTip(
@@ -21557,6 +21567,7 @@ class EnkyronWindow(QMainWindow):
             research_actions.addWidget(qualify_button)
             layout.addLayout(research_actions)
             research_state = {"website": None, "evidence": [], "conflicts": [], "report": ""}
+            discovery_state = {"selected": None, "report": ""}
             research_result = QPlainTextEdit()
             research_result.setReadOnly(True)
             research_result.setMaximumHeight(150)
@@ -21570,11 +21581,95 @@ class EnkyronWindow(QMainWindow):
             )
             layout.addWidget(self.crm_review_check)
 
+            def discover_website():
+                requested_name = candidate_name.text().strip()
+                if len(requested_name) < 3:
+                    QMessageBox.warning(dialog, "Company name required",
+                                        "Enter a public company or publisher name to search.")
+                    return
+                research_button.setEnabled(False)
+                qualify_button.setEnabled(False)
+                research_state.update(website=None, evidence=[], conflicts=[], report="")
+                discovery_state.update(selected=None, report="")
+                research_result.setPlainText("Searching the official MCP Registry for the publisher…")
+
+                def discovery_received(result, error):
+                    if self.crm_review_dialog is not dialog or not dialog.isVisible():
+                        return
+                    research_button.setEnabled(True)
+                    if (candidate_name.text().strip() != requested_name
+                            or candidate_website.text().strip()):
+                        research_result.setPlainText(
+                            "Company name or website changed. Run research again."
+                        )
+                        return
+                    if error or not isinstance(result, dict):
+                        research_result.setPlainText(
+                            "Registry lookup unavailable. No website was inferred.\n"
+                            + str(error or "Invalid registry response")
+                        )
+                        QMessageBox.information(
+                            dialog, "Website discovery unavailable",
+                            "The registry lookup failed. You can enter a verified site "
+                            "manually or cancel and continue with another prospect."
+                        )
+                        return
+                    candidates = result.get("candidates") or []
+                    notices = result.get("notices") or []
+                    lines = ["MCP REGISTRY WEBSITE CANDIDATES — HUMAN REVIEW REQUIRED"]
+                    if result.get("source"):
+                        lines.append("Search: " + result["source"])
+                    lines.extend(str(item) for item in notices)
+                    choices = {}
+                    for item in candidates:
+                        if not isinstance(item, dict) or not all(
+                                isinstance(item.get(key), str) and item[key]
+                                for key in ("url", "server", "source", "kind")):
+                            continue
+                        kind = ("Publisher-declared website"
+                                if item["kind"] == "publisher_website"
+                                else "Remote host hint — not a verified website")
+                        label = "{} | {} | {}".format(item["url"], item["server"], kind)
+                        if item.get("previous_server"):
+                            label += " | Replaces " + item["previous_server"]
+                        choices[label] = item
+                        lines.extend([label, "  Registry source: " + item["source"]])
+                    if not choices:
+                        lines.append("No suitable current website candidate found. "
+                                     "No URL has been guessed.")
+                    discovery_state["report"] = "\n".join(lines)
+                    research_result.setPlainText(discovery_state["report"])
+                    if not choices:
+                        QMessageBox.information(
+                            dialog, "No website found",
+                            "No suitable current website was found in the MCP Registry. "
+                            "Enter a verified public website manually, or move to the next prospect."
+                        )
+                        return
+                    # Do not silently bind a registry publisher or endpoint host
+                    # to a company. Selection is explicit, even for one result.
+                    chosen, accepted = QInputDialog.getItem(
+                        dialog, "Review website candidate",
+                        "Select a site to research. This is not proof of legal identity.",
+                        list(choices), 0, False
+                    )
+                    if (not accepted or chosen not in choices
+                            or candidate_website.text().strip()
+                            or candidate_name.text().strip() != requested_name):
+                        return
+                    item = choices[chosen]
+                    discovery_state["selected"] = item
+                    candidate_website.setText(item["url"])
+                    self.crm_review_check.setChecked(False)
+                    research_company()
+
+                self.bridge.call("crm-prospect-discover", requested_name,
+                                 callback=discovery_received)
+
             def research_company():
                 requested_website = candidate_website.text().strip()
                 if not requested_website:
-                    QMessageBox.warning(dialog, "Website required",
-                                        "Enter the public HTTPS website to research.")
+                    discover_website()
                     return
                 research_button.setEnabled(False)
                 qualify_button.setEnabled(False)
@@ -21598,6 +21693,15 @@ class EnkyronWindow(QMainWindow):
                         "PUBLISHED CANDIDATES — NOT INDEPENDENTLY VERIFIED",
                         "Retrieved: " + str(result.get("retrieved_at") or "Unknown"),
                     ]
+                    discovered = discovery_state.get("selected")
+                    if discovered and discovered.get("url") == requested_website:
+                        lines.extend([
+                            "Website selected from MCP Registry: " + discovered["server"],
+                            "Registry source: " + discovered["source"],
+                            "Website status: " + discovered["kind"],
+                        ])
+                        if discovered.get("previous_server"):
+                            lines.append("Declared replacement for: " + discovered["previous_server"])
                     for field, item in candidates.items():
                         lines.append("{}: {}\n  Source: {}".format(
                             field.replace("_", " ").capitalize(),
@@ -21703,6 +21807,15 @@ class EnkyronWindow(QMainWindow):
                             "AI-assisted commercial draft (verify identity and sources before saving):\n"
                             + result["review_rationale"] + "\nSource: " + ", ".join(sources)
                         )
+                        discovered = discovery_state.get("selected")
+                        if discovered and discovered.get("url") == requested_website:
+                            registry_note = (
+                                "\nRegistry website candidate: " + discovered["source"]
+                                + ("; declared replacement for " + discovered["previous_server"]
+                                   if discovered.get("previous_server") else "")
+                            )
+                            if len(draft_note + registry_note) <= 1000:
+                                draft_note += registry_note
                         if len(draft_note) <= 1000:
                             self.crm_review_note.setPlainText(draft_note)
                     self.crm_review_check.setChecked(False)
