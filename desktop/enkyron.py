@@ -367,7 +367,7 @@ class DesktopBridge:
             # Metadata lookup only: never invoke an MCP server or tool.
             process.setProgram(sys.executable)
             process.setArguments([
-                "-I", "-B", str(ROOT / "desktop" / "enkyron_prospect_discovery.py"), arg
+                "-I", "-B", str(ROOT / "desktop" / "enkyron_prospect_discovery.py")
             ])
         elif action == "crm-prospect-research":
             # Isolated standard-library reader: no CRM or mail service imports.
@@ -21672,8 +21672,8 @@ class EnkyronWindow(QMainWindow):
                     candidates = result.get("candidates") or []
                     notices = result.get("notices") or []
                     lines = ["MCP REGISTRY WEBSITE CANDIDATES — HUMAN REVIEW REQUIRED"]
-                    if result.get("source"):
-                        lines.append("Search: " + result["source"])
+                    searches = result.get("searches") or [result.get("source")]
+                    lines.extend("Search: " + item for item in searches if isinstance(item, str))
                     lines.extend(str(item) for item in notices)
                     choices = {}
                     for item in candidates:
@@ -21681,9 +21681,11 @@ class EnkyronWindow(QMainWindow):
                                 isinstance(item.get(key), str) and item[key]
                                 for key in ("url", "server", "source", "kind")):
                             continue
-                        kind = ("Publisher-declared website"
-                                if item["kind"] == "publisher_website"
-                                else "Remote host hint — not a verified website")
+                        kind = {
+                            "publisher_website": "Publisher-declared website",
+                            "remote_host_hint": "Remote host hint — not a verified website",
+                            "publisher_namespace_hint": "Namespace domain hint — not a verified website",
+                        }.get(item["kind"], "Unverified website candidate")
                         label = "{} | {} | {}".format(item["url"], item["server"], kind)
                         if item.get("previous_server"):
                             label += " | Replaces " + item["previous_server"]
@@ -21718,7 +21720,19 @@ class EnkyronWindow(QMainWindow):
                     self.crm_review_check.setChecked(False)
                     research_company()
 
-                self.bridge.call("crm-prospect-discover", requested_name,
+                try:
+                    references = json.loads(source.get("evidence_json") or "[]")
+                except (ValueError, TypeError):
+                    references = []
+                if not isinstance(references, list):
+                    references = []
+                # Only public registry links are relevant to discovery.
+                references = [item for item in references[:20]
+                              if isinstance(item, str) and len(item) <= 500
+                              and item.startswith(("https://registry.modelcontextprotocol.io/",
+                                                  "https://prod.registry.modelcontextprotocol.io/"))]
+                self.bridge.call("crm-prospect-discover",
+                                 payload={"name": requested_name, "evidence": references},
                                  callback=discovery_received)
 
             def research_company():

@@ -7,7 +7,7 @@ import socket
 import ssl
 import sys
 import unicodedata
-from urllib.parse import quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit, urlunsplit
 
 HOST = "registry.modelcontextprotocol.io"
 BASE = "https://" + HOST
@@ -89,17 +89,75 @@ def unpack(entry):
     return server, meta
 
 
-def discover(name, get=registry_get):
+def imported_server_ids(evidence):
+    """Extract only exact identifiers from historical official registry links."""
+    ids = []
+    if not isinstance(evidence, (list, tuple)):
+        return ids
+    for raw in evidence[:20]:
+        raw = safe_text(raw)
+        try:
+            p = urlsplit(raw)
+            if (p.scheme != "https" or p.hostname not in
+                    (HOST, "prod.registry.modelcontextprotocol.io")
+                    or p.username or p.password or p.port not in (None, 443)):
+                continue
+            values = []
+            if p.path in ("", "/", "/v0/servers", "/v0.1/servers"):
+                for key, items in parse_qs(p.query, max_num_fields=12).items():
+                    if key in ("q", "search", "name"):
+                        values.extend(items)
+            else:
+                match = re.fullmatch(r"/v0(?:\.1)?/servers/([^/]+)(?:/versions(?:/[^/]+)?)?/?", p.path)
+                if match:
+                    values.append(unquote(match.group(1)))
+            for value in values:
+                if re.fullmatch(SERVER, value) and value not in ids:
+                    ids.append(value)
+                    if len(ids) == 2:
+                        return ids
+        except ValueError:
+            continue
+    return ids
+
+
+def publisher_domain(ident):
+    """Reverse a domain-based namespace, not a GitHub account namespace."""
+    namespace = ident.split("/", 1)[0].lower()
+    if namespace.startswith(("io.github.", "com.github.", "com.gitlab.", "io.gitlab.")):
+        return None
+    parts = namespace.split(".")
+    return public_candidate("https://" + ".".join(reversed(parts)) + "/") if len(parts) >= 2 else None
+
+
+def search_names(name):
+    short = re.sub(r"(?:\s+(?:api|platform|mcp|server|integration|software))+$",
+                   "", name, flags=re.I).strip()
+    return list(dict.fromkeys([name] + ([short] if len(short) >= 3 else [])))
+
+
+def publisher_matches(ident, query):
+    namespace = ident.casefold().split("/", 1)[0]
+    if query == namespace:
+        return True
+    parts = namespace.split(".")
+    if parts[:2] in (["io", "github"], ["com", "github"], ["com", "gitlab"], ["io", "gitlab"]):
+        return len(parts) == 3 and parts[2] == query
+    # A namespace component can be a subdomain or jurisdiction, so it is
+    # only a matching clue. Never match just a third-party product suffix.
+    return len(parts) >= 2 and parts[1] == query
+
+
+def discover(name, get=registry_get, evidence=()):
     name = safe_text(name, 160)
     if len(name) < 3 or not any(c.isalnum() for c in name):
         return {"candidates": [], "notices": ["A searchable public name is required."]}
-    path = "/v0.1/servers?" + urlencode({"search": name, "version": "latest", "limit": 20})
-    data = get(path)
-    if not isinstance(data, dict) or not isinstance(data.get("servers"), list):
-        raise ValueError("Invalid registry results")
     candidates, notices = [], []
     seen = set()
     replacement_budget = 2
+    paths = []
+    processed = set()
+    lookup_ok = False
 
     def add(server, meta, source, previous=""):
         website = public_candidate(server.get("websiteUrl"))
@@ -110,6 +168,10 @@ def discover(name, get=registry_get):
                     url = public_candidate(remote.get("url"), origin_only=True)
                     if url:
                         urls.append((url, "remote_host_hint"))
+        if not urls:
+            domain = publisher_domain(server["name"])
+            if domain:
+                urls.append((domain, "publisher_namespace_hint"))
         for url, kind in urls:
             key = (url, server["name"])
             if key in seen or len(candidates) >= 12:
@@ -119,21 +181,15 @@ def discover(name, get=registry_get):
                                "status": meta["status"], "source": BASE + source,
                                "previous_server": previous})
 
-    for entry in data["servers"][:20]:
-        server, meta = unpack(entry)
-        if not server:
-            continue
+    def process(server, meta, detail):
+        nonlocal replacement_budget
         ident = server["name"]
-        namespace, product = ident.casefold().split("/", 1)
-        query = name.casefold()
-        # Whole component or exact title/name only; no arbitrary substring hits.
-        if query not in (ident.casefold(), namespace, product, safe_text(server.get("title")).casefold()) and query not in re.split(r"[._-]", namespace):
-            continue
-        detail = "/v0.1/servers/" + quote(ident, safe="") + "/versions/latest"
+        if ident in processed:
+            return
+        processed.add(ident)
         if meta["status"] == "deprecated":
             message = safe_text(meta.get("statusMessage"))
             notices.append(ident + " is deprecated." + (" " + message if message else ""))
-            # Only a declared replacement ID, never an arbitrary URL or instruction.
             moved = re.match(r"^Moved to (" + SERVER + r")(?=\s|$)", message, re.I)
             if moved and replacement_budget and moved.group(1).casefold() != ident.casefold():
                 replacement_budget -= 1
@@ -145,17 +201,77 @@ def discover(name, get=registry_get):
                         add(new, new_meta, target, ident)
                 except (ValueError, OSError, http.client.HTTPException, RecursionError):
                     notices.append("Declared replacement could not be retrieved: " + replacement)
-            continue  # Do not offer retired endpoints as current sites.
+            return  # Do not offer retired endpoints as current sites.
         add(server, meta, detail)
-    metadata = data.get("metadata")
-    if isinstance(metadata, dict) and metadata.get("nextCursor"):
-        notices.append("Search bounded to the first 20 results; more records may exist.")
-    return {"candidates": candidates, "notices": notices[:24], "source": BASE + path}
+
+    # Prefer exact historical identifiers over similarity to a display name.
+    # If a historical server is found, never replace it with a namesake.
+    exact_found = False
+    for ident in imported_server_ids(evidence):
+        detail = "/v0.1/servers/" + quote(ident, safe="") + "/versions/latest"
+        paths.append(detail)
+        try:
+            server, meta = unpack(get(detail))
+            if server and server["name"] == ident:
+                lookup_ok = exact_found = True
+                notices.append("Exact imported registry reference: " + ident)
+                process(server, meta, detail)
+            else:
+                notices.append("Imported registry reference no longer current: " + ident)
+        except (ValueError, OSError, http.client.HTTPException, RecursionError):
+            notices.append("Imported registry reference unavailable: " + ident)
+
+    if not exact_found:
+        for term in search_names(name):
+            path = "/v0.1/servers?" + urlencode({"search": term, "version": "latest", "limit": 20})
+            paths.append(path)
+            try:
+                data = get(path)
+                if not isinstance(data, dict) or not isinstance(data.get("servers"), list):
+                    raise ValueError("Invalid registry results")
+                lookup_ok = True
+            except (ValueError, OSError, http.client.HTTPException, RecursionError):
+                notices.append("Registry search unavailable: " + term)
+                continue
+            for entry in data["servers"][:20]:
+                server, meta = unpack(entry)
+                if not server:
+                    continue
+                ident = server["name"]
+                title = safe_text(server.get("title")).casefold()
+                query = term.casefold()
+                if not (ident.casefold() == query
+                        or publisher_matches(ident, query)
+                        or (" " in name and title == name.casefold())):
+                    continue
+                detail = "/v0.1/servers/" + quote(ident, safe="") + "/versions/latest"
+                process(server, meta, detail)
+            metadata = data.get("metadata")
+            if isinstance(metadata, dict) and metadata.get("nextCursor"):
+                notices.append("Search bounded to the first 20 results; more records may exist.")
+            if candidates:
+                break
+    if not lookup_ok:
+        raise ValueError("Registry lookup unavailable")
+    return {"candidates": candidates, "notices": notices[:24],
+            "source": BASE + paths[0] if paths else BASE,
+            "searches": [BASE + path for path in paths]}
 
 
 if __name__ == "__main__":
     try:
-        print(json.dumps({"ok": True, "result": discover(sys.argv[1])}, ensure_ascii=False))
+        if len(sys.argv) > 1:
+            result = discover(sys.argv[1])
+        else:
+            raw = sys.stdin.buffer.read(24001)
+            if len(raw) > 24000:
+                raise ValueError("Discovery input too large")
+            request = json.loads(raw)
+            if (not isinstance(request, dict) or set(request) != {"name", "evidence"}
+                    or not isinstance(request["evidence"], list)):
+                raise ValueError("Invalid discovery input")
+            result = discover(request["name"], evidence=request["evidence"])
+        print(json.dumps({"ok": True, "result": result}, ensure_ascii=False))
     except (IndexError, ValueError, OSError, http.client.HTTPException, RecursionError):
         print(json.dumps({"ok": False, "error": "MCP Registry lookup unavailable. No website was inferred."}))
         sys.exit(1)

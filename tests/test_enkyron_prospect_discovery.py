@@ -1,5 +1,5 @@
 import unittest
-from desktop.enkyron_prospect_discovery import discover, public_candidate, OFFICIAL
+from desktop.enkyron_prospect_discovery import discover, public_candidate, imported_server_ids, OFFICIAL
 
 
 def entry(name, website=None, status="active", message=None, **extra):
@@ -54,6 +54,53 @@ class DiscoveryTests(unittest.TestCase):
             return {"servers": [old, missing, entry("ai.example/deleted", "https://example.com/", "deleted")]}
         self.assertEqual(discover("example", get)["candidates"], [])
         self.assertEqual(len(calls), 1)
+
+    def test_perplexity_display_name_fallback_and_namespace_hint(self):
+        calls = []
+        def get(path):
+            calls.append(path)
+            if "search=Perplexity+API+Platform" in path:
+                return {"servers": []}
+            self.assertIn("search=Perplexity&", path)
+            return {"servers": [
+                entry("com.thirdparty/perplexity", "https://other.com/"),
+                entry("ai.perplexity/mcp-server", title="Perplexity API Platform")
+            ]}
+        result = discover("Perplexity API Platform", get)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(result["candidates"]), 1)
+        item = result["candidates"][0]
+        self.assertEqual(item["url"], "https://perplexity.ai/")
+        self.assertEqual(item["kind"], "publisher_namespace_hint")
+        self.assertEqual(item["server"], "ai.perplexity/mcp-server")
+
+    def test_exact_imported_id_precedes_names_and_rejects_external_refs(self):
+        references = [
+            "https://evil.com/?q=ai.other/mcp",
+            "https://registry.modelcontextprotocol.io/?q=ai.perplexity%2Fmcp-server",
+            "https://registry.modelcontextprotocol.io/v0.1/servers/ai.perplexity%2Fmcp-server/versions/latest"
+        ]
+        self.assertEqual(imported_server_ids(references), ["ai.perplexity/mcp-server"])
+        calls = []
+        def get(path):
+            calls.append(path)
+            self.assertEqual(path, "/v0.1/servers/ai.perplexity%2Fmcp-server/versions/latest")
+            return entry("ai.perplexity/mcp-server", "https://docs.perplexity.ai/")
+        result = discover("Perplexity API Platform", get, evidence=references)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["candidates"][0]["url"], "https://docs.perplexity.ai/")
+
+    def test_github_namespace_is_not_website_and_exact_retired_ref_stays_retired(self):
+        result = discover("example", lambda _: {"servers": [entry("io.github.example/mcp")]})
+        self.assertEqual(result["candidates"], [])
+        calls = []
+        def get(path):
+            calls.append(path)
+            return entry("ai.example/mcp", "https://example.com/", "deprecated")
+        result = discover("Example API Platform", get, evidence=[
+            "https://registry.modelcontextprotocol.io/?q=ai.example%2Fmcp"])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["candidates"], [])
 
     def test_ambiguous_candidates_remain_separate(self):
         result = discover("example", lambda _: {"servers": [entry("ai.example/a", "https://one.com/"),

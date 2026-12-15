@@ -83,7 +83,7 @@ async function matches(executor,key,prospect){
   return (await executor.query(matchSql,[key,prospect.company_name,host(prospect.website)])).rows;
 }
 async function source(executor,id,lock=false){
-  const sql='SELECT id,company_name,website,buyer_name,buyer_role,buyer_email,source,updated_at '
+  const sql='SELECT id,company_name,website,buyer_name,buyer_role,buyer_email,source,updated_at,evidence_json '
      +'FROM sales_prospects WHERE id=$1'+(lock?' FOR SHARE':'');
   const record=(await executor.query(sql,[requireProspectId(id)])).rows[0];
   if(!record)throw new Error('CRM legacy prospect not found');
