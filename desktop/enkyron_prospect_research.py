@@ -402,6 +402,20 @@ def activity_snippets(html, descriptions):
                               if 20 <= len(b) <= 500 and "@" not in b))[:3]
 
 
+def recommend_outreach_contact(options):
+    """Prefer published business mailboxes; ties require human choice."""
+    priority = {"partnerships": 0, "business": 0, "sales": 1,
+                "hello": 2, "contact": 2, "enquiries": 2, "inquiries": 2,
+                "info": 3}
+    ranked = [(priority[item["role_hint"]], item) for item in options
+              if item["role_hint"] in priority]
+    if not ranked:
+        return options[0] if len(options) == 1 else None
+    best = min(rank for rank, _ in ranked)
+    choices = [item for rank, item in ranked if rank == best]
+    return choices[0] if len(choices) == 1 else None
+
+
 def research(raw, fetch=fetch_html, discover=None):
     first = public_url(raw)
     site = site_key(urlsplit(first).hostname)
@@ -521,6 +535,7 @@ def research(raw, fetch=fetch_html, discover=None):
             "activity_evidence": activity_evidence,
             "failure_reasons": failure_reasons,
             "contact_options": contact_options,
+            "recommended_contact": recommend_outreach_contact(contact_options),
             "retrieved_at": datetime.now(timezone.utc).isoformat(),
             "notice": "Published candidates only; not independently verified. No CRM or email action performed."}
 

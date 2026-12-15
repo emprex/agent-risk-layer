@@ -21772,6 +21772,9 @@ class EnkyronWindow(QMainWindow):
                         ))
                     for field in result.get("conflicts", []):
                         lines.append("Multiple published mailboxes — review required" if field == "general_email" else "Conflicting values — not prefilled: " + field)
+                    recommended = result.get("recommended_contact") or {}
+                    if recommended.get("value"):
+                        lines.append("Suggested outreach mailbox — human review required: " + recommended["value"] + "\n  Source: " + recommended["source"])
                     for option in result.get("contact_options", []):
                         lines.append("Published mailbox (role hint: {}): {}\n  Source: {}".format(
                             option["role_hint"], option["value"], option["source"]))
@@ -21815,12 +21818,14 @@ class EnkyronWindow(QMainWindow):
                                 changed = True
                     contact_fields = self.crm_review_contact_fields
                     # A shared mailbox must not be attached to a named buyer.
-                    general = candidates.get("general_email") or {}
+                    general = result.get("recommended_contact") or candidates.get("general_email") or {}
                     if general.get("value") and not any(
                             field.text().strip() for field in contact_fields.values()):
                         contact_fields["full_name"].setText("General Enquiries")
                         contact_fields["job_title"].setText("General Enquiries")
                         contact_fields["email"].setText(general["value"])
+                        # Prepare the contact for review, not automatic registration.
+                        self.crm_review_contact_check.setChecked(True)
                         phone = candidates.get("general_phone") or {}
                         if phone.get("value"):
                             contact_fields["phone"].setText(phone["value"])
