@@ -21786,7 +21786,8 @@ class EnkyronWindow(QMainWindow):
                     for url in result.get("sources", []):
                         lines.append("Read: " + url)
                     for url in result.get("unavailable_pages", []):
-                        lines.append("Unavailable: " + url)
+                        reason = (result.get("failure_reasons") or {}).get(url)
+                        lines.append("Unavailable: " + url + (" — " + reason if reason else ""))
                     if not candidates:
                         lines.append("No unambiguous structured information found.")
                     site_evidence = result.get("activity_evidence") or []

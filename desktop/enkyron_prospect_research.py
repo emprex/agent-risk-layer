@@ -112,8 +112,10 @@ def fetch_document(url, site, content_types):
                         raise ValueError("Redirect without location")
                     url = public_url(urljoin(url, location), site)
                     continue
-                if response.status != 200 or response.headers.get_content_type() not in content_types:
-                    raise ValueError("Public document unavailable")
+                if response.status != 200:
+                    raise ValueError("HTTP " + str(response.status))
+                if response.headers.get_content_type() not in content_types:
+                    raise ValueError("Unexpected content type")
                 if response.getheader("Content-Encoding", "identity").lower() != "identity":
                     raise ValueError("Compressed response refused")
                 data = response.read(MAX_BYTES + 1)
@@ -395,6 +397,7 @@ def research(raw, fetch=fetch_html, discover=None):
     activity_evidence = []
     sources = []
     errors = []
+    failure_reasons = {}
 
     def rank(url):
         if url == root:
@@ -419,8 +422,17 @@ def research(raw, fetch=fetch_html, discover=None):
             final = public_url(final, site)
             page = Page()
             page.feed(html)
-        except (OSError, ValueError, http.client.HTTPException, RecursionError):
+        except (OSError, ValueError, http.client.HTTPException, RecursionError) as exc:
             errors.append(url)
+            # Do not expose arbitrary remote response text or exception arguments.
+            reason = str(exc) if type(exc) is ValueError else ""
+            safe_reasons = {"Unexpected content type", "Compressed response refused",
+                            "Page exceeds research size limit", "Non-public destination refused",
+                            "Only HTTPS pages on the selected public website are allowed",
+                            "Redirect limit reached", "Redirect without location"}
+            failure_reasons[url] = reason if reason in safe_reasons or re.fullmatch(r"HTTP [1-5][0-9]{2}", reason) else type(exc).__name__
+            if url == root and not pending:
+                pending.extend(urljoin(root, path) for path in ("/contact", "/about", "/legal", "/terms-of-service", "/privacy-policy"))
             continue
         if final not in sources:
             sources.append(final)
@@ -484,6 +496,7 @@ def research(raw, fetch=fetch_html, discover=None):
     return {"website": first, "sources": sources, "unavailable_pages": errors,
             "candidates": candidates, "conflicts": [k for k, v in values.items() if len(v) > 1],
             "activity_evidence": activity_evidence,
+            "failure_reasons": failure_reasons,
             "retrieved_at": datetime.now(timezone.utc).isoformat(),
             "notice": "Published candidates only; not independently verified. No CRM or email action performed."}
 
