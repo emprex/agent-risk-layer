@@ -23,7 +23,7 @@ PAGE_SLUGS = {
     "contact": {"contact", "contact-us", "nous-contacter"},
     "about": {"about", "about-us", "company", "a-propos"},
     "privacy": {"privacy", "privacy-policy", "politique-de-confidentialite"},
-    "terms": {"terms", "terms-of-service", "terms-and-conditions", "api-terms-of-service", "cgu", "cgv"},
+    "terms": {"terms", "terms-of-service", "terms-and-conditions", "api-terms-of-service", "customer-terms", "cgu", "cgv"},
 }
 COUNTRY_ALIASES = {
     "France": ("fr", "france"), "United Kingdom": ("gb", "uk", "united kingdom", "royaume-uni"),
@@ -48,7 +48,12 @@ VISIBLE_COUNTRIES = {alias: country for alias, country in COUNTRIES.items() if l
 
 
 def page_kind(url):
-    slug = urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1].lower()
+    parts = urlsplit(url).path.lower().strip("/").split("/")
+    if any(part in {"solutions", "industries", "use-cases", "blog", "products"} for part in parts[:-1]):
+        return None
+    slug = parts[-1]
+    if slug == "legal" and len(parts) > 1 and parts[-2] == "ai":
+        return None
     return next((kind for kind, slugs in PAGE_SLUGS.items()
                  if slug in slugs or (kind in ("terms", "privacy") and any(
                      slug.endswith("-" + suffix) for suffix in slugs))), None)
@@ -179,7 +184,7 @@ def sitemap_candidates(root, site, fetch=fetch_sitemap):
                     candidates.add(target)
         except (OSError, ValueError, http.client.HTTPException, ET.ParseError, RecursionError):
             continue
-    order = ("legal", "contact", "about", "privacy", "terms")
+    order = ("legal", "contact", "terms", "about", "privacy")
     return sorted(candidates, key=lambda url: (order.index(page_kind(url)), url))[:MAX_SITEMAP_URLS]
 
 
@@ -420,7 +425,7 @@ def research(raw, fetch=fetch_html, discover=None):
         if url == first:
             return -1
         kind = page_kind(url)
-        return ("legal", "contact", "about", "privacy", "terms").index(kind) if kind else 9
+        return ("legal", "contact", "terms", "about", "privacy").index(kind) if kind else 9
 
     def propose(field, value, source, limit):
         value = clean(value, limit)
@@ -505,6 +510,9 @@ def research(raw, fetch=fetch_html, discover=None):
         values["description"] = home_descriptions
     elif "description" not in values and fallback_descriptions:
         values["description"] = fallback_descriptions
+    contact_options = [{"value": email, "source": source,
+                        "role_hint": email.split("@", 1)[0].lower()}
+                       for email, source in values.get("general_email", {}).items()]
     candidates = {field: {"value": next(iter(items)), "source": next(iter(items.values())),
                            "status": "published_candidate"}
                   for field, items in values.items() if len(items) == 1}
@@ -512,6 +520,7 @@ def research(raw, fetch=fetch_html, discover=None):
             "candidates": candidates, "conflicts": [k for k, v in values.items() if len(v) > 1],
             "activity_evidence": activity_evidence,
             "failure_reasons": failure_reasons,
+            "contact_options": contact_options,
             "retrieved_at": datetime.now(timezone.utc).isoformat(),
             "notice": "Published candidates only; not independently verified. No CRM or email action performed."}
 

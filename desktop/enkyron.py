@@ -21771,7 +21771,10 @@ class EnkyronWindow(QMainWindow):
                             item.get("value", ""), item.get("source", "")
                         ))
                     for field in result.get("conflicts", []):
-                        lines.append("Conflicting values — not prefilled: " + field)
+                        lines.append("Multiple published mailboxes — review required" if field == "general_email" else "Conflicting values — not prefilled: " + field)
+                    for option in result.get("contact_options", []):
+                        lines.append("Published mailbox (role hint: {}): {}\n  Source: {}".format(
+                            option["role_hint"], option["value"], option["source"]))
                     for url in result.get("sources", []):
                         lines.append("Read: " + url)
                     for url in result.get("unavailable_pages", []):
