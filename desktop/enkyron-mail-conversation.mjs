@@ -125,7 +125,7 @@ async function credentials(){
   return config.credentialProvider();
 }
 async function sentMatches(pool,key,account,correspondents,subject){
-  if(!correspondents.length||!subject)return [];
+  if(!subject)return [];
   const rows=(await pool.query(
     'SELECT s.provider_message_id,s.recipient_email,s.recorded_at,'+
     'd.subject,d.body_text FROM enkyron_mail_send_attempts s '+
@@ -133,10 +133,9 @@ async function sentMatches(pool,key,account,correspondents,subject){
     'ON d.workspace_key=s.workspace_key AND d.id=s.draft_id '+
     "WHERE s.workspace_key=$1 AND s.mailbox_key=$2 "+
     "AND s.outcome='accepted' AND s.provider_message_id IS NOT NULL "+
-    'AND LOWER(s.recipient_email)=ANY($3::text[]) '+
-    'AND LOWER(d.subject)=LOWER($4) '+
+    "AND LOWER(regexp_replace(d.subject, '^(RE:[[:space:]]*)+', '', 'i'))=$3 "+
     'ORDER BY s.recorded_at DESC LIMIT 15',
-    [key,account,correspondents,subject]
+    [key,account,subject]
   )).rows;
   return rows.filter(row=>UUID.test(String(row.provider_message_id||'')));
 }
@@ -212,17 +211,12 @@ async function inboxConversation(pool,actor,input){
       references.has(r.value.id)
     ).map(r=>r.value.row);
 
-    // An ambiguous correlation never silently merges conversations.
-    if(matches.length!==1)return base;
-
-    return {
-      ...base,
-      linked:true,
-      items:chronological([
-        ...base.items.some(item=>item.id===matches[0].provider_message_id)
-          ?base.items:[sentCard(matches[0],account),...base.items]
-      ])
-    };
+    // Each exact RFC reference independently proves ancestry. Multiple
+    // referenced sends are normal in a conversation, not ambiguity.
+    if(!matches.length)return base;
+    const ids=new Set(base.items.map(item=>item.id));
+    return {...base,linked:true,items:chronological([...base.items,
+      ...matches.filter(row=>!ids.has(row.provider_message_id)).map(row=>sentCard(row,account))])};
   }catch{
     // Provider unavailable: preserve the already readable Inbox.
     return base;
@@ -277,10 +271,9 @@ async function sentConversation(pool,actor,input){
     'SELECT m.thread_id,m.message_id AS id,m.sender AS "from",'+
     'm.subject FROM enkyron_mail_local_messages m '+
     'WHERE m.workspace_key=$1 AND m.mailbox_key=$2 '+
-    "AND LOWER(m.subject)=LOWER($3) "+
-    "AND LOWER(m.sender) LIKE ('%' || $4 || '%') "+
+    "AND LOWER(regexp_replace(m.subject, '^(RE:[[:space:]]*)+', '', 'i'))=$3 "+
     'ORDER BY m.created_at DESC LIMIT 16',
-    [key,account,'Re: '+row.subject,correspondent]
+    [key,account,topic(row.subject)]
   )).rows;
 
   if(!incoming.length)return {linked:false,items:[]};
@@ -293,7 +286,7 @@ async function sentConversation(pool,actor,input){
     const matches=await Promise.allSettled(
       incoming.map(async record=>{
         const refs=await receivedReferences(
-          token,record,correspondent,topic(row.subject)
+          token,record,address(record.from),topic(row.subject)
         );
         return refs.includes(sentId)?String(record.thread_id):null;
       })
@@ -303,9 +296,7 @@ async function sentConversation(pool,actor,input){
     ))];
     if(threads.length!==1)return {linked:false,items:[]};
 
-    const saved=await localMailMessages(pool,actor,{
-      mailbox:account,thread_id:threads[0]
-    });
+    const saved=await inboxConversation(pool,actor,{mailbox:account,thread_id:threads[0]});
     const messages=Array.isArray(saved.items)?saved.items:[];
     if(!messages.length)return {linked:false,items:[]};
 
@@ -313,7 +304,8 @@ async function sentConversation(pool,actor,input){
       linked:true,
       mailbox:account,
       thread_id:threads[0],
-      items:chronological([sentCard(row,account),...messages])
+      items:chronological(messages.some(item=>item.id===row.provider_message_id)
+        ?messages:[sentCard(row,account),...messages])
     };
   }catch{
     return {linked:false,items:[]};
