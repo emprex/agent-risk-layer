@@ -21130,22 +21130,22 @@ class EnkyronWindow(QMainWindow):
                 )
                 return
             dialog = make_workspace_window(
-                "ENKYRON · Create company from research",
-                size=(760, 620),
+                "ENKYRON · Prospect Qualification",
+                size=(820, 760),
                 minimum=(620, 500)
             )
             dialog.rejected.connect(
                 lambda: setattr(self, "crm_invoice_link_return_proposal_id", None)
             )
             layout = QVBoxLayout(dialog)
-            layout.addWidget(section_title("CREATE / LINK COMPANY FROM RESEARCH"))
+            layout.addWidget(section_title("REVIEW & REGISTER PROSPECT"))
             source = data["prospect"]
             # Explicitly format the entire message (adjacent string literal
             # method binding would otherwise leave literal '{}' placeholders).
             reviewed_summary = (
                 "Research candidate: {}\nSource: {}\nWebsite: {}\n"
-                "Buyer (not verified): {}\n\nNo contacts, clients, "
-                "marketing permission or emails are created by this action."
+                "Buyer (not verified): {}\n\nReview all candidate information. "
+                "No client status, marketing permission or email is created."
             ).format(
                 source.get("company_name") or "Unknown",
                 source.get("source") or "Unknown",
@@ -21175,9 +21175,9 @@ class EnkyronWindow(QMainWindow):
 
             matches = list(data.get("matches", []))
             warning = QLabel(
-                "Potential duplicate companies are flagged by exact name or "
-                "website domain. Review before deciding. Identical names do not "
-                "prove identical legal entities."
+                "Existing matches are shown by name or website domain. "
+                "Additional duplicate checks run before saving. Review the "
+                "identity and any contact carefully; matching clues are not proof."
             )
             warning.setWordWrap(True)
             layout.addWidget(warning)
@@ -21190,6 +21190,18 @@ class EnkyronWindow(QMainWindow):
             self.crm_review_website_input = candidate_website
             form.addRow("Company name", candidate_name)
             form.addRow("Website", candidate_website)
+            self.crm_review_company_fields = {}
+            for key, label, limit in (
+                ("legal_name", "Legal name", 160),
+                ("sector", "Sector", 120),
+                ("city", "City", 120),
+                ("country", "Country", 90),
+            ):
+                field = QLineEdit()
+                field.setMaxLength(limit)
+                field.setPlaceholderText("Unknown — leave blank")
+                self.crm_review_company_fields[key] = field
+                form.addRow(label, field)
             self.crm_review_choice = QComboBox()
             selected_id = self.crm_company_id
             selected = next(
@@ -21224,11 +21236,34 @@ class EnkyronWindow(QMainWindow):
                 creating = choice.get("mode") == "create"
                 candidate_name.setEnabled(creating)
                 candidate_website.setEnabled(creating)
+                for field in self.crm_review_company_fields.values():
+                    field.setEnabled(creating)
 
             self.crm_review_choice.currentIndexChanged.connect(
                 lambda _index: update_review_fields()
             )
             update_review_fields()
+            self.crm_review_contact_check = QCheckBox("Create a reviewed contact (optional)")
+            form.addRow(self.crm_review_contact_check)
+            self.crm_review_contact_fields = {}
+            for key, label, source_key, limit in (
+                ("full_name", "Contact name", "buyer_name", 160),
+                ("job_title", "Role / job title", "buyer_role", 160),
+                ("email", "Professional email", "buyer_email", 254),
+                ("phone", "Telephone", None, 80),
+            ):
+                field = QLineEdit(str(source.get(source_key) or "") if source_key else "")
+                field.setMaxLength(limit)
+                field.setPlaceholderText("Unknown — leave blank")
+                field.setEnabled(False)
+                self.crm_review_contact_fields[key] = field
+                form.addRow(label, field)
+
+            def update_contact_fields(checked):
+                for field in self.crm_review_contact_fields.values():
+                    field.setEnabled(checked)
+
+            self.crm_review_contact_check.toggled.connect(update_contact_fields)
             self.crm_review_note = QPlainTextEdit()
             self.crm_review_note.setPlaceholderText(
                 "Document your human verification and reasons for matching "
@@ -21236,9 +21271,14 @@ class EnkyronWindow(QMainWindow):
             )
             self.crm_review_note.setMaximumHeight(105)
             form.addRow("Review rationale *", self.crm_review_note)
-            layout.addLayout(form)
+            form_widget = QWidget()
+            form_widget.setLayout(form)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(form_widget)
+            layout.addWidget(scroll, 1)
             self.crm_review_check = QCheckBox(
-                "I have reviewed the candidate source and the chosen company mapping."
+                "I have reviewed the source, company mapping and any contact entered."
             )
             layout.addWidget(self.crm_review_check)
             actions = QHBoxLayout()
@@ -21246,7 +21286,7 @@ class EnkyronWindow(QMainWindow):
             cancel.clicked.connect(dialog.reject)
             actions.addWidget(cancel)
             actions.addStretch()
-            self.crm_review_submit = QPushButton("Save company to CRM")
+            self.crm_review_submit = QPushButton("Save to CRM")
             self.crm_review_submit.setObjectName("primary")
             self.crm_review_submit.setEnabled(self.crm_review_choice.count() > 0)
             self.crm_review_submit.clicked.connect(self.confirm_prospect_link)
@@ -21273,12 +21313,23 @@ class EnkyronWindow(QMainWindow):
             QMessageBox.warning(dialog, "Human confirmation required",
                                 "Confirm the reviewed association explicitly.")
             return
+        contact = None
+        if self.crm_review_contact_check.isChecked():
+            contact = {key: field.text().strip()
+                       for key, field in self.crm_review_contact_fields.items()}
+            if not contact["full_name"]:
+                QMessageBox.warning(dialog, "Contact name required",
+                                    "Enter a reviewed contact name or deselect contact creation.")
+                return
         answer = QMessageBox.question(
             dialog, "Confirm CRM association",
             "Create or associate this company in Companies & Contacts? "
             "The historical research stays in the audit trail and disappears "
-            "from the active Research list after confirmation. "
-            "No contacts or emails will be created.",
+            "from the active Research list after confirmation.\n\n"
+            + ("Create contact: {} ({})\n".format(
+                contact["full_name"], contact["email"] or "no email recorded")
+                if contact else "No contact will be created.\n")
+            + "No email will be sent.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No
         )
@@ -21296,6 +21347,12 @@ class EnkyronWindow(QMainWindow):
         else:
             payload["company_name"] = self.crm_review_name_input.text().strip()
             payload["website"] = self.crm_review_website_input.text().strip()
+            payload["company_details"] = {
+                key: field.text().strip()
+                for key, field in self.crm_review_company_fields.items()
+            }
+        if contact is not None:
+            payload["contact"] = contact
         self.crm_review_submit.setEnabled(False)
 
         def received(data, error):
@@ -21308,8 +21365,9 @@ class EnkyronWindow(QMainWindow):
             self.crm_details.setPlainText(
                 "HUMAN-REVIEWED ASSOCIATION SAVED\n"
                 "Historical prospect: {}\nCRM company: {}\n"
-                "No contact, client status or outbound email created."
-                .format(data["prospect_id"], data["company_id"])
+                "Contact: {}\nNo client status or outbound email created."
+                .format(data["prospect_id"], data["company_id"],
+                        data.get("contact_id") or "Not created")
             )
             self.crm_pending_company_id = data["company_id"]
             self.crm_company_search.clear()
