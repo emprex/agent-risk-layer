@@ -176,3 +176,50 @@ def safe_mail_html(value, allow_remote_images=False):
         tag = parser.open_tags.pop()
         parser.result.append("</" + _FLOW_TAGS.get(tag, tag) + ">")
     return "".join(parser.result)[:120000]
+
+
+class _ArchiveReader(HTMLParser):
+    """Extract inert text without collecting URLs, attributes or markup."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.blocked = None
+        self.depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if self.blocked:
+            if tag == self.blocked:
+                self.depth += 1
+        elif tag in _BLOCK_CONTENT:
+            self.blocked, self.depth = tag, 1
+        elif tag in _VOID or tag in _FLOW_TAGS or tag in {
+                "div", "p", "section", "article", "li", "blockquote", "pre",
+                "h1", "h2", "h3", "h4", "h5", "h6"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag == self.blocked:
+            self.depth -= 1
+            if not self.depth:
+                self.blocked = None
+        elif not self.blocked and tag in {"p", "div", "li", "h1", "h2", "h3"}:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.blocked:
+            self.parts.append(data.translate(_BIDI))
+
+
+if __name__ == "__main__":
+    # Isolated, on-demand conversion in the local bridge. No Qt or I/O
+    # beyond the bounded document on stdin and plain UTF-8 on stdout.
+    import sys
+    raw = sys.stdin.buffer.read(2097153)
+    if len(raw) > 2097152:
+        raise SystemExit(1)
+    parser = _ArchiveReader()
+    parser.feed(raw.decode("utf-8"))
+    parser.close()
+    text = "".join(parser.parts)
+    sys.stdout.buffer.write("\n".join(line.strip() for line in text.splitlines()
+                                     if line.strip()).encode("utf-8"))

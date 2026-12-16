@@ -680,7 +680,9 @@ class MailInboxView(QWidget):
         self.meta.setTextFormat(Qt.TextFormat.PlainText)
         self.meta.setWordWrap(True)
         self.meta.setStyleSheet("color: #60768a;")
-        right_layout.addWidget(self.meta)
+        message_info = QHBoxLayout()
+        message_info.addWidget(self.meta, 1)
+        right_layout.addLayout(message_info)
         self.body = InlineMailBrowser()
         self.body.setObjectName("enkyronMailPlainTextPreview")
         self.body.setAccessibleName("Read-only conversation; external links disabled")
@@ -720,7 +722,7 @@ class MailInboxView(QWidget):
             "Open complete saved plain text from NEMORYTH (never provider HTML)")
         self.full_text_button.clicked.connect(self._request_full_text)
         self.full_text_button.hide()
-        reply_toolbar.addWidget(self.full_text_button)
+        message_info.addWidget(self.full_text_button)
         self.load_images_button = QPushButton("Load external images")
         self.load_images_button.setObjectName("enkyronMailLoadExternalImages")
         self.load_images_button.setToolTip(
@@ -2288,7 +2290,10 @@ class MailInboxView(QWidget):
             return
         selected = self._full_text_options[0]
         if len(self._full_text_options) > 1:
-            titles = [x[1] for x in self._full_text_options]
+            # Identical sender/date labels must still select the exact message.
+            options = tuple(self._full_text_options)
+            identity = (self.current_thread_mailbox, self.current_thread_id)
+            titles = [f"{n}. {item[1]}" for n, item in enumerate(options, 1)]
             title, accepted = QInputDialog.getItem(
                 self, "Read full archived message", "Choose message:",
                 titles, 0, False)
@@ -2297,7 +2302,11 @@ class MailInboxView(QWidget):
             index = titles.index(title) if title in titles else -1
             if index < 0:
                 return
-            selected = self._full_text_options[index]
+            if identity != (self.current_thread_mailbox, self.current_thread_id):
+                return
+            selected = options[index]
+            if selected not in self._full_text_options:
+                return
         self.fullTextRequested.emit(
             self.current_thread_mailbox, self.current_thread_id, selected[0])
 
@@ -2467,7 +2476,10 @@ class MailInboxView(QWidget):
                  _safe_sender_label(m.get("from")),
                  _display_date(m.get("created_at")) or "Saved message"))
             for m in messages[:50]
-            if (isinstance(m, dict) and m.get("preview_truncated") is True
+            if (isinstance(m, dict)
+                and (m.get("preview_truncated") is True
+                     or (m.get("html_preview_truncated") is True
+                         and m.get("archive_state") == "body_captured"))
                 and isinstance(m.get("id"), str)
                 and len(m["id"]) == 36)
         ]

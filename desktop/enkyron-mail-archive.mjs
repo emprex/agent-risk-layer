@@ -2,6 +2,8 @@
 // Resend remains transport; its HTML/attachments are NEVER executed or sent
 // directly to Qt, and attachment bytes are never available to the operator
 // until a separate, approved quarantine scanner and release gate exists.
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {mailEmailDetails} from './enkyron-mail-service.mjs';
 
@@ -203,6 +205,9 @@ export async function readArchivedFullText(pool,actor,input={}){
     return {available:false,reason:'Full mail archive schema 113 not applied'};
   const row=(await pool.query(
     'SELECT a.body_text_full AS text,a.archive_state,a.provider_sha256, '+
+    "CASE WHEN a.archive_state='body_captured' AND octet_length(a.body_html_inert)<=2097152 "+
+    "AND (length(a.body_html_inert)>20000 OR NULLIF(btrim(a.body_text_full),'') IS NULL) "+
+    "THEN a.body_html_inert END AS html, "+
     'm.subject,m.sender AS "from",m.created_at '+
     'FROM enkyron_mail_local_messages m '+
     'JOIN enkyron_mail_full_messages a ON '+
@@ -213,14 +218,33 @@ export async function readArchivedFullText(pool,actor,input={}){
     [workspace,mailbox,thread,message]
   )).rows[0];
   if(!row)throw Error('Archived Mail message not found');
-  if(typeof row.text!=='string')
+  // Only this explicit read may convert archived HTML. Pass the body via
+  // stdin, with no shell, provider credentials, browser or remote fetch.
+  let extracted=false;
+  if(row.archive_state==='body_captured' && typeof row.html==='string' &&
+      (!row.text?.trim() || (row.html.length>20000 && row.text.length<=20000))){
+    const script=fileURLToPath(new URL('./enkyron_mail_html.py',import.meta.url));
+    const result=spawnSync('python3',['-I','-S','-B',script],{
+      input:boundedText(row.html),encoding:'utf8',maxBuffer:2097152,
+      timeout:4000,killSignal:'SIGKILL',env:{PATH:process.env.PATH||'/usr/bin:/bin'}
+    });
+    if(result.status===0 && result.stdout?.trim()){
+      row.text=result.stdout;
+      extracted=true;
+    }else if(!row.text?.trim()){
+      return {available:false,reason:'No readable archived text'};
+    }
+  }
+  if(typeof row.text!=='string' || !row.text.trim())
     return {available:false,reason:'Plain-text body not available in this archive'};
   if(Buffer.byteLength(row.text,'utf8')>2097152)
     throw Error('Archived Mail text is larger than approved limit');
   return {available:true,mailbox,thread_id:thread,message_id:message,
     subject:row.subject,from:row.from,created_at:row.created_at,
     text:row.text,archive_state:row.archive_state,sha256:row.provider_sha256,
-    notice:row.archive_state==='body_captured'
+    notice:extracted
+      ? 'Text extracted from archived HTML. Images, scripts and active links omitted.'
+      :row.archive_state==='body_captured'
       ?'Body captured in NEMORYTH; attachments are not certified archived.'
       :'Archive incomplete; verify source before relying on this content.'};
 }
