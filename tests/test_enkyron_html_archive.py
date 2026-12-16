@@ -678,3 +678,97 @@ class ArchivedReader(unittest.TestCase):
         self.assertFalse(dialog.isVisible())
         self.assertFalse(dialog.timer.isActive())
         self.assertTrue(all(c.args == ('calendar-list',) for c in dialog.bridge.call.call_args_list))
+
+    def test_color_and_quick_step_editor(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QComboBox, QCheckBox, QLineEdit, QPushButton
+        app = QApplication.instance() or QApplication([])
+        ident = '00000000-0000-0000-0000-000000000002'
+        dest = 'user_' + 'b'*32
+        def create():
+            v = MailInboxView()
+            self.addCleanup(v.close)
+            v.set_owner_mailboxes({'mailboxes': [
+                dict(key=k, address=k+'@example.org') for k in ('direction', 'support')]})
+            v.set_local_mode()
+            v.set_local_labels([dict(id=ident, name='Priority, client')])
+            v.set_local_folders([dict(key='inbox', name='Inbox'), dict(key=dest, name='Clients')])
+            return v
+        v = create()
+        def edit():
+            d = app.activeModalWidget()
+            try:
+                choice, category, folder = d.findChildren(QComboBox)
+                category.setCurrentIndex(1)
+                folder.setCurrentIndex(1)
+                d.findChild(QLineEdit).setText('Important client')
+                d.findChildren(QCheckBox)[0].setChecked(True)
+                next(b for b in d.findChildren(QPushButton) if b.text() == 'Save').click()
+            finally:
+                if d.isVisible():
+                    d.reject()
+        QTimer.singleShot(0, edit)
+        v.step_button.click()
+        self.assertEqual(v.step_button.text(), 'Important client')
+        v.set_category_color(ident, "Red")
+        v = create()
+        self.assertEqual(v._color(ident), "Red")
+        thread = '00000000-0000-0000-0000-000000000001'
+        row = dict(id=thread, mailbox='support', folder_key='inbox', subject='Review',
+                   labels='Priority, client', category_ids=[ident])
+        v.show_threads('all', [row], folder='inbox')
+        item = v.thread_list.item(0)
+        self.assertEqual(item.icon().pixmap(14,14).toImage().pixelColor(5,5).name(), '#ce394d')
+        requests = []
+        v.quickStepRequested.connect(requests.append)
+        v.thread_list.setCurrentRow(0)
+        v.show_messages('support', thread, [dict(row, text='Review')])
+        v.show_reply_editor('support', thread, 'user@example.org')
+        v.reply_body.setPlainText('Unsent')
+        v.step_button.click()
+        self.assertEqual(requests, [])
+        self.assertEqual(v.reply_body.toPlainText(), 'Unsent')
+        v.hide_reply_editor()
+        v.step_button.click()
+        v.step_button.click()
+        self.assertEqual(requests, [dict(mailbox='support', thread_id=thread, source='inbox',
+            quick_step=dict(label_id=ident, folder=dest, flagged=True))])
+        v.set_owner_mailboxes({})
+        self.assertFalse(v._steps())
+
+    def test_step_change_delete_and_category_dialog(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QComboBox, QLineEdit, QPushButton
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_owner_mailboxes({'mailboxes': [
+            dict(key=k, address=k+'@example.org') for k in ('direction', 'support')]})
+        view.set_local_mode()
+        requested = []
+        view.categoryRequested.connect(lambda *args: requested.append(args))
+
+        def respond(action):
+            d = app.activeModalWidget()
+            try:
+                combos = d.findChildren(QComboBox)
+                if action == 'Create category':
+                    d.findChild(QLineEdit).setText('Priority')
+                    combos[1].setCurrentText('Purple')
+                else:
+                    combos[0].setCurrentIndex(1)
+                    d.findChild(QLineEdit).setText('Follow up')
+                next(b for b in d.findChildren(QPushButton) if b.text() == action).click()
+            finally:
+                if d.isVisible():
+                    d.reject()
+        QTimer.singleShot(0, lambda: respond('Create category'))
+        view._categories()
+        self.assertEqual(requested, [('Priority','Purple')])
+        view.preferences.setValue(view._account_preferences() + 'steps',
+                                  '[{"name":"Flag","flagged":true}]')
+        for action, expected in [('Save', 'Follow up'), ('Delete', 'Quick Steps…')]:
+            QTimer.singleShot(0, lambda: respond(action))
+            view._edit_steps()
+            self.assertEqual(view.step_button.text(), expected)
+        self.assertEqual(view._steps(), [])

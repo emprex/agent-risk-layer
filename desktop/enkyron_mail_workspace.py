@@ -616,6 +616,8 @@ class MailInboxView(QWidget):
     deskRequested = Signal()
     newEmailRequested = Signal()
     localMoveRequested = Signal(str, str, str)
+    categoryRequested = Signal(str, str)
+    quickStepRequested = Signal(dict)
     batchMoveRequested = Signal(object)
     localCreateFolderRequested = Signal(str)
     localRenameFolderRequested = Signal(str, str)
@@ -1283,7 +1285,7 @@ class MailInboxView(QWidget):
         self.rename_folder = action(folders, "Rename…", lambda: self._edit_folder(self._folder))
         self.delete_folder = action(folders, "Delete empty folder…",
                                     lambda: self._edit_folder(self._folder, delete=True))
-        action(folders, "New label…", self.create_label_prompt)
+        action(folders, "Categories…", self._categories)
         self.pin_folder = action(folders, "Add to Favorites", self._toggle_favorite)
         action(folders, "Rules…", self._manage_rules)
         folders.addStretch()
@@ -1479,6 +1481,22 @@ class MailInboxView(QWidget):
         self.preferences = QSettings("AgentRiskLayer", "ENKYRON")
         self.preferences.beginGroup("Mail/View")
         self._searches = {}
+        self._step_busy = False
+        self.step_button = QToolButton()
+        self.step_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.step_menu = QMenu(self.step_button)
+        self.step_menu.aboutToShow.connect(self._step_menu)
+        self.step_button.setMenu(self.step_menu)
+        self.step_button.clicked.connect(lambda: self._run_step())
+        self._step_caption()
+        self.step_button.setSizePolicy(add.sizePolicy())
+        self.step_button.setAccessibleName("Quick Steps")
+        self.step_button.setStyleSheet(
+            "QToolButton {padding:5px 9px; color:#145568; background:#e6f3f6;"
+            "border:1px solid #b4d5df; border-radius:4px;}"
+            "QToolButton:hover {background:#d6eaf0;}"
+            "QToolButton::menu-button {width:20px; border-left:1px solid #b4d5df;}")
+        layout.addWidget(self.step_button)
         self.shortcuts_button = QToolButton()
         self.shortcuts_button.setText("Search folders")
         self.shortcuts_button.setToolTip("Save and reopen searches for this account during this session")
@@ -1678,6 +1696,213 @@ class MailInboxView(QWidget):
             self.quick_filter.setCurrentIndex(quick)
             self.search.setText(term)
         self.localSearchRequested.emit(term)
+
+    _palette = {"Blue": "#2469bc", "Red": "#ce394d", "Orange": "#d76a14",
+                "Green": "#22845e", "Purple": "#8056bc", "Teal": "#007d91",
+                "Pink": "#c14585", "Grey": "#667588"}
+
+    def _color_icon(self, colors):
+        pixmap = QPixmap(14, 14)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        for index, color in enumerate(colors[:4]):
+            start = index * 14 // min(len(colors), 4)
+            end = (index + 1) * 14 // min(len(colors), 4)
+            painter.fillRect(0, start, 14, end-start, QColor(self._palette.get(color, "#2469bc")))
+        painter.end()
+        return QIcon(pixmap)
+
+    def _color(self, ident):
+        return self.preferences.value("colors/" + ident, "Blue", type=str)
+
+    def _paint_categories(self, item, record):
+        ids = record.get("category_ids") or []
+        if ids and isinstance(ids, list) and hasattr(self, "preferences"):
+            item.setIcon(self._color_icon([self._color(k) for k in ids if isinstance(k, str)]))
+
+    def _categories(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Mail categories")
+        form = QFormLayout(dialog)
+        category, color = QComboBox(), QComboBox()
+        category.addItem("New category…", None)
+        for entry in self.local_labels:
+            category.addItem(self._color_icon([self._color(entry["id"])]), entry["name"], entry["id"])
+        name = QLineEdit()
+        name.setMaxLength(50)
+        for value in self._palette:
+            color.addItem(self._color_icon([value]), value)
+        form.addRow("Category", category)
+        form.addRow("Name", name)
+        form.addRow("Color on this computer", color)
+        save = QPushButton("Create category")
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(dialog.reject)
+        form.addRow(cancel, save)
+
+        def select():
+            ident = category.currentData()
+            name.setEnabled(not ident)
+            name.setText(category.currentText() if ident else "")
+            color.setCurrentText(self._color(ident) if ident else "Blue")
+            save.setText("Save color" if ident else "Create category")
+        category.currentIndexChanged.connect(select)
+        save.clicked.connect(dialog.accept)
+        if not dialog.exec():
+            return
+        if category.currentData():
+            self.set_category_color(category.currentData(), color.currentText())
+        elif name.text().strip():
+            self.categoryRequested.emit(name.text().strip(), color.currentText())
+
+    def set_category_color(self, ident, color):
+        if color not in self._palette or not isinstance(ident, str) or not _MAIL_UUID.fullmatch(ident):
+            return
+        self.preferences.setValue("colors/" + ident, color)
+        for index in range(self.thread_list.count()):
+            item = self.thread_list.item(index)
+            i = item.data(Qt.ItemDataRole.UserRole + 2)
+            if isinstance(i, int) and 0 <= i < len(self.items):
+                self._paint_categories(item, self.items[i])
+
+    def _steps(self):
+        if not self._mailboxes:
+            return []
+        try:
+            data = json.loads(self.preferences.value(self._account_preferences() + "steps", "[]"))
+        except (ValueError, TypeError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [s for s in data if isinstance(s, dict) and isinstance(s.get("name"), str)
+                and s["name"].strip() and set(s) <= {"name", "folder", "label_id", "flagged"}
+                and isinstance(s.get("folder", ""), str) and isinstance(s.get("label_id", ""), str)
+                and (s.get("folder") or s.get("label_id") or s.get("flagged") is True)]
+
+    def _step_menu(self):
+        self.step_menu.clear()
+        for step in self._steps():
+            action = self.step_menu.addAction(step["name"].replace("&", "&&"))
+            if step.get("label_id"):
+                action.setIcon(self._color_icon([self._color(step["label_id"])]))
+            action.triggered.connect(lambda checked=False, s=step: self._run_step(s))
+        self.step_menu.addSeparator()
+        self.step_menu.addAction("Manage Quick Steps…", self._edit_steps)
+        self.step_menu.addAction("Manage categories…", self._categories)
+
+    def _step_caption(self):
+        steps = self._steps()
+        title = steps[0]["name"] if steps else "Quick Steps…"
+        self.step_button.setText(self.step_button.fontMetrics().elidedText(
+            title, Qt.TextElideMode.ElideRight, 135).replace("&", "&&"))
+        self.step_button.setToolTip("Quick Steps · " + title + " · Use the arrow to manage actions")
+
+    def _edit_steps(self):
+        if not self._mailboxes:
+            return
+        path = self._account_preferences() + "steps"
+        steps = self._steps()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Quick Steps")
+        form = QFormLayout(dialog)
+        choice, category, folder = QComboBox(), QComboBox(), QComboBox()
+        choice.addItem("Create a Quick Step")
+        for step in steps:
+            choice.addItem(step["name"])
+        name = QLineEdit()
+        name.setMaxLength(40)
+        name.setPlaceholderText("e.g. Important client")
+        category.addItem("No category change", "")
+        for entry in self.local_labels:
+            category.addItem(self._color_icon([self._color(entry["id"])]), entry["name"], entry["id"])
+        folder.addItem("Keep current folder", "")
+        for entry in self.local_folders:
+            if entry.get("key") == "archive" or str(entry.get("key")).startswith("user_"):
+                folder.addItem(entry["name"], entry["key"])
+        flag = QCheckBox("Flag for follow-up")
+        pin = QCheckBox("Show as the one-click button")
+        form.addRow("Quick Step", choice)
+        form.addRow("Name", name)
+        form.addRow("Add category", category)
+        form.addRow("Move to", folder)
+        form.addRow(flag)
+        form.addRow(pin)
+        note = QLabel("Add colors via Folder → Categories. Changes affect local mail only.")
+        form.addRow(note)
+        actions = QHBoxLayout()
+        remove, cancel, save = QPushButton("Delete"), QPushButton("Cancel"), QPushButton("Save")
+        for b in (remove, cancel, save):
+            b.setAutoDefault(False)
+            actions.addWidget(b)
+        form.addRow(actions)
+
+        def select(index):
+            step = steps[index-1] if index else {}
+            name.setText(step.get("name", ""))
+            category.setCurrentIndex(category.findData(step.get("label_id", "")))
+            folder.setCurrentIndex(folder.findData(step.get("folder", "")))
+            flag.setChecked(bool(step.get("flagged")))
+            pin.setChecked(index == 1 or not steps)
+            remove.setEnabled(index > 0)
+
+        def finish(delete=False):
+            index = choice.currentIndex()
+            step = {"name": name.text().strip()}
+            if not delete:
+                if category.currentIndex() < 0 or folder.currentIndex() < 0:
+                    note.setText("Select a replacement for the missing category or folder.")
+                    return
+                if not step["name"] or any(s["name"].casefold() == step["name"].casefold()
+                                           for i, s in enumerate(steps, 1) if i != index):
+                    note.setText("Enter a unique name.")
+                    return
+                if category.currentData():
+                    step["label_id"] = category.currentData()
+                if folder.currentData():
+                    step["folder"] = folder.currentData()
+                if flag.isChecked():
+                    step["flagged"] = True
+                if len(step) == 1:
+                    note.setText("Choose at least one action.")
+                    return
+            if index:
+                steps.pop(index-1)
+            if not delete:
+                steps.insert(0 if pin.isChecked() else index-1 if index > 1 else len(steps), step)
+            if path == self._account_preferences() + "steps":
+                self.preferences.setValue(path, json.dumps(steps))
+                self._step_caption()
+            dialog.accept()
+
+        choice.currentIndexChanged.connect(select)
+        select(0)
+        cancel.clicked.connect(dialog.reject)
+        save.clicked.connect(lambda: finish())
+        remove.clicked.connect(lambda: finish(True))
+        dialog.exec()
+
+    def _run_step(self, step=None):
+        steps = self._steps()
+        if not steps:
+            self._edit_steps()
+            return
+        step = step or steps[0]
+        row = self._reader_selection()
+        if (step not in steps or self._step_busy or self._grouping or self._batch_pending
+                or self.connection_state != "connected" or row is None or row.isHidden()
+                or not self.reply_editor.isHidden() or self._reader_record() is None):
+            self.connection_label.setText("Select one conversation and finish any open reply first.")
+            self.connection_label.show()
+            return
+        source = row.data(Qt.ItemDataRole.UserRole + 1)
+        if source in ("drafts", "sent", "hidden") or not source:
+            return
+        self._step_busy = True
+        self.step_button.setEnabled(False)
+        self.quickStepRequested.emit(dict(mailbox=self.current_thread_mailbox,
+            thread_id=self.current_thread_id, source=source,
+            quick_step={k: v for k, v in step.items() if k != "name"}))
+
 
     def _quick_move(self):
         if self._grouping or self._batch_pending or not self.reply_editor.isHidden():
@@ -2032,21 +2257,20 @@ class MailInboxView(QWidget):
                 lambda _checked=False, destination=key:
                 self.localMoveRequested.emit(mailbox, thread_id, destination)
             )
-        labels = menu.addMenu("Labels")
+        labels = menu.addMenu("Categories")
         for entry in self.local_labels:
             ident = entry.get("id")
-            action = labels.addAction(str(entry.get("name") or "Label"))
+            action = labels.addAction(self._color_icon([self._color(ident)]), str(entry.get("name") or "Label").replace("&", "&&"))
             action.setCheckable(True)
-            applied = str(entry.get("name") or "") in (
-                (self.items[entry_index].get("labels") if 0 <= entry_index < len(self.items) else "") or ""
-            ).split(", ")
+            record = self.items[entry_index] if 0 <= entry_index < len(self.items) else {}
+            applied = ident in record.get("category_ids", [])
             action.setChecked(applied)
             action.triggered.connect(
                 lambda checked=False, label=ident:
                 self.localAssignLabelRequested.emit(mailbox, thread_id, label, checked)
             )
         labels.addSeparator()
-        labels.addAction("Create new label…", self.create_label_prompt)
+        labels.addAction("Manage categories…", self._categories)
         menu.exec(self.thread_list.mapToGlobal(pos))
 
     def create_label_prompt(self):
@@ -2076,6 +2300,8 @@ class MailInboxView(QWidget):
             self._searches.clear()
         if {key for key, _ in validated} != {"direction", "support"} or len(validated) != 2:
             self._mailboxes = {}
+            if hasattr(self, "step_button"):
+                self._step_caption()
             self.account_picker.blockSignals(True)
             self.account_picker.clear()
             self.account_picker.blockSignals(False)
@@ -2084,6 +2310,7 @@ class MailInboxView(QWidget):
         previous = self.selected_mailbox
         self._mailboxes = dict(validated)
         if hasattr(self, "preferences"):
+            self._step_caption()
             self._local_folder_rows(self.local_folders)
         self.account_picker.blockSignals(True)
         self.account_picker.clear()
@@ -2452,6 +2679,7 @@ class MailInboxView(QWidget):
             if details:
                 label += "\n" + "  ·  ".join(details)
             entry = QListWidgetItem(label)
+            self._paint_categories(entry, item)
             entry.setData(Qt.ItemDataRole.UserRole, (source, thread_id))
             entry.setData(Qt.ItemDataRole.UserRole + 2, record_index)
             entry.setData(Qt.ItemDataRole.UserRole + 1,

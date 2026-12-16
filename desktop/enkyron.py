@@ -1974,6 +1974,8 @@ class EnkyronWindow(QMainWindow):
             self.open_mail_save_to_dossier
         )
         self.mail_inbox.localMoveRequested.connect(self.move_local_mail)
+        self.mail_inbox.quickStepRequested.connect(self.apply_mail_step)
+        self.mail_inbox.categoryRequested.connect(self.create_local_label)
         self.mail_inbox.batchMoveRequested.connect(self.move_local_mail_batch)
         self.mail_inbox.localRecordMoveRequested.connect(self.move_saved_mail_record)
         self.mail_inbox.filedRecordMoveRequested.connect(self.move_filed_mail_record)
@@ -3077,11 +3079,26 @@ class EnkyronWindow(QMainWindow):
             payload={"mailbox":mailbox,"thread_id":thread_id,
                      "flagged":bool(flagged)},callback=received)
 
-    def create_local_label(self, name):
+    def apply_mail_step(self, payload):
+        view = self.mail_inbox
+        def received(data, error):
+            view._step_busy = False
+            view.step_button.setEnabled(True)
+            if error or not isinstance(data, dict) or not data.get("applied"):
+                QMessageBox.warning(self, "Quick Steps",
+                    "Could not confirm the action. Refresh Mail and check the folder and category.")
+                return
+            self.load_local_mail_metadata()
+            if not view._grouping and not view._batch_pending:
+                self.load_local_mail(view.selected_mailbox, page=view._local_page)
+        self.bridge.call("mail-local-move", payload=payload, callback=received)
+
+    def create_local_label(self, name, color="Blue"):
         def received(data, error):
             if error or not isinstance(data, dict):
-                QMessageBox.warning(self, "Mail labels", "Could not create label.")
+                QMessageBox.warning(self, "Categories", "Could not create category. Check the name.")
                 return
+            self.mail_inbox.set_category_color(data.get("id"), color)
             self.load_local_mail_metadata()
         self.bridge.call("mail-local-label-create",
             payload={"name":name},callback=received)

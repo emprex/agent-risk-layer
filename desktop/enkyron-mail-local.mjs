@@ -166,6 +166,7 @@ export async function localMailList(pool,actor,input={}){
     'COALESCE(external_mail.sender,external_to.recipient,\'\') AS sender,'+
     'GREATEST(t.last_message_at,COALESCE(sort_hint.latest_created_at,\'\')) AS sort_at,'+
     't.last_message_at,t.unread,t.flagged,t.folder_key,t.provider_folder,'+
+    "COALESCE(json_agg(DISTINCT l.label_id ORDER BY l.label_id) FILTER (WHERE l.label_id IS NOT NULL),'[]'::json) AS category_ids, "+
     "COALESCE(string_agg(DISTINCT l.name, ', '), '') AS labels "+
     'FROM enkyron_mail_local_threads t '+
     'LEFT JOIN LATERAL (SELECT MAX(m_sort.created_at) AS latest_created_at '+
@@ -738,7 +739,56 @@ async function moveLocalBatch(pool,actor,moves){
   });
 }
 
+// One explicit local conversation, with the same ACL and lock order as batch filing.
+async function applyQuickStep(pool,actor,input){
+  const key=scope(actor),{mailbox,thread}=checkTarget(input);
+  const source=batchFolder(input.source);
+  const step=input.quick_step;
+  if(!step||typeof step!=='object'||Array.isArray(step)||
+     Object.keys(step).some(k=>!['folder','label_id','flagged'].includes(k))||
+     (step.flagged!==undefined&&step.flagged!==true))
+    throw Error('Invalid Quick Step');
+  const target=step.folder===undefined?source:batchFolder(step.folder);
+  const label=step.label_id===undefined?null:requireUuid(step.label_id);
+  if(step.folder!==undefined && target!=='archive' && !/^user_[a-f0-9]{32}$/.test(target))
+    throw Error('Unsupported Quick Step folder');
+  if(!label&&!step.flagged&&step.folder===undefined)throw Error('Empty Quick Step');
+  return withTransaction(pool,async c=>{
+    await ensureMailReadAccess(c,key,mailbox);
+    if(target!==source&&target.startsWith('user_')){
+      const folder=await c.query('SELECT folder_key FROM enkyron_mail_local_folders '+
+        'WHERE workspace_key=$1 AND folder_key=$2 FOR SHARE',[key,target]);
+      if(!folder.rows.length)throw Error('Quick Step folder missing');
+    }
+    if(label){
+      const category=await c.query('SELECT label_id FROM enkyron_mail_local_labels '+
+        'WHERE workspace_key=$1 AND label_id=$2 FOR SHARE',[key,label]);
+      if(!category.rows.length)throw Error('Quick Step category missing');
+    }
+    const args=[key,mailbox,thread];
+    const where=' WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3';
+    const row=(await c.query('SELECT folder_key,flagged FROM enkyron_mail_local_threads'+
+      where+' FOR UPDATE',args)).rows[0];
+    if(!row||row.folder_key!==source)throw Error('Conversation changed. Refresh local Mail.');
+    const flag=Boolean(step.flagged&&!row.flagged);
+    if(flag||target!==source){
+      await c.query('UPDATE enkyron_mail_local_threads SET folder_key=$4,flagged=$5'+where,
+        [...args,target,flag||row.flagged]);
+      if(flag)await audit(c,key,actor,'thread_flagged',{quick_step:true},mailbox,thread);
+      if(target!==source)await audit(c,key,actor,'thread_moved',{source,target,quick_step:true},mailbox,thread);
+    }
+    if(label){
+      const added=await c.query('INSERT INTO enkyron_mail_thread_labels '+
+        '(workspace_key,mailbox_key,thread_id,label_id) VALUES($1,$2,$3,$4) '+
+        'ON CONFLICT DO NOTHING RETURNING label_id',[...args,label]);
+      if(added.rows.length)await audit(c,key,actor,'thread_labeled',{label_id:label,quick_step:true},mailbox,thread);
+    }
+    return {applied:true,provider_unchanged:true};
+  });
+}
+
 export async function moveLocalThread(pool,actor,input){
+  if(input && Object.hasOwn(input,'quick_step'))return applyQuickStep(pool,actor,input);
   if(input && Object.hasOwn(input,'moves'))return moveLocalBatch(pool,actor,input.moves);
   const key=scope(actor),{mailbox,thread}=checkTarget(input);
   const target=requireFolderKey(input?.folder);

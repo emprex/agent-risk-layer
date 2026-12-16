@@ -183,4 +183,30 @@ test('Mail survives sync and reopening with its filing and read status', async t
   await route('support',missingId,'user_'+'a'.repeat(32));
   for(const id of [otherId,missingId])assert.equal((await location(id)).folder_key,'inbox');
   assert.equal((await db.query("SELECT * FROM enkyron_mail_local_events WHERE detail->>'automatic'='true'")).rows.length,1);
+
+  await db.exec('CREATE UNIQUE INDEX one_category ON enkyron_mail_thread_labels(workspace_key,mailbox_key,thread_id,label_id)');
+  const category=await call('createLocalLabel',{name:'Priority, client'});
+  const step={mailbox:'support',thread_id:ruleId,source:'inbox',
+    quick_step:{label_id:category.id,flagged:true,folder:dest}};
+  await assert.rejects(mail.moveLocalThread(pool,'other',step),/permission/);
+  await assert.rejects(call('moveLocalThread',{...step,source:'archive'}),/changed/);
+  await assert.rejects(call('moveLocalThread',{...step,quick_step:{folder:'trash'}}),/Unsupported/);
+  await assert.rejects(call('moveLocalThread',{...step,quick_step:{label_id:randomUUID(),flagged:true}}),/category/);
+  // Force a failure after the move and flag writes. Neither should survive.
+  await db.exec("ALTER TABLE enkyron_mail_thread_labels ADD CONSTRAINT fail_insert CHECK (false) NOT VALID");
+  await assert.rejects(call('moveLocalThread',step),/fail_insert/);
+  await db.exec("ALTER TABLE enkyron_mail_thread_labels DROP CONSTRAINT fail_insert");
+  const readStep=async()=> (await call('localMailList',{folder:'all',search:'Project review'})).items.find(r=>r.id===ruleId);
+  const unchanged=await readStep();
+  assert.equal(unchanged.flagged,false);
+  assert.equal(unchanged.folder_key,'inbox');
+  assert.deepEqual(unchanged.category_ids,[]);
+  assert.equal((await call('moveLocalThread',step)).provider_unchanged,true);
+  const updated=await readStep();
+  assert.deepEqual(updated.category_ids,[category.id]);
+  assert.equal(updated.labels,'Priority, client');
+  assert.equal(updated.flagged,true);
+  assert.deepEqual(await location(ruleId),{folder_key:dest,provider_folder:'inbox',unread:true});
+  await call('moveLocalThread',{...step,source:dest});
+  assert.equal((await db.query("SELECT * FROM enkyron_mail_local_events WHERE detail->>'quick_step'='true'")).rows.length,3);
 });
