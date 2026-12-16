@@ -301,3 +301,54 @@ class ArchivedReader(unittest.TestCase):
         details.findChild(QPushButton, 'enkyronTaskOpenSourceMail').click()
         self.assertEqual(links[0]['mailbox'], box)
         self.assertIn(thread, links[0].values())
+
+    def test_my_day_refresh_scope_and_drop(self):
+        from unittest.mock import Mock
+        from desktop.enkyron_calendar_view import MailDayPanel, MailCalendarView, parse_task_mail_source
+        app = QApplication.instance() or QApplication([])
+        mail, calendar, bridge = MailInboxView(), MailCalendarView(), Mock()
+        self.addCleanup(mail.close)
+        self.addCleanup(calendar.close_editors)
+        self.addCleanup(calendar.close)
+        mail.set_owner_mailboxes({'mailboxes': [
+            dict(key=k, address=k+'@example.org') for k in ('direction', 'support')]})
+        mail.set_local_mode()
+        panel = MailDayPanel(mail, calendar, bridge)
+        mail.install_day_panel(panel)
+        mail.show()
+        app.processEvents()
+        bridge.call.assert_not_called()
+        mail.day_button.click()
+        self.assertEqual(bridge.call.call_args.args[0], "calendar-list")
+        first = bridge.call.call_args.kwargs
+        panel.refresh()
+        current = bridge.call.call_args.kwargs
+        start, end = current['payload']['start'], current['payload']['end']
+        current['callback'](dict(events=[dict(title='Call', starts_at=start)],
+            tasks=[dict(title='Plan', due_at=start), dict(title='Tomorrow', due_at=end),
+                   dict(title='Done', due_at=start, completed_at=start)]), None)
+        first['callback'](None, 'late error')
+        self.assertIn('Today', panel.status.text())
+        self.assertEqual(panel.tasks.count(), 1)
+        self.assertIn('Plan', panel.tasks.item(0).text())
+        self.assertIn('Call', panel.events.item(0).text())
+        thread = '00000000-0000-0000-0000-000000000001'
+        mail.show_threads('all', [dict(id=thread, mailbox='support', subject='Follow up')])
+        mail.thread_list.setCurrentRow(0)
+        self.assertIsNone(panel.prefill(object(), 'Task'))
+        panel.prepare(mail.thread_list, 'Task')
+        task = calendar._dialogs[-1]
+        self.assertEqual(task.kind, 'task')
+        self.assertIn(thread, parse_task_mail_source(task.notes_input.toPlainText()).values())
+        panel.tasks.setCurrentRow(0)
+        panel.prepare(panel.tasks, 'Appointment')
+        appointment = calendar._dialogs[-1]
+        self.assertEqual(appointment.kind, 'event')
+        self.assertEqual(appointment.title_input.text(), 'Plan')
+        self.assertEqual(bridge.call.call_count, 2)
+        panel.refresh()
+        bridge.call.call_args.kwargs['callback'](None, 'offline')
+        self.assertIn('unavailable', panel.status.text())
+        mail.day_button.click()
+        self.assertFalse(panel.timer.isActive())
+        self.assertEqual(panel.tasks.count(), 0)

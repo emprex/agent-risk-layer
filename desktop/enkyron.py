@@ -45,7 +45,7 @@ if __package__:
     from .enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from .enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
     from .enkyron_mail_workspace import MailInboxView, format_mail_messages
-    from .enkyron_calendar_view import MailCalendarView, parse_task_mail_source
+    from .enkyron_calendar_view import MailCalendarView, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from .enkyron_mission_board import MissionBoardView
     from .enkyron_pilot_lab import PilotLabPanel
     from .enkyron_control_review import ControlReviewDialog
@@ -61,7 +61,7 @@ else:
     from enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
     from enkyron_mail_workspace import MailInboxView, format_mail_messages
-    from enkyron_calendar_view import MailCalendarView, parse_task_mail_source
+    from enkyron_calendar_view import MailCalendarView, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from enkyron_mission_board import MissionBoardView
     from enkyron_pilot_lab import PilotLabPanel
     from enkyron_control_review import ControlReviewDialog
@@ -2496,6 +2496,8 @@ class EnkyronWindow(QMainWindow):
             self.open_calendar_source_mail)
         self.calendar_view.companyFollowupRequested.connect(
             self.open_calendar_company_followup)
+        self.mail_day = MailDayPanel(self.mail_inbox, self.calendar_view, self.bridge)
+        self.mail_inbox.install_day_panel(self.mail_day)
         self.pages.addWidget(self.calendar_view)
         # ENK-08: internal planning Mission Board; audited edits are schema-gated.
         self.mission_board = MissionBoardView()
@@ -4787,23 +4789,9 @@ class EnkyronWindow(QMainWindow):
                 or self.mail_inbox.followup_task_button.isHidden()):
             return
 
-        subject = " ".join(str(subject or "").split())[:150] or "Mail conversation"
-        notes = (
-            "Source: ENKYRON Mail conversation (local reference only)\n"
-            f"Mailbox: {mailbox}\n"
-            f"Thread ID: {thread_id}\n"
-            f"Subject: {subject}\n\n"
-            + ("Agenda:\n" if appointment else "Follow-up instructions:\n")
-        )
-        self.navigation.setCurrentRow(4)
-        self.calendar_view.view_picker.setCurrentIndex(2)
-        self.calendar_view.calendar.setSelectedDate(QDate.currentDate())
-        self.calendar_view.tabs.setCurrentIndex(0 if appointment else 1)
         self.calendar_view.open_editor(
             "event" if appointment else "task",
-            prefill={"title": subject if appointment else ("Follow up: " + subject)[:200],
-                     "notes": notes}
-        )
+            prefill=mail_entry_prefill(mailbox, thread_id, subject, appointment))
 
     def open_saved_mail_followup_task(self, context):
         """Prepare a task from a stable saved-mail record, with human review."""
@@ -6875,6 +6863,7 @@ class EnkyronWindow(QMainWindow):
             self.batch_review_detached_window.close()
         # Calendar editors are independent windows and must close with ENKYRON.
         if hasattr(self, "calendar_view"):
+            self.mail_day.hide()
             self.calendar_view.close_editors()
         # Close independently opened mail conversations on workstation exit.
         for window in list(self.mail_full_text_windows.values()):
@@ -7082,6 +7071,7 @@ class EnkyronWindow(QMainWindow):
             if error or not isinstance(result, dict) or not result.get("id"):
                 QMessageBox.warning(self, "Calendar", str(error or "Could not save appointment."))
                 return
+            self.mail_day.refresh()
             self.load_calendar()
         self.bridge.call("calendar-create", payload=data, callback=received)
 
@@ -7111,6 +7101,7 @@ class EnkyronWindow(QMainWindow):
             if error or not isinstance(result, dict) or not result.get("id"):
                 QMessageBox.warning(self, "Calendar", str(error or "Could not save task."))
                 return
+            self.mail_day.refresh()
             task_id = result["id"]
             if mail_ref is None:
                 self.load_calendar()
@@ -7166,6 +7157,7 @@ class EnkyronWindow(QMainWindow):
                         task_id, error=("Save returned success, but the exact "
                                         "task could not be reread."))
                     return
+                self.mail_day.refresh()
                 self.calendar_view.finish_task_update(task_id, fresh_record=task)
                 self.calendar_view.request_range()
 
@@ -7179,6 +7171,7 @@ class EnkyronWindow(QMainWindow):
             if error or not isinstance(result, dict) or not result.get("completed"):
                 QMessageBox.warning(self, "Calendar", str(error or "Could not complete task."))
                 return
+            self.mail_day.refresh()
             self.load_calendar()
         self.bridge.call("calendar-task-complete", payload=data, callback=received)
 

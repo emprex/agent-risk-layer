@@ -109,7 +109,7 @@ class MailThreadList(QListWidget):
             painter.setFont(font)
             painter.setPen(QColor("#4f6c7a"))
             painter.drawText(QRect(13, 24, 180, 17),
-                             Qt.AlignmentFlag.AlignVCenter, "Move to folder")
+                             Qt.AlignmentFlag.AlignVCenter, "Folder or My Day")
         finally:
             painter.end()
         return picture
@@ -126,7 +126,7 @@ class MailThreadList(QListWidget):
         drag.setMimeData(mime)
         drag.setPixmap(self.compact_drag_preview(selected[0]))
         drag.setHotSpot(QPoint(13, 21))
-        drag.exec(Qt.DropAction.MoveAction)
+        drag.exec(Qt.DropAction.MoveAction | Qt.DropAction.CopyAction, Qt.DropAction.MoveAction)
 
 
 class InlineMailBrowser(QTextBrowser):
@@ -1103,7 +1103,10 @@ class MailInboxView(QWidget):
         self.splitter.addWidget(self.reader_stack)
         self.splitter.setSizes([440, 720])
         self.mail_stack.addWidget(self.splitter)
-        root.addWidget(self.mail_stack, 1)
+        self.work_area = QSplitter(Qt.Orientation.Horizontal)
+        self.work_area.setChildrenCollapsible(False)
+        self.work_area.addWidget(self.mail_stack)
+        root.addWidget(self.work_area, 1)
 
         self._show_empty("Inbox is empty", "No messages yet.")
 
@@ -2938,6 +2941,18 @@ class MailInboxView(QWidget):
         super().resizeEvent(event)
         if hasattr(self, "filing_tools"):
             self._fit_reader_tools()
+
+    def install_day_panel(self, panel):
+        self.day_button = QPushButton("My Day")
+        self.day_button.setCheckable(True)
+        self.day_button.setToolTip("Show appointments and tasks next to Mail")
+        self.day_button.toggled.connect(panel.setVisible)
+        self.primary_tools.addWidget(self.day_button)
+        self.work_area.addWidget(panel)
+        self.work_area.setStretchFactor(0, 1)
+        self.work_area.setStretchFactor(1, 0)
+        panel.hide()
+        self._fit_reader_tools()
 
     def _fit_reader_tools(self):
         needed = self.primary_tools.sizeHint().width() + self.filing_tools.sizeHint().width() + 64

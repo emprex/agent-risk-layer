@@ -64,3 +64,12 @@ width and on a second display. Work windows must move and resize independently.
 - [ ] Reopen drafts after restart. Verify Sent, threading, offline recovery, failure and retry without duplicate delivery.
 - [ ] Verify received attachments from metadata through quarantine, approval, preview and export. Confirm links to CRM, tickets, calendar and follow-up tasks stay scoped to the selected message.
 - [ ] Test manual and automatic receive, account separation, notifications, provider errors, privacy and responsiveness with a large mailbox.
+
+### 4. My Day in Mail
+
+- [x] Keep the conversation visible. Show today's London appointments and open tasks due today side by side with the reader. Ignore stale responses and distinguish errors from an empty day.
+- [x] Check the editor before writing. Dropping a conversation on Tasks or Calendar prepares an entry with a local reference. Scheduling a task copies its title and notes without completing it. Refresh every five minutes while visible and after a confirmed write.
+- [ ] Verify physical drag and drop, right-click completion, detached windows, restart and source links on Debian with PostgreSQL. Check smaller displays and day rollover.
+- [ ] Test contacts and recipient lookup, recurring entries, reminders, invitation responses, overdue tasks, and duplicate-free retry before claiming broader Outlook parity.
+
+Interaction references: [Outlook on the web](https://www.microsoft.com/en-gb/microsoft-365/outlook/web-email-login-for-outlook) and [Microsoft My Day](https://support.microsoft.com/en-us/outlook/calendar/drag-a-message-to-create-a-task).
