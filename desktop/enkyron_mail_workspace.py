@@ -41,6 +41,31 @@ _MAIL_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
 class MailThreadList(QListWidget):
     """Drag ONLY existing local Inbox conversations; never draft/attachment data."""
 
+    selectionGesture = Signal(bool)
+    selectPage = Signal()
+
+    def mousePressEvent(self, event):
+        if (self.selectionMode() == self.SelectionMode.ExtendedSelection
+                and event.button() == Qt.MouseButton.LeftButton):
+            self.selectionGesture.emit(bool(event.modifiers() & (
+                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)))
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        if self.selectionMode() == self.SelectionMode.ExtendedSelection:
+            if event.matches(QKeySequence.StandardKey.SelectAll):
+                self.selectPage.emit()
+                return
+            if event.key() == Qt.Key.Key_Escape:
+                self.selectionGesture.emit(False)
+                return
+            if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Home,
+                               Qt.Key.Key_End, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+                               Qt.Key.Key_Space):
+                self.selectionGesture.emit(bool(event.modifiers() & (
+                    Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier)))
+        super().keyPressEvent(event)
+
     def mimeData(self, items):
         mime = QMimeData()
         if len(items) != 1:
@@ -505,6 +530,7 @@ class MailInboxView(QWidget):
     fullTextRequested = Signal(str, str, str)
     localCompanyLinkRequested = Signal(str, str)
     linkedCompanyOpenRequested = Signal(str, str, str)
+    eventFromMailRequested = Signal(str, str, str)
     taskFromMailRequested = Signal(str, str, str)
     taskFromSavedMailRequested = Signal(dict)
     localTicketLinkRequested = Signal(str, str)
@@ -713,25 +739,15 @@ class MailInboxView(QWidget):
         toolbar.addWidget(self.quick_filter)
         order_tools = QHBoxLayout()
         order_tools.addWidget(self.mail_sort, 1)
-        self.select_batch = QToolButton()
-        self.select_batch.setText("Select")
-        self.select_batch.setToolTip("Select several local conversations without opening them")
-        self.select_batch.setCheckable(True)
-        self.select_batch.toggled.connect(self._batch_mode)
-        self.select_batch.hide()
-        self.select_batch.setEnabled(False)
-        order_tools.addWidget(self.select_batch)
+        self._grouping = False
         self.undo_batch = QToolButton()
         self.undo_batch.setText("Undo")
         self.undo_batch.setToolTip("Undo the last group move if the conversations are unchanged")
         self.undo_batch.clicked.connect(self._undo_batch)
         self.undo_batch.hide()
         order_tools.addWidget(self.undo_batch)
-        for button in (self.select_batch, self.undo_batch):
-            button.setStyleSheet("QToolButton {padding:5px 9px; border:1px solid #c7d7df;"
-                                 "border-radius:5px; background:white;}"
-                                 "QToolButton:checked {background:#176c7b; color:white;}"
-                                 "QToolButton:disabled {color:#8094a1;}")
+        self.undo_batch.setStyleSheet("QToolButton {padding:5px 9px; border:1px solid #c7d7df;"
+                                      "border-radius:5px; background:white;}")
         left_layout.addLayout(order_tools)
         self.thread_list = MailThreadList()
         self.thread_list.setObjectName("enkyronMailThreadList")
@@ -750,6 +766,8 @@ class MailInboxView(QWidget):
             "QListWidget::item:hover { background: #f0f6fa; }"
         )
         self.thread_list.currentItemChanged.connect(self._selected)
+        self.thread_list.selectionGesture.connect(self._batch_mode)
+        self.thread_list.selectPage.connect(self._select_visible)
         self.thread_list.itemSelectionChanged.connect(self._batch_count)
         self.thread_list.itemDoubleClicked.connect(self._open_current_thread)
         self.thread_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -953,11 +971,23 @@ class MailInboxView(QWidget):
         self.ticket_link_button.clicked.connect(self._request_ticket_link)
         self.ticket_link_button.hide()
         record_tools.addWidget(self.ticket_link_button)
-        self.followup_task_button = QPushButton("Create follow-up task…")
+        self.followup_task_button = QToolButton()
+        self.followup_task_button.setText("Create follow-up task…")
+        self.followup_task_button.setStyleSheet(
+            "QToolButton {background:white; color:#20354a; padding:9px 28px 9px 12px;"
+            "border:1px solid #c7d7df; border-radius:5px;}"
+            "QToolButton:hover {background:#e5f3f5;}"
+            "QToolButton::menu-button {width:22px; border-left:1px solid #c7d7df;}")
+        self.followup_task_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.calendar_menu = QMenu(self.followup_task_button)
+        self.calendar_menu.addAction("Create follow-up task…").triggered.connect(
+            self._request_followup_task)
+        self.appointment_action = self.calendar_menu.addAction("Create appointment…")
+        self.appointment_action.triggered.connect(lambda: self._request_followup_task(event=True))
         self.followup_task_button.setObjectName("enkyronMailCreateTask")
         self.followup_task_button.setToolTip(
-            "Prepare a Calendar task from this saved email; nothing is sent")
-        self.followup_task_button.clicked.connect(self._request_followup_task)
+            "Create a task or use the arrow for a Calendar appointment")
+        self.followup_task_button.clicked.connect(lambda: self._request_followup_task())
         self.followup_task_button.hide()
         record_tools.addWidget(self.followup_task_button)
         self.document_dossier_button = QPushButton("Save to dossier…")
@@ -1064,30 +1094,9 @@ class MailInboxView(QWidget):
         self.batch_title = QLabel()
         self.batch_title.setStyleSheet("font-weight:bold; font-size:18px; color:#176c7b;")
         batch.addWidget(self.batch_title)
-        guide = QLabel("Click conversations to select or deselect them. Only visible conversations "
-                       "on this page are included. Filing is local to ENKYRON.")
+        guide = QLabel("Use Archive, Spam, Trash or Move above. Esc clears the selection.")
         guide.setWordWrap(True)
         batch.addWidget(guide)
-        pick = QHBoxLayout()
-        self.batch_all = QPushButton("Select page")
-        self.batch_all.clicked.connect(self._select_visible)
-        pick.addWidget(self.batch_all)
-        clear = QPushButton("Clear")
-        clear.clicked.connect(self.thread_list.clearSelection)
-        pick.addWidget(clear)
-        pick.addStretch()
-        batch.addLayout(pick)
-        self.batch_actions = QFrame()
-        filing = QHBoxLayout(self.batch_actions)
-        filing.setContentsMargins(0, 0, 0, 0)
-        self.batch_folder = QComboBox()
-        self.batch_folder.setAccessibleName("Destination folder")
-        filing.addWidget(self.batch_folder, 1)
-        self.batch_apply = QPushButton("Move selected")
-        self.batch_apply.setObjectName("primary")
-        self.batch_apply.clicked.connect(self._submit_batch)
-        filing.addWidget(self.batch_apply)
-        batch.addWidget(self.batch_actions)
         batch.addStretch()
         self.reader_stack.addWidget(self.batch_page)
         self.reader_stack.setCurrentIndex(0)
@@ -1139,7 +1148,7 @@ class MailInboxView(QWidget):
         self.local_earlier_button.show()
         self.local_later_button.show()
         self.mail_sort.show()
-        self.select_batch.show()
+        self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.quick_filter.show()
         self.search_scope.show()
         self.search_submit.show()
@@ -1589,18 +1598,17 @@ class MailInboxView(QWidget):
                 yield row, ref, source
 
     def _batch_mode(self, active):
-        if active and (not self.reply_editor.isHidden() or self._batch_pending):
-            self.select_batch.blockSignals(True)
-            self.select_batch.setChecked(False)
-            self.select_batch.blockSignals(False)
+        if active == self._grouping or self._batch_pending:
             return
+        if active and (not self.reply_editor.isHidden() or not any(self._batch_rows())):
+            return
+        self._grouping = active
         if active:
             self._selected(None, self.thread_list.currentItem())
         self.thread_list.blockSignals(True)
-        self.thread_list.clearSelection()
-        self.thread_list.setCurrentRow(-1)
-        self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection
-            if active else QAbstractItemView.SelectionMode.SingleSelection)
+        if not active:
+            self.thread_list.clearSelection()
+            self.thread_list.setCurrentRow(-1)
         for index in range(self.thread_list.count()):
             item = self.thread_list.item(index)
             ref = item.data(Qt.ItemDataRole.UserRole)
@@ -1609,30 +1617,37 @@ class MailInboxView(QWidget):
                               else item.flags() | Qt.ItemFlag.ItemIsSelectable)
         self.thread_list.setDragEnabled(not active)
         self.thread_list.blockSignals(False)
-        self.select_batch.setText("Cancel" if active else "Select")
-        self.undo_batch.setEnabled(not active and not self._batch_pending)
+        self.undo_batch.setEnabled(not active)
+        for button in (self.flag_action, self.read_action, self.more_action):
+            button.setEnabled(not active)
         if active:
-            self.batch_folder.clear()
-            sources = {source for _, _, source in self._batch_rows()}
-            for folder in self.local_folders:
-                key = folder.get("key")
-                if key not in ("sent", "drafts", "hidden") and sources != {key}:
-                    self.batch_folder.addItem(folder.get("name") or key, key)
             self.reader_stack.setCurrentWidget(self.batch_page)
             self._batch_count()
         else:
+            self._reset_commands()
             self.reader_empty_text.setText("Select a conversation to read it")
             self.reader_stack.setCurrentIndex(0)
 
     def _batch_count(self):
-        if not self.select_batch.isChecked():
+        if not self._grouping:
             return
         rows = list(self._batch_rows())
         count = sum(row.isSelected() for row, _, _ in rows)
-        self.batch_title.setText(f"{count} of {len(rows)} conversations selected")
-        self.batch_actions.setEnabled(0 < count <= 50 and self.batch_folder.count() > 0)
+        self.batch_title.setText(f"{count} of {len(rows)} conversations selected"
+                                 + (" · Select up to 50" if count > 50 else ""))
+        self.filing_tools.setEnabled(0 < count <= 50)
+        sources = {source for row, _, source in rows if row.isSelected()}
+        self.archive_action.setEnabled(sources != {"archive"})
+        self.trash_action.setEnabled(sources != {"trash"})
+        self._spam_target = "inbox" if sources == {"spam"} else "spam"
+        self.spam_action.setText("Not spam" if self._spam_target == "inbox" else "Spam")
+        self.spam_action.setToolTip("Move selection to local " + self._spam_target.title())
+        self.spam_action.setAccessibleName(self.spam_action.toolTip())
 
     def _select_visible(self):
+        self._batch_mode(True)
+        if not self._grouping:
+            return
         self.thread_list.blockSignals(True)
         self.thread_list.clearSelection()
         for row, _, _ in self._batch_rows():
@@ -1640,10 +1655,9 @@ class MailInboxView(QWidget):
         self.thread_list.blockSignals(False)
         self._batch_count()
 
-    def _submit_batch(self):
-        if self._batch_pending or not self.select_batch.isChecked():
+    def _submit_batch(self, dest):
+        if self._batch_pending or not self._grouping:
             return
-        dest = self.batch_folder.currentData()
         moves = [dict(mailbox=box, thread_id=thread, source=source, folder=dest)
                  for row, (box, thread), source in self._batch_rows()
                  if row.isSelected() and source != dest]
@@ -1660,7 +1674,7 @@ class MailInboxView(QWidget):
         self._send_batch(moves)
 
     def _undo_batch(self):
-        if self._undo_moves and not self.select_batch.isChecked() and self.reply_editor.isHidden():
+        if self._undo_moves and not self._grouping and self.reply_editor.isHidden():
             self._send_batch(self._undo_moves)
 
     def _send_batch(self, moves):
@@ -1673,7 +1687,7 @@ class MailInboxView(QWidget):
     def finish_batch(self, moves, result):
         self._batch_pending = False
         self.setEnabled(True)
-        self.select_batch.setChecked(False)
+        self._batch_mode(False)
         ok = (isinstance(result, dict) and result.get("moved") is True
               and result.get("count") == len(moves))
         undoing = moves is self._undo_moves
@@ -1685,9 +1699,8 @@ class MailInboxView(QWidget):
         return ("Restored" if undoing else "Moved") + f" {len(moves)} local conversation(s)."
 
     def _clear_threads(self, explanation, preserve_search=False):
-        self.select_batch.setChecked(False)
+        self._batch_mode(False)
         self.hide_reply_editor()
-        self.select_batch.setEnabled(False)
         self._reset_commands()
         self.full_text_button.hide()
         self.reader_actions.hide()
@@ -1769,8 +1782,20 @@ class MailInboxView(QWidget):
         if self.selected_mailbox is not None:
             self.folderChanged.emit(folder)
 
+    def _group_menu(self, point):
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        sources = {src for row, _, src in self._batch_rows() if row.isSelected()}
+        for folder in self.local_folders:
+            key = folder.get("key")
+            if key not in ("sent", "drafts", "hidden") and sources != {key}:
+                action = menu.addAction("Move to " + (folder.get("name") or key))
+                action.triggered.connect(lambda checked=False, dest=key: self._submit_batch(dest))
+        menu.popup(point)
+
     def _thread_context_menu(self, pos):
-        if self.select_batch.isChecked():
+        if self._grouping:
+            self._group_menu(self.thread_list.viewport().mapToGlobal(pos))
             return
         item = self.thread_list.itemAt(pos)
         if item is None or self.connection_state != 'connected':
@@ -1834,7 +1859,7 @@ class MailInboxView(QWidget):
                     and page == 0 and self._local_page == 0
                     and not self.search.text().strip()
                     and not self._local_search_query)
-        if preserve_reader and (not live or self.select_batch.isChecked()):
+        if preserve_reader and (not live or self._grouping):
             return False
         selected = self.thread_list.currentItem() if live else None
         selected_ref = (selected.data(Qt.ItemDataRole.UserRole)
@@ -2021,7 +2046,7 @@ class MailInboxView(QWidget):
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, ("filed-record", index))
             item.setToolTip("Right-click to move or restore this saved record")
-            if self.select_batch.isChecked():
+            if self._grouping:
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
             self.thread_list.addItem(item)
         self.thread_list.blockSignals(False)
@@ -2137,6 +2162,8 @@ class MailInboxView(QWidget):
         self.forward_button.show()
         self.flag_action.setText("☆")
         self.read_action.setText("Mark unread")
+        self.archive_action.setEnabled(True)
+        self.trash_action.setEnabled(True)
         self.archive_action.show()
         self.trash_action.show()
         self._spam_target = "spam"
@@ -2193,10 +2220,8 @@ class MailInboxView(QWidget):
         self.count.setText(
             summary + (" · more available" if self._has_more else "")
         )
-        self.select_batch.setEnabled(self.local_mode and self.reply_editor.isHidden()
-                                     and any(self._batch_rows()))
-        if self.select_batch.isChecked():
-            self.select_batch.setChecked(False)
+        if self._grouping:
+            self._batch_mode(False)
         selected = self.thread_list.currentItem()
         if selected is not None and selected.isHidden() and self.reply_editor.isHidden():
             self.thread_list.setCurrentRow(-1)
@@ -2224,7 +2249,7 @@ class MailInboxView(QWidget):
             self.mail_stack.setCurrentIndex(1)
 
     def _selected(self, current, _previous):
-        if current is not None and self.select_batch.isChecked():
+        if current is not None and self._grouping:
             return
         if (current is not _previous and
                 not self._confirm_inline_reply_discard()):
@@ -2316,7 +2341,7 @@ class MailInboxView(QWidget):
         self.threadRequested.emit(source, thread_id)
 
     def _open_current_thread(self, current):
-        if self.select_batch.isChecked():
+        if self._grouping:
             return
         if not current or self.connection_state != "connected":
             return
@@ -2440,12 +2465,13 @@ class MailInboxView(QWidget):
         context = self._saved_task_context()
         if context is None:
             return
+        self.followup_task_button.setMenu(None)
         self.followup_task_button.setText(
             "Create follow-up task…" if context["kind"] == "sent"
             else "Create task…")
         self.followup_task_button.show()
 
-    def _request_followup_task(self):
+    def _request_followup_task(self, _checked=False, *, event=False):
         if (not self.local_mode
                 or self.connection_state != "connected"
                 or self.followup_task_button.isHidden()
@@ -2454,7 +2480,8 @@ class MailInboxView(QWidget):
 
         context = self._saved_task_context()
         if context is not None:
-            self.taskFromSavedMailRequested.emit(context)
+            if not event:
+                self.taskFromSavedMailRequested.emit(context)
             return
 
         current = self.thread_list.currentItem()
@@ -2467,7 +2494,12 @@ class MailInboxView(QWidget):
                                  self.current_thread_id)):
             return
 
-        self.taskFromMailRequested.emit(
+        if not self.reply_editor.isHidden():
+            self.connection_label.setText("Finish your reply before opening Calendar.")
+            self.connection_label.show()
+            return
+        signal = self.eventFromMailRequested if event else self.taskFromMailRequested
+        signal.emit(
             self.current_thread_mailbox,
             self.current_thread_id,
             self.subject.text().strip()[:200]
@@ -2815,11 +2847,11 @@ class MailInboxView(QWidget):
         self.reply_add_people.show()
         self.reply_all_toggle.show()
         self.reply_preview.show()
-        self.select_batch.setEnabled(False)
         self.undo_batch.setEnabled(False)
         self.quick_filter.setEnabled(False)
         self.search_scope.setEnabled(False)
         self.mail_sort.setEnabled(False)
+        self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.reply_editor.show()
         self.reply_body.setFocus()
         return True
@@ -2843,6 +2875,7 @@ class MailInboxView(QWidget):
         self.reply_all_toggle.hide()
         self.reply_preview.hide()
         self.reply_people_panel.hide()
+        self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.reply_editor.show()
         self.reply_body.setFocus()
         return True
@@ -2887,8 +2920,11 @@ class MailInboxView(QWidget):
         self.search_scope.setEnabled(self._folder not in ("sent", "drafts"))
         self.mail_sort.setEnabled(True)
         self.reply_editor.hide()
-        self.select_batch.setEnabled(self.local_mode and any(self._batch_rows()))
-        self.undo_batch.setEnabled(not self.select_batch.isChecked())
+        if self.local_mode:
+            mode = QAbstractItemView.SelectionMode
+            self.thread_list.setSelectionMode(mode.SingleSelection if self._folder in ("sent", "drafts")
+                                              else mode.ExtendedSelection)
+        self.undo_batch.setEnabled(not self._grouping)
         self.reply_body.clear()
         self.reply_send.setEnabled(True)
         self.reply_people_panel.hide()
@@ -2962,6 +2998,9 @@ class MailInboxView(QWidget):
             self.replyAllRequested.emit(self.current_thread_mailbox, self.current_thread_id)
 
     def _choose_destination(self):
+        if self._grouping:
+            self._group_menu(self.move_action.mapToGlobal(self.move_action.rect().bottomLeft()))
+            return
         row = self._reader_selection()
         if row is None:
             return
@@ -2981,6 +3020,9 @@ class MailInboxView(QWidget):
         menu.popup(self.move_action.mapToGlobal(self.move_action.rect().bottomLeft()))
 
     def _reader_move(self, folder):
+        if self._grouping:
+            self._submit_batch(folder)
+            return
         row = self._reader_selection()
         if row is None or folder == row.data(Qt.ItemDataRole.UserRole + 1):
             return
@@ -3145,6 +3187,8 @@ class MailInboxView(QWidget):
         self.ticket_link_button.setVisible(
             self.local_mode and bool(messages)
             and self.selected_folder not in ("sent", "drafts", "spam", "trash"))
+        self.followup_task_button.setMenu(self.calendar_menu)
+        self.followup_task_button.setText("Create follow-up task…")
         self.followup_task_button.setVisible(
             self.local_mode and bool(messages))
         self.attachment_button.setVisible(self.local_mode and any(

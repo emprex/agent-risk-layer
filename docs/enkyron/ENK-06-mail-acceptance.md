@@ -51,10 +51,14 @@ width and on a second display. Work windows must move and resize independently.
 - [x] Test toolbar signals for read state, stars, separate window and Reply all. Keep unsent text when updating the star.
 - [ ] Check all-mail search and sorting. Complete date filters and search beyond cached text. Verify duplicate handling.
 - [x] Select visible local conversations (up to 50), confirm Spam or Trash, move atomically and undo the last batch in the same session. Reject undo if a row changed. Exercise with Qt and database fixtures.
-- [ ] On Debian, check Select → Select page → Archive → Move selected → Undo. Confirm unread counts, automatic refresh, and empty Inbox status after a failed receive.
+- [x] Use native extended selection in the local conversation list. Click to read, Ctrl+click to toggle, Shift+click for a range, Ctrl+A for visible eligible conversations on this page, Esc to clear. Reuse the filing toolbar and right-click menu.
+- [ ] On Debian, check Ctrl+A → Archive → Undo. Confirm unread counts, automatic refresh, and empty Inbox status after a failed receive.
 - [ ] Distinguish local filing from provider actions. Verify sender blocking, reversible rules, safe unsubscribe and false-positive recovery separately. Moving mail locally does not stop delivery.
 
 ### 3. Write, send and follow up
+
+- [x] Test the Mail task split button and Calendar appointment form with Qt fixtures. The arrow offers Create appointment. The editor requires Save and sends no invitations. Open source email resolves a local reference in notes.
+- [ ] On Debian, save a Mail appointment, restart, reopen its source from Calendar and check that the same conversation opens.
 
 - [ ] Verify account identity, compose, reply, reply all, forward, To/Cc/Bcc, address completion, signature, templates and attachment limits.
 - [ ] Reopen drafts after restart. Verify Sent, threading, offline recovery, failure and retry without duplicate delivery.

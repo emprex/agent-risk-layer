@@ -206,17 +206,16 @@ class ArchivedReader(unittest.TestCase):
         view.batchMoveRequested.connect(batches.append)
         view.threadRequested.connect(lambda *args: reads.append(args))
         view.show_threads('all', rows, folder='inbox')
-        view.select_batch.click()
-        view.batch_all.click()
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import Qt
+        QTest.keyClick(view.thread_list, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
         self.assertFalse(view.show_threads('all', [], preserve_reader=True))
         for folder in ('trash', 'spam'):
-            view.batch_folder.setCurrentIndex(view.batch_folder.findData(folder))
             with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as ask:
-                view.batch_apply.click()
+                getattr(view, folder + "_action").click()
                 ask.assert_called_once()
         self.assertEqual(batches, [])
-        view.batch_folder.setCurrentIndex(view.batch_folder.findData('archive'))
-        view.batch_apply.click()
+        view.archive_action.click()
         self.assertEqual(reads, [])
         self.assertCountEqual(batches[0], [dict(mailbox=r['mailbox'], thread_id=r['id'],
                               source='inbox', folder='archive') for r in rows])
@@ -229,3 +228,76 @@ class ArchivedReader(unittest.TestCase):
         self.assertEqual(batches[1], undo)
         view.finish_batch(batches[1], dict(moved=True, count=2, undo=batches[0]))
         self.assertTrue(view.undo_batch.isHidden())
+
+    def test_native_click_range_and_calendar(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QPushButton
+        from desktop.enkyron_calendar_view import MailCalendarView
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_owner_mailboxes({'mailboxes': [
+            dict(key=k, address=k+'@example.org') for k in ('direction', 'support')]})
+        view.set_local_mode()
+        view.resize(1500, 800)
+        view.show()
+        rows = [dict(id=f'00000000-0000-0000-0000-{i:012d}', mailbox='direction',
+                     subject='Meeting', unread=True, folder_key='inbox') for i in range(1, 5)]
+        reads, events, tasks = [], [], []
+        view.threadRequested.connect(lambda *args: reads.append(args))
+        view.eventFromMailRequested.connect(lambda *args: events.append(args))
+        view.taskFromMailRequested.connect(lambda *args: tasks.append(args))
+        view.show_threads('all', rows, folder='inbox')
+        app.processEvents()
+        listing = view.thread_list
+        def click(index, modifiers=Qt.KeyboardModifier.NoModifier):
+            point = listing.visualItemRect(listing.item(index)).center()
+            QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, modifiers, point)
+        def selected():
+            return sorted(listing.row(item) for item in listing.selectedItems())
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        click(0)
+        self.assertEqual(len(reads), 1)
+        click(2, ctrl)
+        self.assertEqual(selected(), [0, 2])
+        click(2, ctrl)
+        self.assertEqual(selected(), [0])
+        click(0)
+        click(3, Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(selected(), [0, 1, 2, 3])
+        self.assertEqual(len(reads), 2)
+        QTest.keyClick(listing, Qt.Key.Key_Escape)
+        self.assertEqual(selected(), [])
+        click(1, ctrl)
+        self.assertEqual(selected(), [1])
+        self.assertEqual(len(reads), 2)
+        click(1)
+        self.assertEqual(len(reads), 3)
+        box, thread = reads[-1]
+        self.assertTrue(view.show_messages(box, thread, [dict(text='Example', subject='Meeting')]))
+        view.followup_task_button.click()
+        view.appointment_action.trigger()
+        self.assertEqual(events, [(box, thread, 'Meeting')])
+        self.assertEqual(tasks, events)
+        calendar = MailCalendarView()
+        self.addCleanup(calendar.close)
+        saved, links = [], []
+        calendar.eventCreateRequested.connect(saved.append)
+        calendar.sourceMailRequested.connect(links.append)
+        notes = ('Source: ENKYRON Mail conversation (local reference only)\n'
+                 f'Mailbox: {box}\nThread ID: {thread}\nSubject: Meeting\n\nAgenda:\n')
+        calendar.open_editor('event', prefill=dict(title='Meeting', notes=notes))
+        editor = calendar._dialogs[-1]
+        self.addCleanup(editor.close)
+        self.assertEqual(editor.title_input.text(), 'Meeting')
+        self.assertEqual(editor.notes_input.toPlainText(), notes)
+        self.assertEqual(saved, [])
+        editor.save_button.click()
+        self.assertEqual(len(saved), 1)
+        calendar._show_item_details('Appointment', saved[0])
+        details = calendar._dialogs[-1]
+        self.addCleanup(details.close)
+        details.findChild(QPushButton, 'enkyronTaskOpenSourceMail').click()
+        self.assertEqual(links[0]['mailbox'], box)
+        self.assertIn(thread, links[0].values())

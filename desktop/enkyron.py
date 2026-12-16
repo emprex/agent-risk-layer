@@ -2022,6 +2022,9 @@ class EnkyronWindow(QMainWindow):
         self.mail_inbox.localCompanyLinkRequested.connect(self.open_mail_company_link)
         self.mail_inbox.linkedCompanyOpenRequested.connect(self.open_mail_linked_company)
         self.mail_inbox.localTicketLinkRequested.connect(self.open_mail_ticket_link)
+        self.mail_inbox.eventFromMailRequested.connect(
+            lambda box, thread, subject: self.open_mail_followup_task(
+                box, thread, subject, appointment=True))
         self.mail_inbox.taskFromMailRequested.connect(
             self.open_mail_followup_task)
         self.mail_inbox.taskFromSavedMailRequested.connect(
@@ -4770,8 +4773,8 @@ class EnkyronWindow(QMainWindow):
         dialog.show()
         read_existing()
 
-    def open_mail_followup_task(self, mailbox, thread_id, subject):
-        """Prepare a local task; source reference is notes, not a CRM link."""
+    def open_mail_followup_task(self, mailbox, thread_id, subject, *, appointment=False):
+        """Prepare a local task or appointment; source reference is notes, not a CRM link."""
         if (mailbox not in ("direction", "support")
                 or not isinstance(thread_id, str)
                 or not re.fullmatch(
@@ -4790,14 +4793,15 @@ class EnkyronWindow(QMainWindow):
             f"Mailbox: {mailbox}\n"
             f"Thread ID: {thread_id}\n"
             f"Subject: {subject}\n\n"
-            "Follow-up instructions:\n"
+            + ("Agenda:\n" if appointment else "Follow-up instructions:\n")
         )
         self.navigation.setCurrentRow(4)
         self.calendar_view.view_picker.setCurrentIndex(2)
         self.calendar_view.calendar.setSelectedDate(QDate.currentDate())
+        self.calendar_view.tabs.setCurrentIndex(0 if appointment else 1)
         self.calendar_view.open_editor(
-            "task",
-            prefill={"title": ("Follow up: " + subject)[:200],
+            "event" if appointment else "task",
+            prefill={"title": subject if appointment else ("Follow up: " + subject)[:200],
                      "notes": notes}
         )
 

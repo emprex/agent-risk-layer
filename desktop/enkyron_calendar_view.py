@@ -628,7 +628,7 @@ class MailCalendarView(QWidget):
         chosen_date = (QDate.currentDate() if prefill is not None
                        else self.calendar.selectedDate())
         dialog = CalendarEntryDialog(chosen_date, kind, edit_record=edit_record)
-        if kind == "task" and isinstance(prefill, dict):
+        if kind in ("task", "event") and isinstance(prefill, dict):
             dialog.title_input.setText(
                 str(prefill.get("title") or "")[:200])
             dialog.notes_input.setPlainText(
@@ -795,16 +795,16 @@ class MailCalendarView(QWidget):
             edit.clicked.connect(lambda: self.open_editor(
                 "task", edit_record=record, details_dialog=dialog))
             layout.addWidget(edit)
-            reference = parse_task_mail_source(record.get("notes"))
-            if reference is not None:
-                source_button = QPushButton("Open source email")
-                source_button.setObjectName("enkyronTaskOpenSourceMail")
-                source_button.setToolTip(
-                    "Read the exact referenced message from ENKYRON Mail")
-                source_button.clicked.connect(
-                    lambda _checked=False, ref=reference:
-                    self.sourceMailRequested.emit(ref))
-                layout.addWidget(source_button)
+        reference = parse_task_mail_source(record.get("notes"))
+        if reference is not None:
+            source_button = QPushButton("Open source email")
+            source_button.setObjectName("enkyronTaskOpenSourceMail")
+            source_button.setToolTip(
+                "Read the exact referenced message from ENKYRON Mail")
+            source_button.clicked.connect(
+                lambda _checked=False, ref=reference:
+                self.sourceMailRequested.emit(ref))
+            layout.addWidget(source_button)
 
         close = QPushButton("Close")
         close.clicked.connect(dialog.accept)
