@@ -1,6 +1,6 @@
 // Local-first ENKYRON Mail organization. Resend is transport-only.
 // No provider folder mutation, deletion, implicit send, or HTML rendering.
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {mailThreads,mailMessages} from './enkyron-mail-service.mjs';
 import {OWNER_MAILBOXES} from './enkyron-owner-mail-access.mjs';
 import {lockLocalThread,manuallyWaitForReply,reopenWaitingThread,waitingMarker,newerInbound} from './enkyron-mail-reply-filing.mjs';
@@ -319,7 +319,9 @@ function activeRules(input){
   if(!Array.isArray(input))return [];
   return input.slice(0,16).filter(r=>{
     if(!MAILBOXES.includes(r?.mailbox)||r.enabled===false||
-       typeof r.folder!=='string'||!/^user_[a-f0-9]{32}$/.test(r.folder)||
+       (!r.folder&&!r.label_id)||(r.folder!==undefined&&r.folder!==''&&
+       (typeof r.folder!=='string'||!/^user_[a-f0-9]{32}$/.test(r.folder)))||
+       (r.label_id!==undefined&&(typeof r.label_id!=='string'||!UUID.test(r.label_id)))||
        typeof r.contains!=='string'||r.contains.trim().length<2||
        r.contains.length>160||/[\x00-\x1f\x7f]/.test(r.contains))return false;
     const value=r.contains.trim().toLowerCase();
@@ -350,11 +352,97 @@ async function prepareCacheRules(client,key,rules,items){
   const inbound=items.filter(m=>m.direction==='inbound')
     .sort((a,b)=>(Date.parse(b.created_at)||0)-(Date.parse(a.created_at)||0))[0];
   if(!inbound&&!items.length)return null;
-  const allowed=new Set((await client.query(
+  return {rules:await validTargets(client,key,rules),inbound};
+}
+
+// Resolve both actions in the same workspace. Never partially execute a stale rule.
+async function validTargets(c,key,rules,lock=true){
+  if(!rules.length)return [];
+  const folders=rules.map(r=>r.folder).filter(Boolean);
+  const labels=rules.map(r=>r.label_id).filter(Boolean);
+  const suffix=lock?' FOR SHARE':'';
+  const destinations=new Set(folders.length?(await c.query(
     'SELECT folder_key FROM enkyron_mail_local_folders WHERE workspace_key=$1 '+
-    'AND folder_key=ANY($2::text[]) ORDER BY folder_key FOR SHARE',
-    [key,rules.map(r=>r.folder)])).rows.map(r=>r.folder_key));
-  return {allowed,inbound};
+    'AND folder_key=ANY($2::text[]) ORDER BY folder_key'+suffix,[key,folders])).rows.map(r=>r.folder_key):[]);
+  const categories=new Set(labels.length?(await c.query(
+    'SELECT label_id FROM enkyron_mail_local_labels WHERE workspace_key=$1 '+
+    'AND label_id=ANY($2::uuid[]) ORDER BY label_id'+suffix,[key,labels])).rows.map(r=>r.label_id):[]);
+  return rules.filter(r=>(!r.folder||destinations.has(r.folder))&&(!r.label_id||categories.has(r.label_id)));
+}
+
+async function recordRule(c,key,actor,thread,rule,manual=false){
+  const detail={automatic:!manual,rule_run:manual,field:rule.field||'subject'};
+  if(rule.folder)await audit(c,key,actor,'thread_moved',
+    {...detail,source:'inbox',target:rule.folder},rule.mailbox,thread);
+  if(rule.label_id){
+    const added=await c.query('INSERT INTO enkyron_mail_thread_labels '+
+      '(workspace_key,mailbox_key,thread_id,label_id) VALUES($1,$2,$3,$4) '+
+      'ON CONFLICT DO NOTHING RETURNING label_id',[key,rule.mailbox,thread,rule.label_id]);
+    if(added.rows.length)await audit(c,key,actor,'thread_labeled',
+      {...detail,label_id:rule.label_id},rule.mailbox,thread);
+  }
+}
+
+export async function ruleHistory(pool,actor,input){
+  const key=scope(actor),box=requireMailbox(input?.mailbox);
+  await ensureMailReadAccess(pool,key,box);
+  const result=await pool.query(
+    "SELECT e.occurred_at,e.event_kind,e.detail->>'field' AS field,e.detail->>'rule_run'='true' AS manual,"+
+    "t.subject,COALESCE(f.name,l.name) AS destination FROM enkyron_mail_local_events e "+
+    "LEFT JOIN enkyron_mail_local_threads t ON t.workspace_key=e.workspace_key AND t.mailbox_key=e.mailbox_key AND t.thread_id=e.thread_id "+
+    "LEFT JOIN enkyron_mail_local_folders f ON f.workspace_key=e.workspace_key AND f.folder_key=e.detail->>'target' "+
+    "LEFT JOIN enkyron_mail_local_labels l ON l.workspace_key=e.workspace_key AND l.label_id::text=e.detail->>'label_id' "+
+    "WHERE e.workspace_key=$1 AND e.mailbox_key=$2 AND e.event_kind IN ('thread_moved','thread_labeled') "+
+    "AND (e.detail->>'automatic'='true' OR e.detail->>'rule_run'='true') "+
+    "ORDER BY e.occurred_at DESC,e.id DESC LIMIT 100",[key,box]);
+  return {items:result.rows};
+}
+
+// Stable keyset pages. Recompute and lock the preview before any operator-confirmed update.
+export async function runInboxRule(pool,actor,input,apply=false){
+  const key=scope(actor),rule=activeRules([input?.rule])[0];
+  if(!rule)throw Error('Invalid or disabled Inbox rule');
+  const box=rule.mailbox,after=input.after==null?null:requireUuid(input.after);
+  return withTransaction(pool,async c=>{
+    await ensureMailReadAccess(c,key,box);
+    if(!(await validTargets(c,key,[rule],apply)).length)throw Error('Missing rule destination');
+    const page=(await c.query(
+      "SELECT thread_id,subject,last_message_at FROM enkyron_mail_local_threads "+
+      "WHERE workspace_key=$1 AND mailbox_key=$2 AND folder_key='inbox' "+
+      "AND ($3::uuid IS NULL OR thread_id>$3::uuid) ORDER BY thread_id LIMIT 51"+
+      (apply?' FOR UPDATE':''),[key,box,after])).rows;
+    const rows=page.slice(0,50);
+    const ids=rows.map(r=>r.thread_id);
+    const messages=new Map();
+    if(rule.field&&rule.field!=='subject'&&ids.length){
+      const latest=await c.query(
+        "SELECT DISTINCT ON (thread_id) thread_id,sender,recipients,body_text,message_id "+
+        "FROM enkyron_mail_local_messages WHERE workspace_key=$1 AND mailbox_key=$2 "+
+        "AND thread_id=ANY($3::uuid[]) AND NULLIF(btrim(sender),'') IS NOT NULL "+
+        "AND lower(btrim(COALESCE(substring(sender FROM '<([^<>]+)>'),sender)))<>ALL($4::text[]) "+
+        "ORDER BY thread_id,created_at DESC,message_id DESC",[key,box,ids,OWN_EMAILS]);
+      for(const m of latest.rows)messages.set(m.thread_id,{from:m.sender,to:m.recipients,
+        text:m.body_text,id:m.message_id});
+    }
+    const existing=new Set(!rule.folder&&rule.label_id&&ids.length?(await c.query(
+      'SELECT thread_id FROM enkyron_mail_thread_labels WHERE workspace_key=$1 AND mailbox_key=$2 '+
+      'AND thread_id=ANY($3::uuid[]) AND label_id=$4',[key,box,ids,rule.label_id])).rows.map(r=>r.thread_id):[]);
+    const matches=rows.filter(r=>!existing.has(r.thread_id)&&ruleMatches(rule,r.subject||'',messages.get(r.thread_id)));
+    const items=matches.map(r=>({id:r.thread_id,subject:r.subject,stamp:r.last_message_at,
+      message:messages.get(r.thread_id)?.id}));
+    const token=createHash('sha256').update(JSON.stringify([key,box,after,rule,items])).digest('hex');
+    const next=page.length>50?ids.at(-1):null;
+    if(!apply)return {items,token,next,examined:rows.length};
+    if(input.confirmed!==true||!items.length||input.token!==token)
+      throw Error('Inbox preview changed. Preview again.');
+    for(const row of matches){
+      if(rule.folder)await c.query("UPDATE enkyron_mail_local_threads SET folder_key=$4 "+
+        "WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3 AND folder_key='inbox'",
+        [key,box,row.thread_id,rule.folder]);
+      await recordRule(c,key,actor,row.thread_id,rule,true);
+    }
+    return {applied:items.length,next,provider_unchanged:true};
+  });
 }
 
 // One provider page per mailbox/folder and call. Each successful page commits
@@ -413,16 +501,12 @@ export async function syncMailHeaders(pool,actor,input={},{
             [key,task.mailbox,rows.map(row=>row.id)]
           )).rows:[];
           const old=new Map(prior.map(item=>[String(item.thread_id),item.last_message_at]));
-          const applicable=task.folder==='inbox'?rules.filter(r=>r.mailbox===task.mailbox):[];
-          const allowed=new Set(applicable.length?(await client.query(
-            'SELECT folder_key FROM enkyron_mail_local_folders WHERE workspace_key=$1 '+
-            'AND folder_key=ANY($2::text[]) ORDER BY folder_key FOR SHARE',
-            [key,applicable.map(r=>r.folder)]
-          )).rows.map(r=>r.folder_key):[]);
+          const applicable=task.folder==='inbox'
+            ?await validTargets(client,key,rules.filter(r=>r.mailbox===task.mailbox)):[];
           // A higher-priority address/body rule must be evaluated before a subject fallback.
           const deferred=applicable.some(r=>r.field&&r.field!=='subject');
           for(const row of rows){
-            const rule=!deferred&&!old.has(row.id)&&applicable.find(r=>allowed.has(r.folder)&&
+            const rule=!deferred&&!old.has(row.id)&&applicable.find(r=>
               ruleMatches(r,row.subject));
             if(rule){
               const inserted=await client.query(
@@ -430,9 +514,9 @@ export async function syncMailHeaders(pool,actor,input={},{
                 '(workspace_key,mailbox_key,thread_id,provider_folder,folder_key,subject,last_message_at,unread) '+
                 'VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(workspace_key,mailbox_key,thread_id) '+
                 'DO NOTHING RETURNING thread_id',
-                [key,task.mailbox,row.id,task.folder,rule.folder,row.subject,row.last,row.unread]);
+                [key,task.mailbox,row.id,task.folder,rule.folder||task.folder,row.subject,row.last,row.unread]);
               if(inserted.rows.length){
-                await audit(client,key,actor,'thread_moved',{target:rule.folder,automatic:true},task.mailbox,row.id);
+                await recordRule(client,key,actor,row.id,rule);
                 continue;
               }
             }
@@ -695,7 +779,7 @@ export async function fetchAndCacheThread(pool,actor,input,{
         "AND NOT EXISTS (SELECT 1 FROM enkyron_mail_local_messages WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3) "+
         "AND NOT EXISTS (SELECT 1 FROM enkyron_mail_local_events WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3 AND event_kind='thread_moved')",
         [key,mailbox,thread])).rows[0];
-      if(fresh)rule=rules.find(r=>context.allowed.has(r.folder)&&ruleMatches(r,fresh.subject||'',context.inbound));
+      if(fresh)rule=context.rules.find(r=>ruleMatches(r,fresh.subject||'',context.inbound));
     }
     const added=[];
     for(const item of items){
@@ -720,11 +804,10 @@ export async function fetchAndCacheThread(pool,actor,input,{
       if(inserted.rowCount===1)added.push(item);
     }
     if(rule&&(context.inbound?added.includes(context.inbound):added.length>0)){
-      await client.query('UPDATE enkyron_mail_local_threads SET folder_key=$4 '+
+      if(rule.folder)await client.query('UPDATE enkyron_mail_local_threads SET folder_key=$4 '+
         'WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3',[key,mailbox,thread,rule.folder]);
-      await audit(client,key,actor,'thread_moved',
-        {target:rule.folder,automatic:true,field:rule.field||'subject'},mailbox,thread);
-      return {routed:true,routed_folder:rule.folder};
+      await recordRule(client,key,actor,thread,rule);
+      return {routed:true,routed_folder:rule.folder||null};
     }
     // Sent has its own waiting-for-reply rules. Never undo local filing.
     if(threadRow.folder_key==='sent'){

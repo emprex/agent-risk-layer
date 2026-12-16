@@ -618,6 +618,7 @@ class MailInboxView(QWidget):
     localMoveRequested = Signal(str, str, str)
     categoryRequested = Signal(str, str)
     quickStepRequested = Signal(dict)
+    rulesApplied = Signal()
     batchMoveRequested = Signal(object)
     localCreateFolderRequested = Signal(str)
     localRenameFolderRequested = Signal(str, str)
@@ -1542,6 +1543,118 @@ class MailInboxView(QWidget):
                     "domain": "Sender domain is", "recipient": "To or Cc includes",
                     "body": "Plain text contains"}
 
+    def _rule_review(self, parent, box, rule=None, action_text=""):
+        """An explicit preview of ONE selected rule, or the account's recent history."""
+        bridge = self.rule_bridge
+        review = QDialog(parent)
+        review.setWindowTitle("Run rule on saved Inbox" if rule else "Rule history")
+        review.resize(760, 475)
+        layout = QVBoxLayout(review)
+        title = QLabel(self._mailboxes[box] + "  ·  " + (action_text or "Last 100 actions"))
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setWordWrap(True)
+        layout.addWidget(title)
+        if rule:
+            explanation = QLabel("Only this rule will run. Each page checks up to 50 local Inbox conversations. "
+                                 "Matches use the latest saved external message. Older copies may lack Cc or full text.")
+            explanation.setWordWrap(True)
+            layout.addWidget(explanation)
+        rows = QListWidget()
+        rows.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        rows.setStyleSheet("QListWidget::item {padding:7px; border-bottom:1px solid #e4ebef;}"
+                           "QListWidget::item:selected {background:#d9edf6; color:#123f55;}")
+        layout.addWidget(rows)
+        note = QLabel()
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        controls = QHBoxLayout()
+        layout.addLayout(controls)
+        first, more = QPushButton("Refresh"), QPushButton("Next page")
+        apply, close = QPushButton("Apply to all shown"), QPushButton("Close")
+        for button in (first, more, apply, close):
+            button.setAutoDefault(False)
+            controls.addWidget(button)
+        more.setVisible(bool(rule))
+        apply.setVisible(bool(rule))
+        close.clicked.connect(review.reject)
+        account_key = self._account_preferences()
+        state = {"after": None, "next": None, "token": None, "count": 0, "closed": False}
+        review.finished.connect(lambda *_: state.update(closed=True))
+
+        def load(write=False):
+            if state["closed"] or account_key != self._account_preferences():
+                return
+            if write and (not state["token"] or not state["count"] or self._batch_pending
+                          or self._grouping or not self.reply_editor.isHidden()):
+                note.setText("Finish your reply or batch selection before applying a rule.")
+                return
+            for b in (first, more, apply):
+                b.setEnabled(False)
+            if not write:
+                rows.clear()
+            note.setText("Applying…" if write else "Loading…")
+            payload = {"mailbox": box}
+            command = "mail-rule-history"
+            if rule:
+                payload = {"rule": rule, "after": state["after"]}
+                command = "mail-rule-preview"
+                if write:
+                    command = "mail-rule-apply"
+                    payload.update(confirmed=True, token=state["token"])
+
+            def received(result, error):
+                if account_key != self._account_preferences():
+                    return
+                if write and not error and isinstance(result, dict) and result.get("applied"):
+                    self.rulesApplied.emit()
+                if state["closed"]:
+                    return
+                first.setEnabled(True)
+                state.update(token=None, count=0, next=None)
+                if error or not isinstance(result, dict):
+                    note.setText("Action not confirmed. Refresh the preview and check the destination."
+                                 if write else "Unable to load. Check the account, category and folder.")
+                    return
+                state["next"] = result.get("next")
+                more.setEnabled(bool(state["next"]))
+                if write:
+                    rows.clear()
+                    note.setText(f'Updated locally: {result.get("applied", 0)}. See History for details.')
+                    return
+                items = result.get("items", [])
+                for row in items:
+                    subject = " ".join(str(row.get("subject") or "(No subject)").split())
+                    if rule:
+                        line = f'{_display_date(row.get("stamp"))}   {subject}'
+                    else:
+                        when = _display_date(row.get("occurred_at"))
+                        mode = "Run now" if row.get("manual") else "Automatic"
+                        action = "Category" if row.get("event_kind") == "thread_labeled" else "Moved to"
+                        target = row.get("destination") or "(removed)"
+                        field = self._rule_fields.get(row.get("field"), "Rule")
+                        line = f"{when}  ·  {mode}  ·  {field}  ·  {action} {target}\n{subject}"
+                    rows.addItem(line)
+                if rule:
+                    state.update(token=result.get("token"), count=len(items))
+                    note.setText(f'Checked {result.get("examined", 0)} · Matched {len(items)}. '
+                                 "Applying changes all listed conversations, even if you later close Rules.")
+                    apply.setText("Apply to 1 conversation" if len(items) == 1 else f"Apply to all {len(items)}")
+                    apply.setEnabled(bool(items and state["token"]))
+                else:
+                    note.setText(f"{len(items)} actions. Moves and categories are recorded separately.")
+
+            bridge.call(command, payload=payload, callback=received)
+
+        def advance():
+            state["after"] = state["next"]
+            load()
+
+        first.clicked.connect(lambda: load())
+        more.clicked.connect(advance)
+        apply.clicked.connect(lambda: load(True))
+        load()
+        review.exec()
+
     def inbox_rules(self):
         if not self._mailboxes or not hasattr(self, "preferences"):
             return []
@@ -1553,13 +1666,15 @@ class MailInboxView(QWidget):
         if not isinstance(rules, list):
             return []
         return [r for r in rules[:16] if isinstance(r, dict)
-                and set(r) <= {"mailbox", "contains", "folder", "field", "enabled"}
+                and set(r) <= {"mailbox", "contains", "folder", "field", "enabled", "label_id"}
                 and isinstance(r.get("mailbox"), str) and r["mailbox"] in self._mailboxes
                 and isinstance(r.get("field", "subject"), str) and r.get("field", "subject") in self._rule_fields
                 and isinstance(r.get("enabled", True), bool)
                 and isinstance(r.get("contains"), str) and 2 <= len(r["contains"].strip()) <= 160
                 and r["contains"].isprintable() and isinstance(r.get("folder"), str)
-                and re.fullmatch("user_[a-f0-9]{32}", r["folder"])]
+                and (not r["folder"] or re.fullmatch("user_[a-f0-9]{32}", r["folder"]))
+                and ("label_id" not in r or isinstance(r["label_id"], str) and _MAIL_UUID.fullmatch(r["label_id"]))
+                and (r["folder"] or r.get("label_id"))]
 
     def _manage_rules(self, mailbox=None, subject="", sender=""):
         if not self._mailboxes:
@@ -1568,7 +1683,7 @@ class MailInboxView(QWidget):
         rules = self.inbox_rules()
         dialog = QDialog(self)
         dialog.setWindowTitle("Inbox rules")
-        dialog.resize(720, 510)
+        dialog.resize(800, 565)
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel("Local filing · First matching enabled rule wins · Uncheck to disable"))
         listing = QListWidget()
@@ -1598,15 +1713,30 @@ class MailInboxView(QWidget):
         term = QLineEdit()
         term.setMaxLength(160)
         form.addRow("Match", term)
+        dest.addItem("Keep in Inbox", "")
+        if self.local_labels:
+            dest.setCurrentIndex(dest.count() - 1)
         form.addRow("Move to", dest)
+        category = QComboBox()
+        category.addItem("No category change", "")
+        for entry in self.local_labels:
+            category.addItem(self._color_icon([self._color(entry["id"])]), entry["name"], entry["id"])
+        form.addRow("Add category", category)
         note = QLabel()
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
         add = QPushButton("Add rule")
-        add.setEnabled(bool(dest.count()))
+        add.setEnabled(dest.count() > 1 or category.count() > 1)
         buttons.addWidget(add)
+        preview, history = QPushButton("Preview Inbox…"), QPushButton("History…")
+        for b in (preview, history):
+            b.setAutoDefault(False)
+            buttons.addWidget(b)
+        history.setEnabled(hasattr(self, "rule_bridge"))
+        history.setToolTip("Show the last 100 rule actions for the account selected below the list")
+        history.clicked.connect(lambda: self._rule_review(dialog, account.currentData()))
         buttons.addStretch()
         cancel, save = QPushButton("Cancel"), QPushButton("Save rules")
         cancel.clicked.connect(dialog.reject)
@@ -1626,14 +1756,16 @@ class MailInboxView(QWidget):
             term.setText({"sender":email, "domain":email.partition("@")[2],
                           "subject":subject}.get(key, "") if editing is None else "")
             term.selectAll()
-            note.setText("Create a custom folder first." if not dest.count() else
-                         "Address and text rules run on first message import. Previously cached mail stays in place.")
+            note.setText("Create a folder or category first." if not add.isEnabled() else
+                         "Preview runs the selected rule only. Save rules to enable automatic filing.")
         field.currentIndexChanged.connect(condition)
         field.setCurrentIndex(1 if email else 0)
         condition()
 
         def controls_state(*_):
             i = listing.currentRow()
+            preview.setEnabled(hasattr(self, "rule_bridge") and editing is None and 0 <= i < len(rules)
+                               and rules[i].get("enabled", True))
             up.setEnabled(editing is None and i > 0)
             down.setEnabled(editing is None and 0 <= i < len(rules)-1)
             for button in (edit, remove):
@@ -1645,8 +1777,13 @@ class MailInboxView(QWidget):
                 for r in rules:
                     i = dest.findData(r["folder"])
                     name = dest.itemText(i) if i >= 0 else "Missing folder · inactive"
+                    if r.get("label_id"):
+                        k = category.findData(r["label_id"])
+                        name += "  +  " + (category.itemText(k) if k >= 0 else "Missing category · inactive")
                     title = self._rule_fields[r.get("field", "subject")]
                     item = QListWidgetItem(f'{r["mailbox"]}  ·  {title}  {r["contains"]}  →  {name}')
+                    if r.get("label_id"):
+                        item.setIcon(self._color_icon([self._color(r["label_id"])]))
                     item.setToolTip(item.text())
                     item.setCheckState(Qt.CheckState.Checked if r.get("enabled", True) else Qt.CheckState.Unchecked)
                     listing.addItem(item)
@@ -1657,6 +1794,7 @@ class MailInboxView(QWidget):
             i = listing.row(item)
             if i >= 0:
                 rules[i]["enabled"] = item.checkState() == Qt.CheckState.Checked
+                controls_state()
 
         def move(delta):
             i = listing.currentRow()
@@ -1674,6 +1812,7 @@ class MailInboxView(QWidget):
             field.setCurrentIndex(field.findData(rule.get("field", "subject")))
             term.setText(rule["contains"])
             dest.setCurrentIndex(dest.findData(rule["folder"]))
+            category.setCurrentIndex(category.findData(rule.get("label_id", "")))
             add.setText("Update rule")
             listing.setEnabled(False)
             controls_state()
@@ -1682,8 +1821,8 @@ class MailInboxView(QWidget):
             nonlocal editing
             value = term.text().strip()
             key = field.currentData()
-            if not dest.currentData():
-                note.setText("Choose a local folder.")
+            if dest.currentIndex() < 0 or category.currentIndex() < 0 or not (dest.currentData() or category.currentData()):
+                note.setText("Choose a valid folder or category, or both.")
                 return False
             if len(value) < 2 or not value.isprintable() or (editing is None and len(rules) >= 16):
                 note.setText("Use 2–160 characters. Maximum 16 rules.")
@@ -1702,6 +1841,8 @@ class MailInboxView(QWidget):
                 note.setText("This account already has that condition.")
                 return False
             rule = dict(mailbox=account.currentData(), contains=value, folder=dest.currentData())
+            if category.currentData():
+                rule["label_id"] = category.currentData()
             if key != "subject":
                 rule["field"] = key
             index = len(rules) if editing is None else editing
@@ -1728,6 +1869,13 @@ class MailInboxView(QWidget):
                 rules.pop(listing.currentRow())
                 refresh()
 
+        def show_preview():
+            i = listing.currentRow()
+            if 0 <= i < len(rules) and rules[i].get("enabled", True):
+                r = rules[i]
+                self._rule_review(dialog, r["mailbox"], dict(r), listing.item(i).text())
+
+        preview.clicked.connect(show_preview)
         listing.currentRowChanged.connect(controls_state)
         listing.itemChanged.connect(toggle)
         listing.itemDoubleClicked.connect(begin_edit)

@@ -806,3 +806,56 @@ class ArchivedReader(unittest.TestCase):
         self.assertEqual(view.inbox_rules(), [
             dict(mailbox='support',field='domain',contains='example.net',enabled=False,folder=key),
             dict(mailbox='support',field='sender',contains='sales@example.org',folder=key)])
+
+    def test_rule_category_preview_and_history(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QComboBox, QPushButton, QListWidget
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_owner_mailboxes({'mailboxes': [
+            dict(key=k, address=k+'@example.org') for k in ('direction', 'support')]})
+        view.set_local_mode()
+        category = '00000000-0000-0000-0000-000000000003'
+        view.set_local_labels([dict(id=category, name='Priority')])
+        calls, refreshed, seen = [], [], []
+        class Bridge:
+            def call(self, command, payload, callback):
+                calls.append((command, payload))
+                callback(dict(items=[dict(subject='Review')], token='preview', examined=3, applied=1), None)
+        view.rule_bridge = Bridge()
+        view.rulesApplied.connect(lambda: refreshed.append(True))
+
+        def click(d, name):
+            next(b for b in d.findChildren(QPushButton) if b.text() == name).click()
+
+        def create():
+            d = app.activeModalWidget()
+            try:
+                d.findChildren(QComboBox)[-1].setCurrentIndex(1)
+                click(d, 'Save rules')
+            finally:
+                if d.isVisible():
+                    d.reject()
+        QTimer.singleShot(0, create)
+        view._manage_rules('support', 'Review')
+        rule = dict(mailbox='support', contains='Review', label_id=category, folder='')
+        self.assertEqual(view.inbox_rules(), [rule])
+
+        def inspect(apply=False):
+            d = app.activeModalWidget()
+            try:
+                seen.append(d.findChild(QListWidget).item(0).text())
+                if apply:
+                    click(d, 'Apply to 1 conversation')
+            finally:
+                d.reject()
+        for mode in ('cancel', 'apply', 'history'):
+            QTimer.singleShot(0, lambda: inspect(mode == 'apply'))
+            view._rule_review(view, 'support', None if mode == 'history' else rule)
+        self.assertEqual([cmd for cmd, _ in calls], ['mail-rule-preview','mail-rule-preview',
+                                                    'mail-rule-apply','mail-rule-history'])
+        self.assertTrue(calls[2][1]['confirmed'])
+        self.assertEqual(calls[2][1]['token'], 'preview')
+        self.assertEqual(refreshed, [True])
+        self.assertTrue(all('Review' in line for line in seen))

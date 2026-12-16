@@ -1975,6 +1975,8 @@ class EnkyronWindow(QMainWindow):
         )
         self.mail_inbox.localMoveRequested.connect(self.move_local_mail)
         self.mail_inbox.quickStepRequested.connect(self.apply_mail_step)
+        self.mail_inbox.rule_bridge = self.bridge
+        self.mail_inbox.rulesApplied.connect(self.refresh_after_rules)
         self.mail_inbox.categoryRequested.connect(self.create_local_label)
         self.mail_inbox.batchMoveRequested.connect(self.move_local_mail_batch)
         self.mail_inbox.localRecordMoveRequested.connect(self.move_saved_mail_record)
@@ -3082,6 +3084,12 @@ class EnkyronWindow(QMainWindow):
             payload={"mailbox":mailbox,"thread_id":thread_id,
                      "flagged":bool(flagged)},callback=received)
 
+    def refresh_after_rules(self):
+        self.load_local_mail_metadata()
+        view = self.mail_inbox
+        if not view._grouping and not view._batch_pending and view.reply_editor.isHidden():
+            self.load_local_mail(view.selected_mailbox, page=0)
+
     def apply_mail_step(self, payload):
         view = self.mail_inbox
         def received(data, error):
@@ -3221,7 +3229,9 @@ class EnkyronWindow(QMainWindow):
                 self.load_local_mail_metadata()
                 destination = next((f["name"] for f in self.mail_inbox.local_folders
                                     if f.get("key") == data.get("routed_folder")), "a local folder")
-                self.mail_inbox.set_inbox_status("Filed by rule in " + destination + ". Refresh to update the list.")
+                self.mail_inbox.set_inbox_status(
+                    ("Filed by rule in " + destination if data.get("routed_folder") else "Category added by rule")
+                    + ". Refresh to update the list.")
             if (mailbox != self.mail_inbox.current_thread_mailbox
                     or thread_id != self.mail_inbox.current_thread_id):
                 return
