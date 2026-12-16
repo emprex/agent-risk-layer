@@ -32,6 +32,14 @@ class PublishedContactTests(unittest.TestCase):
         self.assertIn("general_email", result["conflicts"])
 
 
+    def test_sentence_final_mailbox_and_domain_boundary(self):
+        html = ('<p>If you have any questions about these Terms, please contact us '
+                'at founders@example.com.</p>'
+                '<p>Contact founders@example.com.evil.net for unrelated services.</p>'
+                '<p>Contact jane.founders@example.com for personal matters.</p>')
+        self.assertEqual(text_candidates(html, "terms", "example.com"),
+                         [("general_email", "founders@example.com", 254)])
+
     def test_founders_mailbox_in_legal_prose(self):
         root = "https://example.com/"
         def fetch(url, site):

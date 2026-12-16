@@ -18,7 +18,7 @@ MAX_SITEMAPS = 3
 MAX_SITEMAP_URLS = 24
 GENERIC_ROLES = r"info|hello|contact|sales|enquiries|inquiries|business|support|api|partnerships|founders|founder"
 GENERIC = re.compile(r"(?:" + GENERIC_ROLES + r")@([a-z0-9.-]+\.[a-z]{2,})", re.I)
-PUBLISHED_MAILBOX = re.compile(r"(?<![\w.+-])(?:" + GENERIC_ROLES + r")@[a-z0-9.-]+\.[a-z]{2,63}(?![\w.-])", re.I)
+PUBLISHED_MAILBOX = re.compile(r"(?<![\w.+-])(?:" + GENERIC_ROLES + r")@[a-z0-9.-]+\.[a-z]{2,63}(?![\w-]|\.[\w.-])", re.I)
 ORG_TYPES = {"Organization", "Corporation", "LocalBusiness", "SoftwareCompany"}
 PAGE_SLUGS = {
     "legal": {"legal", "legal-notice", "legal-notices", "mentions-legales", "imprint", "impressum"},
