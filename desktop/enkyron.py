@@ -2009,6 +2009,9 @@ class EnkyronWindow(QMainWindow):
         self.mail_inbox.threadRequested.connect(self.read_mail_thread)
         self.mail_inbox.threadOpenRequested.connect(self.open_mail_thread_window)
         self.mail_inbox.replyRequested.connect(self.prepare_mail_reply)
+        self.mail_inbox.archivedImagesRequested.connect(self.load_archived_mail_images)
+        self.mail_inbox.replyAllRequested.connect(
+            lambda mailbox, thread: self.prepare_mail_reply(mailbox, thread, reply_all=True))
         self.mail_inbox.forwardRequested.connect(self.prepare_mail_forward)
         self.mail_inbox.fullTextRequested.connect(self.open_archived_full_text)
         self.mail_inbox.attachmentRequested.connect(self.open_mail_attachments)
@@ -2630,6 +2633,9 @@ class EnkyronWindow(QMainWindow):
             return
         folder = self.mail_inbox.selected_folder
         sort = self.mail_inbox.mail_sort.currentData() or "newest"
+        quick = self.mail_inbox.quick_filter.currentData()
+        request = object()
+        self._mail_list_request = request
         self.mail_inbox.set_connection_state("connected")
         self.mail_inbox.search.setEnabled(True)
         self.mail_inbox.refresh_button.setEnabled(self.mail_provider_ready)
@@ -2653,6 +2659,8 @@ class EnkyronWindow(QMainWindow):
         def received(data, error):
             if (self.mail_inbox.selected_mailbox not in (None, mailbox)
                     or folder != self.mail_inbox.selected_folder
+                    or self._mail_list_request is not request
+                    or quick != self.mail_inbox.quick_filter.currentData()
                     or sort != self.mail_inbox.mail_sort.currentData()
                     or (query and self.mail_inbox.search.text().strip().casefold()
                         != query.casefold())):
@@ -2668,9 +2676,10 @@ class EnkyronWindow(QMainWindow):
                 bool(data.get("has_more")), folder,
                 search_query=query if query else None, page=page
             )
-            if folder in ("archive", "spam", "trash") and not query and page == 0:
+            if folder in ("archive", "spam", "trash") and not query and page == 0 and quick == "all":
                 def filed(records, problem):
-                    if (self.mail_inbox.selected_folder != folder
+                    if (self._mail_list_request is not request
+                            or self.mail_inbox.selected_folder != folder
                             or self.mail_inbox.selected_mailbox != mailbox):
                         return
                     if problem or not isinstance(records, dict):
@@ -2683,7 +2692,7 @@ class EnkyronWindow(QMainWindow):
                     payload={"folder":folder,"mailbox":mailbox},callback=filed)
         self.bridge.call("mail-local-list",
             payload={"mailbox":mailbox,"folder":request_folder,
-                     "search":query,"page":page,"sort":sort},callback=received)
+                     "search":query,"page":page,"sort":sort,"filter":quick},callback=received)
 
     def archive_mail_batch(self):
         """Archive up to four saved messages in NEMORYTH, if schema 113 exists.
@@ -2740,8 +2749,14 @@ class EnkyronWindow(QMainWindow):
                     or self.mail_inbox._local_search_query):
                 return
             mailbox = self.mail_inbox.selected_mailbox or "all"
+            quick = self.mail_inbox.quick_filter.currentData()
+            sort = self.mail_inbox.mail_sort.currentData()
+            request = getattr(self, "_mail_list_request", None)
             def updated(data, error):
-                if error or not isinstance(data, dict):
+                if (error or not isinstance(data, dict)
+                        or request is not getattr(self, "_mail_list_request", None)
+                        or quick != self.mail_inbox.quick_filter.currentData()
+                        or sort != self.mail_inbox.mail_sort.currentData()):
                     return
                 self.mail_inbox.show_threads(
                     mailbox, data.get("items") or [],
@@ -2750,7 +2765,7 @@ class EnkyronWindow(QMainWindow):
                 )
             self.bridge.call("mail-local-list",
                 payload={"mailbox":mailbox,"folder":"inbox","page":0,
-                         "sort":self.mail_inbox.mail_sort.currentData() or "newest"},
+                         "sort":sort or "newest", "filter":quick},
                 callback=updated)
 
         def received_headers(data, error):
@@ -3025,11 +3040,11 @@ class EnkyronWindow(QMainWindow):
     def flag_local_mail(self, mailbox, thread_id, flagged):
         """Keep follow-up flags in NEMORYTH; never mutate Resend."""
         def received(data, error):
-            if error or not isinstance(data, dict):
+            if error or not isinstance(data, dict) or data.get("flagged") is not bool(flagged):
                 QMessageBox.warning(self, "Mail follow-up",
                     "Could not update the saved follow-up flag.")
                 return
-            self.load_local_mail(self.mail_inbox.selected_mailbox)
+            self.mail_inbox.apply_local_flag_status(mailbox, thread_id, flagged)
         self.bridge.call("mail-local-flag",
             payload={"mailbox":mailbox,"thread_id":thread_id,
                      "flagged":bool(flagged)},callback=received)
@@ -3135,6 +3150,19 @@ class EnkyronWindow(QMainWindow):
                 return
             self.refresh_mail(self.mail_inbox.selected_mailbox)
         self.bridge.call("mail-file-thread",payload=payload,callback=received)
+
+    def load_archived_mail_images(self, mailbox, thread_id, snapshot):
+        inbox = self.mail_inbox
+        def received(data, error):
+            if (snapshot is not inbox._attachment_snapshot
+                    or mailbox != inbox.current_thread_mailbox
+                    or thread_id != inbox.current_thread_id):
+                return
+            items = data.get("items") if not error and isinstance(data, dict) else None
+            inbox.display_consented_images(snapshot, items)
+        self.bridge.call("mail-local-messages", payload={
+            "mailbox": mailbox, "thread_id": thread_id, "include_images": True
+        }, callback=received)
 
     def read_mail_thread(self, mailbox, thread_id):
         if mailbox not in ("direction","support") or not thread_id:
@@ -5138,7 +5166,7 @@ class EnkyronWindow(QMainWindow):
         link.clicked.connect(submit)
         dialog.show()
 
-    def prepare_mail_reply(self, mailbox, thread_id):
+    def prepare_mail_reply(self, mailbox, thread_id, *, reply_all=False):
         """Resolve the real reply target from Resend before opening the editor."""
         self._sent_followup_context = None
         self._reply_context = None
@@ -5151,9 +5179,11 @@ class EnkyronWindow(QMainWindow):
         if mailbox not in ("direction", "support") or not thread_id:
             return
         self.mail_inbox.reply_button.setEnabled(False)
+        self.mail_inbox.reply_all_button.setEnabled(False)
 
         def received(data, error):
             self.mail_inbox.reply_button.setEnabled(True)
+            self.mail_inbox.reply_all_button.setEnabled(True)
             if (mailbox != self.mail_inbox.current_thread_mailbox
                     or thread_id != self.mail_inbox.current_thread_id):
                 return
@@ -5203,6 +5233,8 @@ class EnkyronWindow(QMainWindow):
                 return
             if not already_open:
                 self._m05_outgoing_reply_open(mailbox,thread_id)
+            if reply_all:
+                self.mail_inbox.reply_all_toggle.setChecked(True)
             subject = str(selected.get("subject") or
                           self.mail_inbox.subject.text() or "Message")[:180]
             self._reply_context = {

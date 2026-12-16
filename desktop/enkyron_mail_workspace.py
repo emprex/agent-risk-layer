@@ -318,7 +318,7 @@ def _safe_sender_label(sender):
     return raw[:52] + ("…" if len(raw) > 52 else "")
 
 
-def format_mail_message_cards(messages, allow_remote_images=False):
+def format_mail_message_cards(messages, allow_remote_images=False, *, plain_view=False):
     """Only OUR generated HTML. Provider HTML/URLs are never interpreted.
 
     All external fields are escaped. No remote images are included by default.
@@ -348,18 +348,28 @@ def format_mail_message_cards(messages, allow_remote_images=False):
             return escape(value, quote=True).replace("\r\n", "\n").replace(
                 "\r", "\n").replace("\n", "<br>")
         notices = []
+        if plain_view and not expanded:
+            try:
+                plain = plain.strip() or archive_text((html_source or "")[:20000])
+            except (TypeError, ValueError, AssertionError):
+                plain = ""
+            formatted = ""
         if expanded:
-            body = paragraphs(reader[:120000])
+            # Revalidate at the display boundary even for local bridge output.
+            markup = "" if plain_view else safe_mail_html(item.get("reader_markup"), allow_remote_images=allow_remote_images, limit=120000)
+            body = markup if markup and len(markup) < 120000 else paragraphs(reader[:120000])
             if item.get("reader_more"):
                 notices.append("Long message · Read full text to continue.")
-            if allow_remote_images and formatted:
+            if allow_remote_images and formatted and "<img " not in markup:
                 images = re.findall(r'<img src="[^"]*" alt="[^"]*">', formatted)
                 if images:
                     body += "<br>" + "<br>".join(images)
         else:
             # A newsletter may start with tracking pixels or layout-only markup.
             visible = re.sub(r"<[^>]*>", "", formatted).strip()
-            if plain.strip() and (not visible or (
+            if allow_remote_images and "<img " in formatted and not visible and plain.strip():
+                body = paragraphs(plain) + "<br>" + formatted
+            elif plain.strip() and (not visible or (
                     item.get("html_preview_truncated") and len(plain) > len(visible))):
                 body = paragraphs(plain)
             elif visible or (allow_remote_images and formatted):
@@ -467,6 +477,8 @@ class MailInboxView(QWidget):
     filedRecordOpenRequested = Signal(str)
     localTrashClearRequested = Signal()
     replyRequested = Signal(str, str)
+    replyAllRequested = Signal(str, str)
+    archivedImagesRequested = Signal(str, str, object)
     forwardRequested = Signal(str, str)
     fullTextRequested = Signal(str, str, str)
     localCompanyLinkRequested = Signal(str, str)
@@ -532,6 +544,8 @@ class MailInboxView(QWidget):
         self.search.setPlaceholderText("Search loaded conversations…")
         self.search.setAccessibleName("Search loaded conversations")
         self.search.setMaxLength(120)
+        self.search.setClearButtonEnabled(True)
+        self.search.textEdited.connect(self._clear_saved_search)
         self.search.setEnabled(False)
         self.search.textChanged.connect(self._filter)
         self.search.returnPressed.connect(self._search_saved_mail)
@@ -631,7 +645,18 @@ class MailInboxView(QWidget):
             lambda _index: self.localSortRequested.emit(
                 str(self.mail_sort.currentData())))
         self.mail_sort.hide()
-        left_layout.addWidget(self.mail_sort)
+        self.quick_filter = QComboBox()
+        self.quick_filter.setAccessibleName("Filter all saved conversations")
+        self.quick_filter.setToolTip("Filter before pagination · attachment references include quarantined files")
+        for text, value in (("All messages", "all"), ("Unread", "unread"),
+                            ("Starred", "flagged"), ("Attachments", "attachments")):
+            self.quick_filter.addItem(text, value)
+        self.quick_filter.hide()
+        self.quick_filter.currentIndexChanged.connect(self._change_quick_filter)
+        ordering = QHBoxLayout()
+        ordering.addWidget(self.quick_filter, 1)
+        ordering.addWidget(self.mail_sort, 1)
+        left_layout.addLayout(ordering)
         self.thread_list = MailThreadList()
         self.thread_list.setObjectName("enkyronMailThreadList")
         self.thread_list.setAccessibleName("Conversations in selected mailbox")
@@ -698,7 +723,11 @@ class MailInboxView(QWidget):
             "border:1px solid #cedce4; border-radius:5px;}"
             "QToolButton:hover {background:#e5f3f5; border-color:#6babb3;}"
             "QToolButton:disabled {color:#93a5ae;}")
-        tools = QHBoxLayout(self.reader_actions)
+        self.tool_rows = QHBoxLayout(self.reader_actions)
+        self.tool_rows.setContentsMargins(0, 0, 0, 0)
+        self.tool_rows.setSpacing(5)
+        tools = QHBoxLayout()
+        self.tool_rows.addLayout(tools)
         tools.setContentsMargins(0, 0, 0, 0)
         tools.setSpacing(5)
         def tool(label, hint, slot):
@@ -709,21 +738,33 @@ class MailInboxView(QWidget):
             button.clicked.connect(slot)
             tools.addWidget(button)
             return button
+        self.flag_action = tool("☆", "Star this conversation", lambda: self._toggle_state("flagged"))
+        self.read_action = tool("Mark unread", "Mark as unread", lambda: self._toggle_state("unread"))
         self.archive_action = tool("Archive", "Move to local Archive",
                                    lambda: self._reader_move("archive"))
         self.spam_action = tool("Spam", "Move to local Spam",
                                 lambda: self._reader_move(self._spam_target))
         self.trash_action = tool("Trash", "Move to local Trash",
                                  lambda: self._reader_move("trash"))
+        self.move_action = tool("Move", "Move to folder", self._choose_destination)
         self.more_action = tool("More…", "Move, label, flag or change read status",
                                 self._reader_more)
         tools.addStretch()
+        tools = QHBoxLayout()
+        tools.setSpacing(5)
+        self.tool_rows.addLayout(tools)
+        self.format_action = tool("Plain text", "Switch message format", self._switch_format)
+        self.format_action.setCheckable(True)
+        self.open_action = tool("Open", "Open in a separate window",
+                                lambda: self._open_current_thread(self._reader_selection()))
         self.find_action = tool("Find", "Find text in this conversation", self._reader_find)
         self._reader_size = 12
         self.smaller = tool("A−", "Decrease message text size", lambda: self._reader_zoom(-1))
         self.larger = tool("A+", "Increase message text size", lambda: self._reader_zoom(1))
+        tools.addStretch()
         self.reader_actions.hide()
         right_layout.addWidget(self.reader_actions)
+        self.splitter.splitterMoved.connect(self._fit_reader_tools)
         right_layout.addWidget(self.subject)
         self.meta = QLabel("")
         self.meta.setObjectName("enkyronMailMeta")
@@ -776,6 +817,11 @@ class MailInboxView(QWidget):
         self.reply_button.clicked.connect(self._request_reply)
         self.reply_button.hide()
         reply_toolbar.addWidget(self.reply_button)
+        self.reply_all_button = QPushButton("Reply all")
+        self.reply_all_button.setToolTip("Review all visible participants before sending")
+        self.reply_all_button.clicked.connect(self._request_reply_all)
+        self.reply_all_button.hide()
+        reply_toolbar.addWidget(self.reply_all_button)
         self.forward_button = QPushButton("Forward")
         self.forward_button.setObjectName("enkyronMailForward")
         self.forward_button.setToolTip(
@@ -959,6 +1005,7 @@ class MailInboxView(QWidget):
         self.local_earlier_button.show()
         self.local_later_button.show()
         self.mail_sort.show()
+        self.quick_filter.show()
         self.thread_list.setDragEnabled(True)
         self.thread_list.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.local_earlier_button.setEnabled(False)
@@ -1108,6 +1155,10 @@ class MailInboxView(QWidget):
             self._restore_local_folder_selection()
             return
         self._folder = folder
+        self.quick_filter.blockSignals(True)
+        self.quick_filter.setCurrentIndex(0)
+        self.quick_filter.blockSignals(False)
+        self.quick_filter.setEnabled(folder not in ("sent", "drafts"))
         self.empty_trash_button.setVisible(folder == "trash")
         for row in range(self.folder_tree.topLevelItemCount()):
             node = self.folder_tree.topLevelItem(row)
@@ -1393,6 +1444,7 @@ class MailInboxView(QWidget):
         self.forward_button.hide()
         self.full_text_button.hide()
         self.reader_actions.hide()
+        self.reply_all_button.hide()
         self.find_bar.hide()
         self.find_query.clear()
         self.load_images_button.hide()
@@ -1609,6 +1661,8 @@ class MailInboxView(QWidget):
                     self.thread_list.setCurrentItem(row)
                     break
         self.thread_list.blockSignals(False)
+        if live:
+            self._update_reader_state()
         count = self.thread_list.count()
         self.count.setText(
             "{} conversation(s){}.".format(count, " · More available" if has_more else "")
@@ -1797,6 +1851,14 @@ class MailInboxView(QWidget):
             self._show_sent_company_link(index)
         return True
 
+    def _clear_saved_search(self, value):
+        if self.local_mode and not value and self._local_search_query and self.reply_editor.isHidden():
+            self.localSearchRequested.emit("")
+
+    def _change_quick_filter(self, _index):
+        if self.local_mode and self.connection_state == "connected":
+            self.localPageRequested.emit(0)
+
     def _search_saved_mail(self):
         if self.local_mode and self.connection_state == "connected":
             # Executing a server search reloads the current thread list; a
@@ -1831,7 +1893,9 @@ class MailInboxView(QWidget):
             self.thread_list.setCurrentRow(-1)
         if self.connection_state != "connected":
             return
-        if total == 0:
+        if total == 0 and self.local_mode and (self.quick_filter.currentIndex() or query):
+            self._show_empty("No matching conversations", "Clear the filter or change the search.")
+        elif total == 0:
             title = {'inbox':'Inbox is empty', 'archive':'Archive is empty',
                      'spam':'No spam', 'trash':'Trash is empty',
                      'sent':'No sent mail', 'drafts':'No drafts'}.get(
@@ -1866,6 +1930,7 @@ class MailInboxView(QWidget):
         self.forward_button.hide()
         self.full_text_button.hide()
         self.reader_actions.hide()
+        self.reply_all_button.hide()
         self.find_bar.hide()
         self.find_query.clear()
         self.load_images_button.hide()
@@ -2277,6 +2342,8 @@ class MailInboxView(QWidget):
         self.body.hide()
         self.attachment_image_scroll.show()
         self.attachment_back_button.show()
+        self.format_action.setEnabled(False)
+        self.load_images_button.setEnabled(False)
         self.attachment_button.hide()
         return True
 
@@ -2291,9 +2358,13 @@ class MailInboxView(QWidget):
         self.body.show()
         self.body.setPlainText(text)
         self.attachment_back_button.show()
+        self.format_action.setEnabled(False)
+        self.load_images_button.setEnabled(False)
         self.attachment_button.hide()
 
     def _back_from_attachment(self):
+        self.format_action.setEnabled(True)
+        self.load_images_button.setEnabled(True)
         previous = getattr(self, "_attachment_previous", None)
         if previous:
             html, subject, meta = previous
@@ -2432,6 +2503,8 @@ class MailInboxView(QWidget):
         self.reply_add_people.show()
         self.reply_all_toggle.show()
         self.reply_preview.show()
+        self.quick_filter.setEnabled(False)
+        self.mail_sort.setEnabled(False)
         self.reply_editor.show()
         self.reply_body.setFocus()
         return True
@@ -2494,6 +2567,8 @@ class MailInboxView(QWidget):
             self.hide_reply_editor()
 
     def hide_reply_editor(self):
+        self.quick_filter.setEnabled(self._folder not in ("sent", "drafts"))
+        self.mail_sort.setEnabled(True)
         """Only call directly after an intentional discard or confirmed send."""
         self.reply_editor.hide()
         self.reply_body.clear()
@@ -2505,6 +2580,29 @@ class MailInboxView(QWidget):
         self.reply_add_people.setText("Add people…")
         self.reply_target.clear()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "tool_rows"):
+            self._fit_reader_tools()
+
+    def _fit_reader_tools(self, *_):
+        # Use a conservative width threshold before Qt constrains the splitter.
+        narrow = self.width() < 1500 or self.reader_stack.width() < 900
+        self.tool_rows.setDirection(QHBoxLayout.Direction.TopToBottom if narrow
+                                    else QHBoxLayout.Direction.LeftToRight)
+
+    def _switch_format(self):
+        plain = self.format_action.isChecked()
+        self.format_action.setText("Formatted" if plain else "Plain text")
+        self.body.reset_remote_images()
+        self.body.setHtml(format_mail_message_cards(self._attachment_snapshot, plain_view=plain))
+        images = any(isinstance(m, dict) and (m.get("reader_images") or "<img" in str(m.get("html_inert") or "").lower())
+                     for m in self._attachment_snapshot)
+        self.load_images_button.setVisible(images and not plain)
+        count = len(self._attachment_snapshot)
+        self.meta.setText(("1 message" if count == 1 else f"{count} messages")
+                          + (" · Remote images blocked" if images else ""))
+
     def _reader_selection(self):
         row = self.thread_list.currentItem()
         if row is None or not self.local_mode or self.current_thread_mailbox not in self._mailboxes:
@@ -2512,6 +2610,58 @@ class MailInboxView(QWidget):
         if row.data(Qt.ItemDataRole.UserRole) != (self.current_thread_mailbox, self.current_thread_id):
             return None
         return row
+
+    def _reader_record(self):
+        row = self._reader_selection()
+        if row is None:
+            return None
+        index = row.data(Qt.ItemDataRole.UserRole + 2)
+        if isinstance(index, int) and 0 <= index < len(self.items):
+            record = self.items[index]
+            if (record.get("id") == self.current_thread_id and
+                    record.get("mailbox", self.current_thread_mailbox) == self.current_thread_mailbox):
+                return record
+        return None
+
+    def _update_reader_state(self):
+        record = self._reader_record()
+        if record is None:
+            return
+        self.flag_action.setText("★" if record.get("flagged") else "☆")
+        self.flag_action.setToolTip("Remove star" if record.get("flagged") else "Star conversation")
+        self.flag_action.setAccessibleName(self.flag_action.toolTip())
+        self.read_action.setText("Mark read" if record.get("unread") else "Mark unread")
+        self.read_action.setToolTip(self.read_action.text())
+        self.read_action.setAccessibleName(self.read_action.text())
+
+    def _toggle_state(self, key):
+        record = self._reader_record()
+        if record is not None:
+            signal = self.localFlagRequested if key == "flagged" else self.localReadRequested
+            signal.emit(self.current_thread_mailbox, self.current_thread_id, not record.get(key))
+
+    def _request_reply_all(self):
+        if self._reader_record() and self.selected_folder not in ("sent", "drafts"):
+            self.replyAllRequested.emit(self.current_thread_mailbox, self.current_thread_id)
+
+    def _choose_destination(self):
+        row = self._reader_selection()
+        if row is None:
+            return
+        target = row.data(Qt.ItemDataRole.UserRole)
+        source = row.data(Qt.ItemDataRole.UserRole + 1)
+        menu = QMenu(self.move_action)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        def move(folder):
+            if target == (self.current_thread_mailbox, self.current_thread_id):
+                self._reader_move(folder)
+        for folder in self.local_folders:
+            key = folder.get("key")
+            if key in (source, "hidden", "drafts") or (key == "sent" and source != "inbox"):
+                continue
+            action = menu.addAction(folder.get("name") or key)
+            action.triggered.connect(lambda _checked=False, dest=key: move(dest))
+        menu.popup(self.move_action.mapToGlobal(self.move_action.rect().bottomLeft()))
 
     def _reader_move(self, folder):
         row = self._reader_selection()
@@ -2570,10 +2720,29 @@ class MailInboxView(QWidget):
         )
         if consent != QMessageBox.StandardButton.Yes or self._attachment_snapshot is not snapshot:
             return
+        if any(isinstance(m, dict) and m.get("reader_images") for m in snapshot):
+            self.load_images_button.setEnabled(False)
+            self.archivedImagesRequested.emit(self.current_thread_mailbox, self.current_thread_id, snapshot)
+            return
+        self.display_consented_images(snapshot, [])
+
+    def display_consented_images(self, snapshot, items):
+        if self._attachment_snapshot is not snapshot:
+            return
+        self.load_images_button.setEnabled(True)
+        if self.format_action.isChecked() or self._attachment_previous is not None:
+            return
+        if not isinstance(items, list):
+            self.meta.setText("Archived images unavailable · retry")
+            return
+        # Match original IDs only. Never render a new message under old consent.
+        markup = {m["id"]: m["reader_markup"] for m in items
+                  if isinstance(m, dict) and m.get("id") and m.get("reader_markup")}
+        cards = [dict(m, reader_markup=markup[m["id"]])
+                 if isinstance(m, dict) and m.get("id") in markup else m for m in snapshot]
         self.body.reset_remote_images()
         self.body.allow_remote_images = True
-        self.body.setHtml(format_mail_message_cards(
-            self._attachment_snapshot, allow_remote_images=True))
+        self.body.setHtml(format_mail_message_cards(cards, allow_remote_images=True))
         self.load_images_button.hide()
         self.meta.setText(
             "{} message(s) · External images allowed for this conversation".format(
@@ -2585,9 +2754,16 @@ class MailInboxView(QWidget):
                 or thread_id != self.current_thread_id or not isinstance(messages, list)):
             return False
         self._attachment_snapshot = messages[:50]
+        self._fit_reader_tools()
+        self.load_images_button.setEnabled(True)
+        self.format_action.setEnabled(True)
+        self.format_action.setChecked(False)
+        self.format_action.setText("Plain text")
+        self.format_action.setVisible(any(isinstance(m, dict) and (m.get("html_inert")
+                                      or m.get("reader_markup")) for m in messages[:50]))
         self.load_images_button.setVisible(any(
-            isinstance(m, dict) and isinstance(m.get("html_inert"), str)
-            and "<img" in m["html_inert"].lower()
+            isinstance(m, dict) and (m.get("reader_images") or
+                                     "<img" in str(m.get("html_inert") or "").lower())
             for m in messages[:50]))
         self._attachment_previous = None
         self.attachment_back_button.hide()
@@ -2603,6 +2779,9 @@ class MailInboxView(QWidget):
             self.body.setPlainText("No messages in this conversation.")
         row = self._reader_selection()
         self.reader_actions.setVisible(bool(messages) and row is not None)
+        self._update_reader_state()
+        self.reply_all_button.setVisible(bool(messages) and row is not None
+                                         and self.selected_folder not in ("sent", "drafts"))
         folder = (row.data(Qt.ItemDataRole.UserRole + 1) if row is not None else None) or self.selected_folder
         self.archive_action.setVisible(folder != "archive")
         self.trash_action.setVisible(folder != "trash")
@@ -2674,6 +2853,20 @@ class MailInboxView(QWidget):
         )
         return True
 
+    def apply_local_flag_status(self, mailbox, thread_id, flagged):
+        for index in range(self.thread_list.count()):
+            entry = self.thread_list.item(index)
+            if entry.data(Qt.ItemDataRole.UserRole) != (mailbox, thread_id):
+                continue
+            idx = entry.data(Qt.ItemDataRole.UserRole + 2)
+            if not isinstance(idx, int) or not 0 <= idx < len(self.items):
+                return False
+            self.items[idx]["flagged"] = flagged
+            entry.setText(("★ " if flagged else "") + entry.text().removeprefix("★ "))
+            self._update_reader_state()
+            return True
+        return False
+
     def apply_local_read_status(self, mailbox, thread_id, unread):
         """Apply a confirmed database readback without losing the live reader.
 
@@ -2697,5 +2890,6 @@ class MailInboxView(QWidget):
             font = QFont(entry.font())
             font.setBold(unread)
             entry.setFont(font)
+            self._update_reader_state()
             return True
         return False

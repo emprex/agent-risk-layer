@@ -199,6 +199,10 @@ export async function quarantineAttachmentBytes(pool,actor,input){
 // Explicit operator read of one archived plain-text message. No provider GET,
 // no untrusted HTML, attachments, credentials or content from other workspaces.
 export async function readArchivedFullText(pool,actor,input={}){
+  return readBody(pool,actor,input,false);
+}
+
+async function readBody(pool,actor,input,inline){
   const workspace=scope(actor),mailbox=mailboxName(input?.mailbox);
   const thread=uuid(input?.thread_id),message=uuid(input?.message_id);
   if(!(await archiveSchemaReady(pool)))
@@ -220,27 +224,37 @@ export async function readArchivedFullText(pool,actor,input={}){
   if(!row)throw Error('Archived Mail message not found');
   // Only this explicit read may convert archived HTML. Pass the body via
   // stdin, with no shell, provider credentials, browser or remote fetch.
-  let extracted=false;
+  let extracted=false, markup="", images=false;
   if(row.archive_state==='body_captured' && typeof row.html==='string' &&
       (!row.text?.trim() || (row.html.length>20000 && row.text.length<=20000))){
     const script=fileURLToPath(new URL('./enkyron_mail_html.py',import.meta.url));
-    const result=spawnSync('python3',['-I','-S','-B',script],{
-      input:boundedText(row.html),encoding:'utf8',maxBuffer:2097152,
+    const result=spawnSync('python3',['-I','-S','-B',script,...(inline?[inline==='images'?'--images':'--reader']:[])],{
+      input:boundedText(row.html),encoding:'utf8',maxBuffer:inline?4194304:2097152,
       timeout:4000,killSignal:'SIGKILL',env:{PATH:process.env.PATH||'/usr/bin:/bin'}
     });
     if(result.status===0 && result.stdout?.trim()){
-      row.text=result.stdout;
-      extracted=true;
+      const parsed=inline ? JSON.parse(result.stdout) : {text:result.stdout};
+      images=parsed.images===true;
+      if(inline==='images' && images)markup=parsed.markup;
+      if(parsed.text.trim() && parsed.text.trim().length >= (row.text?.trim().length || 0)){
+        row.text=parsed.text;
+        extracted=true;
+        if(inline)markup=parsed.markup;
+      }
     }else if(!row.text?.trim()){
       return {available:false,reason:'No readable archived text'};
     }
   }
-  if(typeof row.text!=='string' || !row.text.trim())
-    return {available:false,reason:'Plain-text body not available in this archive'};
+  if(typeof row.text!=='string' || !row.text.trim()){
+    if(inline && images)row.text='[No readable text. Images may contain the message.]';
+    else return {available:false,reason:'Plain-text body not available in this archive'};
+  }
   if(Buffer.byteLength(row.text,'utf8')>2097152)
     throw Error('Archived Mail text is larger than approved limit');
   return {available:true,mailbox,thread_id:thread,message_id:message,
     subject:row.subject,from:row.from,created_at:row.created_at,
+    ...(images?{reader_images:true}:{}),
+    ...(markup?{reader_markup:markup}:{}),
     text:row.text,archive_state:row.archive_state,sha256:row.provider_sha256,
     notice:extracted
       ? 'Text extracted from archived HTML. Images, scripts and active links omitted.'
@@ -274,7 +288,7 @@ export async function mailArchiveStatus(pool,actor,input={}){
 
 // Enrich explicit reader requests only. Leave previews, replies, attachments
 // and the archive untouched. Keep work bounded even in a very long thread.
-export async function prepareMailReader(pool, actor, result) {
+export async function prepareMailReader(pool, actor, result, includeImages=false) {
   if (!Array.isArray(result?.items) || !UUID.test(result.thread_id) ||
       !['direction', 'support'].includes(result.mailbox)) return result;
   let remaining = 3;
@@ -285,13 +299,15 @@ export async function prepareMailReader(pool, actor, result) {
         !(m.preview_truncated || m.html_preview_truncated)) continue;
     remaining--;
     try {
-      const body = await readArchivedFullText(pool, actor, {
+      const body = await readBody(pool, actor, {
         mailbox:result.mailbox, thread_id:result.thread_id, message_id:m.id
-      });
+      }, includeImages===true?'images':true);
       if (body.available && body.archive_state === 'body_captured' &&
           body.thread_id === result.thread_id && body.mailbox === result.mailbox &&
           body.message_id === m.id && body.text.trim()) {
-        items[i] = {...m, reader_text:body.text.slice(0,120000),
+        items[i] = {...m, ...(body.reader_images?{reader_images:true}:{}),
+                    ...(body.reader_markup?{reader_markup:body.reader_markup}:{}),
+                    reader_text:body.text.slice(0,120000),
                     reader_more:body.text.length>120000};
       }
     } catch {

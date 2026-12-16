@@ -51,3 +51,21 @@ test('opening a clipped conversation returns local text only and preserves the p
   assert.equal(reads,1);
   assert.deepEqual(await prepareMailReader({async query(){throw Error('offline')}},'operator',page),page);
 });
+
+test('late formatting survives and image references require consent',async()=>{
+  const {prepareMailReader}=await import('../desktop/enkyron-mail-archive.mjs');
+  const page={...input,items:[{id:input.message_id,html_preview_truncated:true,
+    archive_state:'body_captured'}]};
+  const html='<style>'+' '.repeat(23000)+'</style><h2>News</h2>'+
+    '<img src="https://images.example.org/news" onerror="bad()">'+
+    '<img src="file:///tmp/private"><script>outside()</script><strong>End</strong>';
+  const pool={query:async sql=>({rows:[sql.includes('to_regclass')?
+    {full:true,attachments:true}:{html,archive_state:'body_captured'}]})};
+  const normal=(await prepareMailReader(pool,'operator',page)).items[0];
+  assert.equal(normal.reader_images,true);
+  assert.match(normal.reader_markup,/<strong>End<\/strong>/);
+  assert.doesNotMatch(JSON.stringify(normal),/images.example|bad\(|outside\(|file:/);
+  const allowed=(await prepareMailReader(pool,'operator',page,true)).items[0];
+  assert.match(allowed.reader_markup,/img src="https:\/\/images.example.org\/news"/);
+  assert.doesNotMatch(allowed.reader_markup,/onerror|bad\(|outside\(|file:/);
+});

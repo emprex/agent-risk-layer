@@ -79,3 +79,66 @@ class ArchivedReader(unittest.TestCase):
         self.assertIn('Results', body)
         self.assertNotIn('hidden', body)
         self.assertNotIn('example.invalid', body)
+
+    def test_reader_actions_and_image_consent(self):
+        from PySide6.QtWidgets import QMessageBox
+        from desktop.enkyron_mail_workspace import format_mail_message_cards
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.resize(1250, 680)
+        view.set_owner_mailboxes({'mailboxes': [dict(key=k, address=k+'@example.org')
+                                                for k in ('support','direction')]})
+        view.set_local_mode()
+        view.show()
+        calls = []
+        view.localPageRequested.connect(lambda n: calls.append((view.quick_filter.currentData(), n)))
+        view.quick_filter.setCurrentIndex(1)
+        self.assertEqual(calls, [('unread', 0)])
+        key = '00000000-0000-0000-0000-000000000001'
+        row = dict(id=key, mailbox='direction', folder_key='inbox', subject='Test')
+        view.show_threads('all', [row], folder='inbox')
+        view.thread_list.setCurrentRow(0)
+        msg = dict(row, reader_images=True, reader_text='Plain copy',
+                   reader_markup='<h2>News</h2><script>hidden</script>')
+        self.assertTrue(view.show_messages('direction', key, [msg]))
+        self.assertIn('News', view.body.toPlainText())
+        self.assertNotIn('hidden', view.body.toPlainText())
+        view.format_action.click()
+        self.assertIn('Plain copy', view.body.toPlainText())
+        self.assertTrue(view.load_images_button.isHidden())
+        view.format_action.click()
+        actions = []
+        for signal in (view.localFlagRequested, view.localReadRequested,
+                       view.threadOpenRequested, view.replyAllRequested):
+            signal.connect(lambda *args: actions.append(args))
+        view.flag_action.click()
+        self.assertEqual(view.flag_action.text(), '☆')
+        view.apply_local_flag_status('direction', key, True)
+        self.assertEqual(view.flag_action.text(), '★')
+        view.read_action.click()
+        view.open_action.click()
+        view.reply_all_button.click()
+        self.assertEqual(actions, [('direction', key, True)]*2+[('direction', key)]*2)
+        images = []
+        view.archivedImagesRequested.connect(lambda *args: images.append(args))
+        app.processEvents()
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+            view.load_images_button.click()
+        self.assertFalse(images)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            view.load_images_button.click()
+        self.assertEqual(images[0][:2], ('direction', key))
+        late = dict(msg, reader_markup='<img src="https://images.example.org/test">')
+        self.assertNotIn('<img ', format_mail_message_cards([late]))
+        self.assertIn('<img ', format_mail_message_cards([late], allow_remote_images=True))
+        view.show_messages('direction', key, [msg])
+        view.display_consented_images(images[0][2], [late])
+        self.assertFalse(view.body.allow_remote_images)
+        self.assertTrue(view.show_reply_editor('direction', key, 'a@example.org'))
+        view.reply_body.setPlainText('Unsent text')
+        self.assertFalse(view.quick_filter.isEnabled())
+        view.apply_local_flag_status('direction', key, False)
+        self.assertEqual(view.reply_body.toPlainText(), 'Unsent text')
+        view.hide_reply_editor()
+        self.assertTrue(view.quick_filter.isEnabled())

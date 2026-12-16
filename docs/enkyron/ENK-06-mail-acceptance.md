@@ -22,14 +22,17 @@ width and on a second display. Work windows must move and resize independently.
 - [x] Keep active markup inert. Preserve meaningful image descriptions and omit empty placeholders. Show no remote content automatically.
 - [x] Find text and change font size. Distinguish identical subjects by date and mailbox in the combined list.
 - [ ] Verify newsletters, image-only messages, quoted replies, tables, Unicode, keyboard navigation, separate windows and accessibility on Debian.
-- [ ] Preserve useful formatting beyond the HTML preview and support explicit loading of later images. Verify link destinations before opening.
+- [x] Keep bounded, allowlisted formatting past the preview. Test plain text switching, later image references after consent and stale image responses.
+- [ ] Verify rendering on Debian with real newsletter layouts and remote images. Links remain inert.
 - [ ] Check long threads. Automatic expansion covers three clipped archived bodies among the first 50 messages, up to 120,000 characters each. Use Read full text for further content within archive limits.
 
 ### 2. Process incoming mail
 
 - [x] In Spam, Not spam requests a move to the local Inbox for the selected conversation. Ignore stale selection.
 - [ ] Check Archive, Spam, Trash, restore, move, read/unread, flag, labels and custom folders across refresh and restart. Verify an unsent response survives navigation.
-- [ ] Check all-mail search and sorting. Complete quick filters across pages for unread, starred, attachments, sender, recipient and dates. Verify bulk selection, undo and duplicate handling.
+- [x] Filter unread, starred and attachment references before pagination in saved conversations. Verify sender mailbox isolation for attachment matches.
+- [x] Test toolbar signals for read state, stars, separate window and Reply all. Keep unsent text when updating the star.
+- [ ] Check all-mail search and sorting. Complete sender, recipient and date filters. Verify bulk selection, undo and duplicate handling.
 - [ ] Distinguish local filing from provider actions. Verify sender blocking, reversible rules, safe unsubscribe and false-positive recovery separately. Moving mail locally does not stop delivery.
 
 ### 3. Write, send and follow up

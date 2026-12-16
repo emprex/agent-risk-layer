@@ -142,6 +142,22 @@ export async function localMailList(pool,actor,input={}){
   const sort=input.sort??'newest';
   if(!['newest','oldest'].includes(sort))throw Error('Invalid Mail sort order');
   const direction=sort==='oldest'?'ASC':'DESC';
+  const filter = input.filter ?? 'all';
+  if (!['all','unread','flagged','attachments'].includes(filter))
+    throw Error('Invalid Mail filter');
+  // Apply to the complete folder or search before LIMIT. Older schemas
+  // without quarantine metadata still support read and follow-up filters.
+  let condition = filter === 'unread' ? 'AND t.unread IS TRUE ' :
+    filter === 'flagged' ? 'AND t.flagged IS TRUE ' : '';
+  if (filter === 'attachments') {
+    const ready = await pool.query("SELECT to_regclass('enkyron_mail_attachment_quarantine') IS NOT NULL AS ready");
+    if (!ready.rows[0]?.ready) throw Error('Attachment filter requires Mail archive schema 113');
+    condition = `AND EXISTS (
+      SELECT 1 FROM enkyron_mail_attachment_quarantine q
+      JOIN enkyron_mail_local_messages am USING (workspace_key,mailbox_key,message_id)
+      WHERE am.workspace_key=t.workspace_key AND am.mailbox_key=t.mailbox_key
+        AND am.thread_id=t.thread_id) `;
+  }
   const rows=(await pool.query(
     'SELECT t.mailbox_key AS mailbox,t.thread_id AS id,t.subject,'+
     'COALESCE(external_mail.sender,external_to.recipient,\'\') AS sender,'+
@@ -178,6 +194,7 @@ export async function localMailList(pool,actor,input={}){
     'ORDER BY m.created_at DESC,m.message_id DESC LIMIT 1) external_to ON TRUE '+
     'WHERE t.workspace_key=$1 AND t.folder_key<>\'hidden\' AND ($2::text=\'all\' OR t.folder_key=$2) '+
     'AND ($3::text=\'all\' OR t.mailbox_key=$3) '+
+    condition +
     'AND ($4::text=\'\' OR '+
     'POSITION(LOWER($4) IN LOWER(t.subject))>0 OR '+
     'EXISTS (SELECT 1 FROM enkyron_mail_local_messages m '+
@@ -199,7 +216,7 @@ export async function localMailList(pool,actor,input={}){
     'ORDER BY sort_at '+direction+',t.mailbox_key,t.thread_id LIMIT 51 OFFSET $5',
     [key,folder,mailbox,search,page*50,OWN_EMAILS]
   )).rows;
-  return {mailbox,folder,search,page,sort,items:rows.slice(0,50),
+  return {mailbox,folder,search,page,sort,filter,items:rows.slice(0,50),
     has_more:rows.length>50,source:'local'};
 }
 // E04-04A. Existing schema 112 already has crm_company_id on each thread.

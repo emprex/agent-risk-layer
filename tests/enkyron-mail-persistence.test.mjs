@@ -38,8 +38,28 @@ test('Mail survives sync and reopening with its filing and read status', async t
   const msg={from:'demo@example.invalid',to:['support@example.invalid'],id:randomUUID(),subject,text:'Planning London',created_at:date};
   await call('fetchAndCacheThread',sel,{listMessages:async()=>({items:[msg],has_more:false})});
   assert.equal((await call('localMailList')).items[0].unread,true);
+  await assert.rejects(call('localMailList',{filter:'bad'}),/Invalid Mail filter/);
+  await assert.rejects(call('localMailList',{filter:'attachments'}),/schema 113/);
+  await db.exec('CREATE TABLE enkyron_mail_attachment_quarantine(workspace_key text,mailbox_key text,message_id uuid)');
+  await db.query("INSERT INTO enkyron_mail_attachment_quarantine VALUES ('local:demo','direction',$1)",[msg.id]);
+  assert.equal((await call('localMailList',{filter:'attachments'})).items.length,0);
+  await db.query("INSERT INTO enkyron_mail_attachment_quarantine VALUES ('local:demo','support',$1)",[msg.id]);
+  await db.exec(`INSERT INTO enkyron_mail_local_threads
+    (workspace_key,mailbox_key,thread_id,folder_key,subject,last_message_at,unread)
+    SELECT 'local:demo','support',gen_random_uuid(),'inbox','Later','2027',false
+    FROM generate_series(1,52)`);
+  assert.equal((await call('localMailList')).has_more,true);
+  for(const filter of ['unread','attachments']){
+    const result=await call('localMailList',{filter});
+    assert.deepEqual(result.items.map(item=>item.id),[thread_id]);
+    assert.equal(result.has_more,false);
+  }
+  assert.equal((await call('localMailList',{filter:'flagged'})).items.length,0);
+  await db.exec("DELETE FROM enkyron_mail_local_threads WHERE subject='Later'; DROP TABLE enkyron_mail_attachment_quarantine");
   await call('setLocalThreadRead',{...sel,unread:false});
   await call('flagLocalThread',{...sel,flagged:true});
+  assert.equal((await call('localMailList',{filter:'unread'})).items.length,0);
+  assert.equal((await call('localMailList',{filter:'flagged',folder:'all',search:'planning'})).items[0].id,thread_id);
   const {key:folder}=await call('createLocalMailFolder',{name:'Projects'});
   await call('moveLocalThread',{...sel,folder});
   await call('renameLocalMailFolder',{folder,name:'Clients'});

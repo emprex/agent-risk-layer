@@ -162,13 +162,13 @@ class _SafeEmailHTML(HTMLParser):
             self.result.append(escape("&#" + name + ";", quote=True))
 
 
-def safe_mail_html(value, allow_remote_images=False):
-    """Convert at most 20k characters of untrusted HTML into inert Qt markup."""
+def safe_mail_html(value, allow_remote_images=False, *, limit=20000):
+    """Bound untrusted HTML before generating allowlisted Qt markup."""
     if not isinstance(value, str) or not value.strip():
         return ""
     parser = _SafeEmailHTML(allow_remote_images=allow_remote_images)
     try:
-        parser.feed(value[:20000])
+        parser.feed(value[:limit])
         parser.close()
     except (ValueError, AssertionError):
         return ""
@@ -229,4 +229,16 @@ if __name__ == "__main__":
     raw = sys.stdin.buffer.read(2097153)
     if len(raw) > 2097152:
         raise SystemExit(1)
-    sys.stdout.buffer.write(archive_text(raw.decode("utf-8")).encode("utf-8"))
+    source = raw.decode("utf-8")
+    text = archive_text(source)
+    if sys.argv[1:] in (["--reader"], ["--images"]):
+        import json
+        # Inert formatting only. Avoid clipping inside markup or falling back
+        # to a shorter body when a newsletter has excessive layout overhead.
+        with_images = sys.argv[1] == "--images"
+        markup = safe_mail_html(source, allow_remote_images=with_images, limit=2097152)
+        has_images = "<img" in source.lower()
+        if len(markup) >= 120000 or markup.count("<") > 3500:
+            markup = ""
+        text = json.dumps({"text": text, "markup": markup, "images": has_images}, ensure_ascii=False)
+    sys.stdout.buffer.write(text.encode("utf-8"))

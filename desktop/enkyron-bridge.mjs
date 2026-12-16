@@ -712,7 +712,8 @@ async function main() {
       command === 'ticket-action-save' ? await recordTicketAction(pool, payload, os.userInfo().username) :
       await saveNote(pool, payload);
     if (["mail-thread-conversation","mail-local-messages","mail-local-fetch"].includes(command)) {
-      result = await prepareMailReader(pool,os.userInfo().username,result);
+      result = await prepareMailReader(pool,os.userInfo().username,result,
+        command === 'mail-local-messages' && payload?.include_images === true);
     }
   } finally {
     // The Qt bridge delivers its response after subprocess exit. Release the
