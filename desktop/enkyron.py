@@ -2807,11 +2807,14 @@ class EnkyronWindow(QMainWindow):
                                    checked, new, updated)
                 reopened = bool(isinstance(result, dict) and result.get("reopened_threads"))
                 newly_unread = bool(isinstance(result, dict) and result.get("newly_unread_threads"))
-                complete(warning, refresh=changed or reopened or newly_unread, reopened=reopened)
+                routed = int(result.get("routed_threads", 0)) if isinstance(result, dict) else 0
+                if routed:
+                    warning += f" · Filed by rules: {routed}"
+                complete(warning, refresh=changed or reopened or newly_unread or bool(routed), reopened=reopened)
                 if not failure and isinstance(result, dict):
                     self.archive_mail_batch()
             self.bridge.call("mail-local-sync-bodies",
-                payload={"mailbox":"all","recent":True},
+                payload={"mailbox":"all","recent":True,"rules":self.mail_inbox.inbox_rules()},
                 callback=received_bodies)
 
         self.bridge.call("mail-local-sync",
@@ -2890,7 +2893,7 @@ class EnkyronWindow(QMainWindow):
 
             self.mail_inbox.connection_label.setText(
                 "Saving received message contents in NEMORYTH…")
-            payload = {"mailbox": chosen, "rescan": True}
+            payload = {"mailbox": chosen, "rescan": True, "rules":self.mail_inbox.inbox_rules()}
             if isinstance(state["body"], dict):
                 payload.update(state["body"])
 
@@ -3214,6 +3217,11 @@ class EnkyronWindow(QMainWindow):
             return
         payload={"mailbox":mailbox,"thread_id":thread_id}
         def display(data,error):
+            if not error and isinstance(data, dict) and data.get("routed"):
+                self.load_local_mail_metadata()
+                destination = next((f["name"] for f in self.mail_inbox.local_folders
+                                    if f.get("key") == data.get("routed_folder")), "a local folder")
+                self.mail_inbox.set_inbox_status("Filed by rule in " + destination + ". Refresh to update the list.")
             if (mailbox != self.mail_inbox.current_thread_mailbox
                     or thread_id != self.mail_inbox.current_thread_id):
                 return
@@ -3234,7 +3242,7 @@ class EnkyronWindow(QMainWindow):
                 display(data,None)
             elif self.mail_provider_ready:
                 self.bridge.call("mail-local-fetch",
-                    payload=payload,callback=display)
+                    payload=dict(payload, rules=self.mail_inbox.inbox_rules()),callback=display)
             else:
                 display(data,None)
         self.bridge.call("mail-thread-conversation",payload=payload,callback=cached)
@@ -5811,7 +5819,7 @@ class EnkyronWindow(QMainWindow):
             elif isinstance(data,dict) and data.get("items"):
                 received(data,None)
             elif self.mail_provider_ready:
-                self.bridge.call("mail-local-fetch",payload=payload,callback=received)
+                self.bridge.call("mail-local-fetch",payload=dict(payload, rules=self.mail_inbox.inbox_rules()),callback=received)
             else:
                 received(data,None)
         self.bridge.call("mail-local-messages",payload=payload,callback=cached)

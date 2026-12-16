@@ -1538,6 +1538,10 @@ class MailInboxView(QWidget):
         identity = json.dumps(sorted(self._mailboxes.items())).encode()
         return "accounts/" + sha256(identity).hexdigest() + "/"
 
+    _rule_fields = {"subject": "Subject contains", "sender": "From address is",
+                    "domain": "Sender domain is", "recipient": "To or Cc includes",
+                    "body": "Plain text contains"}
+
     def inbox_rules(self):
         if not self._mailboxes or not hasattr(self, "preferences"):
             return []
@@ -1549,45 +1553,54 @@ class MailInboxView(QWidget):
         if not isinstance(rules, list):
             return []
         return [r for r in rules[:16] if isinstance(r, dict)
-                and set(r) == {"mailbox", "contains", "folder"}
-                and r["mailbox"] in self._mailboxes
-                and isinstance(r["contains"], str) and 2 <= len(r["contains"].strip()) <= 80
-                and r["contains"].isprintable() and isinstance(r["folder"], str)
+                and set(r) <= {"mailbox", "contains", "folder", "field", "enabled"}
+                and isinstance(r.get("mailbox"), str) and r["mailbox"] in self._mailboxes
+                and isinstance(r.get("field", "subject"), str) and r.get("field", "subject") in self._rule_fields
+                and isinstance(r.get("enabled", True), bool)
+                and isinstance(r.get("contains"), str) and 2 <= len(r["contains"].strip()) <= 160
+                and r["contains"].isprintable() and isinstance(r.get("folder"), str)
                 and re.fullmatch("user_[a-f0-9]{32}", r["folder"])]
 
-    def _manage_rules(self, mailbox=None, subject=""):
+    def _manage_rules(self, mailbox=None, subject="", sender=""):
         if not self._mailboxes:
             return
         path = self._account_preferences() + "rules"
         rules = self.inbox_rules()
         dialog = QDialog(self)
         dialog.setWindowTitle("Inbox rules")
-        dialog.resize(610, 370)
+        dialog.resize(720, 510)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("New Inbox conversations only · First match wins · Local folders only"))
+        layout.addWidget(QLabel("Local filing · First matching enabled rule wins · Uncheck to disable"))
         listing = QListWidget()
+        listing.setStyleSheet(
+            "QListWidget::item {padding:6px; color:#1f384c; border-bottom:1px solid #e4ebef;}"
+            "QListWidget::item:selected {background:#d9edf6; color:#123f55; border-left:3px solid #176c7b;}")
         layout.addWidget(listing)
-        remove = QPushButton("Remove selected rule")
-        layout.addWidget(remove)
-        account, dest = QComboBox(), QComboBox()
+        controls = QHBoxLayout()
+        layout.addLayout(controls)
+        up, down, edit, remove = [QPushButton(t) for t in ("Move up", "Move down", "Edit", "Remove")]
+        for button in (up, down, edit, remove):
+            button.setAutoDefault(False)
+            controls.addWidget(button)
+        account, field, dest = QComboBox(), QComboBox(), QComboBox()
         for key, address in self._mailboxes.items():
             account.addItem(address, key)
         account.setCurrentIndex(max(0, account.findData(mailbox or self.current_thread_mailbox or self.selected_mailbox)))
+        for key, title in self._rule_fields.items():
+            field.addItem(title, key)
         for f in self.local_folders:
             if isinstance(f, dict) and re.fullmatch("user_[a-f0-9]{32}", str(f.get("key"))):
                 dest.addItem(f["name"], f["key"])
         form = QFormLayout()
         layout.addLayout(form)
         form.addRow("Account", account)
+        form.addRow("Condition", field)
         term = QLineEdit()
-        term.setMaxLength(80)
-        term.setText(subject)
-        term.selectAll()
-        term.setPlaceholderText("Words or phrase, e.g. Meeting minutes")
-        form.addRow("Subject contains", term)
+        term.setMaxLength(160)
+        form.addRow("Match", term)
         form.addRow("Move to", dest)
-        note = QLabel("Create a custom folder first." if not dest.count() else
-                      "Rules are saved on this computer. Existing mail stays where it is.")
+        note = QLabel()
+        note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
@@ -1597,44 +1610,133 @@ class MailInboxView(QWidget):
         buttons.addStretch()
         cancel, save = QPushButton("Cancel"), QPushButton("Save rules")
         cancel.clicked.connect(dialog.reject)
-        def finish():
-            if term.text().strip():
-                append()
-            if not term.text().strip():
-                dialog.accept()
-        save.clicked.connect(finish)
         buttons.addWidget(cancel)
         buttons.addWidget(save)
+        editing = None
+        address = re.fullmatch(r"(?:[^<>@]*<([^<>]+)>|([^<>]+))", sender.strip())
+        email = (address.group(1) or address.group(2)).strip() if address else ""
+        if not re.fullmatch(r'[^@\s<>,;"]+@[a-zA-Z0-9.-]+', email) or len(email) > 160:
+            email = ""
 
-        def refresh():
-            listing.clear()
-            for r in rules:
-                i = dest.findData(r["folder"])
-                name = dest.itemText(i) if i >= 0 else "Missing folder · inactive"
-                listing.addItem(f'{r["mailbox"]}  ·  {r["contains"]}  →  {name}')
-            remove.setEnabled(bool(rules))
+        def condition(*_):
+            key = field.currentData()
+            term.setPlaceholderText({"sender":"name@example.org", "domain":"example.org (exact domain)",
+                                     "recipient":"name@example.org", "body":"Words in the plain-text message",
+                                     "subject":"Words in the subject"}[key])
+            term.setText({"sender":email, "domain":email.partition("@")[2],
+                          "subject":subject}.get(key, "") if editing is None else "")
+            term.selectAll()
+            note.setText("Create a custom folder first." if not dest.count() else
+                         "Address and text rules run on first message import. Previously cached mail stays in place.")
+        field.currentIndexChanged.connect(condition)
+        field.setCurrentIndex(1 if email else 0)
+        condition()
+
+        def controls_state(*_):
+            i = listing.currentRow()
+            up.setEnabled(editing is None and i > 0)
+            down.setEnabled(editing is None and 0 <= i < len(rules)-1)
+            for button in (edit, remove):
+                button.setEnabled(editing is None and i >= 0)
+
+        def refresh(selected=0):
+            with QSignalBlocker(listing):
+                listing.clear()
+                for r in rules:
+                    i = dest.findData(r["folder"])
+                    name = dest.itemText(i) if i >= 0 else "Missing folder · inactive"
+                    title = self._rule_fields[r.get("field", "subject")]
+                    item = QListWidgetItem(f'{r["mailbox"]}  ·  {title}  {r["contains"]}  →  {name}')
+                    item.setToolTip(item.text())
+                    item.setCheckState(Qt.CheckState.Checked if r.get("enabled", True) else Qt.CheckState.Unchecked)
+                    listing.addItem(item)
+                listing.setCurrentRow(min(selected, len(rules)-1))
+            controls_state()
+
+        def toggle(item):
+            i = listing.row(item)
+            if i >= 0:
+                rules[i]["enabled"] = item.checkState() == Qt.CheckState.Checked
+
+        def move(delta):
+            i = listing.currentRow()
+            if i >= 0 and 0 <= i+delta < len(rules):
+                rules.insert(i+delta, rules.pop(i))
+                refresh(i+delta)
+
+        def begin_edit(*_):
+            nonlocal editing
+            if listing.currentRow() < 0 or editing is not None:
+                return
+            editing = listing.currentRow()
+            rule = rules[editing]
+            account.setCurrentIndex(account.findData(rule["mailbox"]))
+            field.setCurrentIndex(field.findData(rule.get("field", "subject")))
+            term.setText(rule["contains"])
+            dest.setCurrentIndex(dest.findData(rule["folder"]))
+            add.setText("Update rule")
+            listing.setEnabled(False)
+            controls_state()
 
         def append():
+            nonlocal editing
             value = term.text().strip()
-            if len(value) < 2 or not value.isprintable() or len(rules) >= 16:
-                note.setText("Use 2–80 characters. Maximum 16 rules.")
-                return
-            if any(r["mailbox"] == account.currentData() and r["contains"].casefold() == value.casefold()
-                   for r in rules):
-                note.setText("This account already has a rule for that phrase.")
-                return
-            rules.append(dict(mailbox=account.currentData(), contains=value, folder=dest.currentData()))
+            key = field.currentData()
+            if not dest.currentData():
+                note.setText("Choose a local folder.")
+                return False
+            if len(value) < 2 or not value.isprintable() or (editing is None and len(rules) >= 16):
+                note.setText("Use 2–160 characters. Maximum 16 rules.")
+                return False
+            if key in ("sender", "recipient") and not re.fullmatch(r'[^@\s<>,;"]+@[a-zA-Z0-9.-]+', value):
+                note.setText("Enter one complete email address.")
+                return False
+            if key == "domain":
+                value = value.removeprefix("@").lower()
+                if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", value):
+                    note.setText("Enter a domain such as example.org.")
+                    return False
+            if any(i != editing and r["mailbox"] == account.currentData()
+                   and r.get("field", "subject") == key and r["contains"].casefold() == value.casefold()
+                   for i, r in enumerate(rules)):
+                note.setText("This account already has that condition.")
+                return False
+            rule = dict(mailbox=account.currentData(), contains=value, folder=dest.currentData())
+            if key != "subject":
+                rule["field"] = key
+            index = len(rules) if editing is None else editing
+            if editing is None:
+                rules.append(rule)
+            else:
+                if not rules[editing].get("enabled", True):
+                    rule["enabled"] = False
+                rules[editing] = rule
+            editing = None
+            listing.setEnabled(True)
+            add.setText("Add rule")
             term.clear()
             note.setText("Choose Save rules to apply your changes.")
-            refresh()
+            refresh(index)
+            return True
+
+        def finish():
+            if (editing is None and not term.text().strip()) or append():
+                dialog.accept()
 
         def discard():
             if listing.currentRow() >= 0:
                 rules.pop(listing.currentRow())
                 refresh()
 
+        listing.currentRowChanged.connect(controls_state)
+        listing.itemChanged.connect(toggle)
+        listing.itemDoubleClicked.connect(begin_edit)
+        up.clicked.connect(lambda: move(-1))
+        down.clicked.connect(lambda: move(1))
+        edit.clicked.connect(begin_edit)
         remove.clicked.connect(discard)
         add.clicked.connect(append)
+        save.clicked.connect(finish)
         add.setDefault(True)
         refresh()
         if dialog.exec() and path == self._account_preferences() + "rules":
@@ -2212,7 +2314,8 @@ class MailInboxView(QWidget):
         unread = bool(isinstance(entry, dict) and entry.get("unread") is True)
         if self._folder == "inbox" and isinstance(entry, dict):
             subject = str(entry.get("subject") or "")[:80]
-            menu.addAction("Create rule…", lambda: self._manage_rules(mailbox, subject))
+            sender = str(entry.get("sender") or "")
+            menu.addAction("Create rule…", lambda: self._manage_rules(mailbox, subject, sender))
         read_action = menu.addAction("Mark as read" if unread else "Mark as unread")
         read_action.triggered.connect(
             lambda _checked=False: self.localReadRequested.emit(

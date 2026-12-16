@@ -209,4 +209,58 @@ test('Mail survives sync and reopening with its filing and read status', async t
   assert.deepEqual(await location(ruleId),{folder_key:dest,provider_folder:'inbox',unread:true});
   await call('moveLocalThread',{...step,source:dest});
   assert.equal((await db.query("SELECT * FROM enkyron_mail_local_events WHERE detail->>'quick_step'='true'")).rows.length,3);
+  const rule=(field,contains,folder=dest)=>({mailbox:'support',field,contains,folder});
+  const bySender=rule('sender','contact@example.org'), byDomain=rule('domain','example.org',filed);
+  const inboundRule={from:'Sales <Contact@Example.org>',direction:'inbound',
+    to:['team@example.net'],cc:['Office <office@example.net>'],text:'Order received',created_at:date};
+  const header=async rules=>{
+    const id=randomUUID();
+    await call('syncMailHeaders',{mailbox:'support',inbox_only:true,rules},{
+      listThreads:async()=>({items:[{id,subject:'Project review',unread:true,last_message_at:date}],has_more:false})});
+    return id;
+  };
+  const cache=async(id,rules,extra={})=>call('fetchAndCacheThread',
+    {mailbox:'support',thread_id:id,rules},{listMessages:async()=>({
+      items:[{...inboundRule,...extra,id:randomUUID()}],has_more:false})});
+  for(const [rules,extra,expected] of [
+    [[bySender,byDomain],{},dest],
+    [[byDomain,bySender],{},filed],
+    [[{...bySender,enabled:false},byDomain],{},filed],
+    [[byDomain],{from:'Sales <user@example.org.invalid>'},'inbox'],
+    [[byDomain],{from:'user@sub.example.org'},'inbox'],
+    [[bySender],{from:'contact@example.org <other@sample.org>'},'inbox'],
+    [[bySender],{direction:'outbound'},'inbox'],
+    [[{...bySender,mailbox:'direction'}],{},'inbox'],
+    [[rule('recipient','office@example.net')],{},dest],
+    [[rule('recipient','team@example.net')],{},dest],
+    [[rule('body','order RECEIVED')],{},dest],
+    [[byDomain,rule('subject','review')],{},filed],
+    [[byDomain,rule('subject','review')],{from:'other@example.net'},dest],
+  ]){
+    const id=await header(rules);
+    await cache(id,rules,extra);
+    assert.deepEqual(await location(id),{folder_key:expected,unread:true,provider_folder:'inbox'});
+  }
+  for(const before of [true,false]){
+    const id=await header([bySender]);
+    if(!before)await cache(id,[bySender]);
+    await call('moveLocalThread',{mailbox:'support',thread_id:id,folder:'archive'});
+    await call('moveLocalThread',{mailbox:'support',thread_id:id,folder:'inbox'});
+    await cache(id,[bySender]);
+    assert.equal((await location(id)).folder_key,'inbox');
+  }
+  const polled=await header([bySender]);
+  await db.query("UPDATE enkyron_mail_local_threads SET last_message_at='2099-01-01' WHERE thread_id=$1",[polled]);
+  const automatic=await call('syncLocalMailBodies',{mailbox:'support',recent:true,rules:[bySender]},{
+    listMessages:async(_pool,_actor,_box,id)=>({items:id===polled?[{...inboundRule,id:randomUUID()}]:[],has_more:false})});
+  assert.equal(automatic.routed_threads,1);
+  assert.equal((await location(polled)).folder_key,dest);
+
+  const manual=await header([byDomain]);
+  const previous=(await db.query("SELECT thread_id FROM enkyron_mail_local_threads WHERE mailbox_key='support' AND thread_id<$1 ORDER BY thread_id DESC LIMIT 1",[manual])).rows[0];
+  const scanned=await call('syncLocalMailBodies',{mailbox:'support',rescan:true,rules:[byDomain],
+    after_thread:previous?{mailbox:'support',thread_id:previous.thread_id}:null},{
+    listMessages:async(_pool,_actor,_box,id)=>({items:id===manual?[{...inboundRule,id:randomUUID()}]:[],has_more:false})});
+  assert.equal(scanned.failed_threads,0);
+  assert.equal((await location(manual)).folder_key,filed);
 });

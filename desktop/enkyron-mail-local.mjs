@@ -307,6 +307,56 @@ export async function linkLocalMailCompany(pool,actor,input){
   });
 }
 
+// Match mailbox addresses only. A display name or Reply-To is not a sender.
+function ruleAddress(raw){
+  if(typeof raw!=='string'||raw.length>=254||/[\x00-\x1f\x7f]/.test(raw))return '';
+  const text=raw.trim();
+  const angle=/^[^<>@]*<([^<>]+)>$/.exec(text);
+  const address=(angle?angle[1]:text).trim().toLowerCase();
+  return /^[^\s@<>,;"]+@[a-z0-9.-]+$/.test(address)?address:'';
+}
+function activeRules(input){
+  if(!Array.isArray(input))return [];
+  return input.slice(0,16).filter(r=>{
+    if(!MAILBOXES.includes(r?.mailbox)||r.enabled===false||
+       typeof r.folder!=='string'||!/^user_[a-f0-9]{32}$/.test(r.folder)||
+       typeof r.contains!=='string'||r.contains.trim().length<2||
+       r.contains.length>160||/[\x00-\x1f\x7f]/.test(r.contains))return false;
+    const value=r.contains.trim().toLowerCase();
+    switch(r.field??'subject'){
+      case 'sender':case 'recipient':return ruleAddress(value)===value;
+      case 'domain':return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(value);
+      case 'subject':case 'body':return true;
+      default:return false;
+    }
+  });
+}
+function ruleMatches(rule,subject,message){
+  const value=rule.contains.trim().toLowerCase();
+  if(!rule.field||rule.field==='subject')return subject.toLowerCase().includes(value);
+  if(!message)return false;
+  const sender=ruleAddress(message.from);
+  switch(rule.field){
+    case 'sender':return sender===value;
+    case 'domain':return sender.split('@')[1]===value;
+    case 'recipient':return ['to','cc'].some(key=>Array.isArray(message[key])&&
+      message[key].some(address=>ruleAddress(address)===value));
+    case 'body':return String(message.text||'').toLowerCase().includes(value);
+    default:return false;
+  }
+}
+async function prepareCacheRules(client,key,rules,items){
+  if(!rules.some(r=>r.field&&r.field!=='subject'))return null;
+  const inbound=items.filter(m=>m.direction==='inbound')
+    .sort((a,b)=>(Date.parse(b.created_at)||0)-(Date.parse(a.created_at)||0))[0];
+  if(!inbound&&!items.length)return null;
+  const allowed=new Set((await client.query(
+    'SELECT folder_key FROM enkyron_mail_local_folders WHERE workspace_key=$1 '+
+    'AND folder_key=ANY($2::text[]) ORDER BY folder_key FOR SHARE',
+    [key,rules.map(r=>r.folder)])).rows.map(r=>r.folder_key));
+  return {allowed,inbound};
+}
+
 // One provider page per mailbox/folder and call. Each successful page commits
 // independently, so interruption never rolls back other inboxes or folders.
 // Callers carry the returned cursors forward; restarting from page one is safe
@@ -320,10 +370,7 @@ export async function syncMailHeaders(pool,actor,input={},{
   // its existing four-folder reconciliation. Never mutate provider folders.
   if(input?.inbox_only!==undefined&&typeof input.inbox_only!=='boolean')
     throw Error('Invalid Mail inbox poll');
-  const rules=Array.isArray(input?.rules)?input.rules.slice(0,16).filter(r=>
-    MAILBOXES.includes(r?.mailbox)&&typeof r.contains==='string'&&
-    r.contains.trim().length>=2&&r.contains.length<=80&&!/[\x00-\x1f\x7f]/.test(r.contains)&&
-    typeof r.folder==='string'&&/^user_[a-f0-9]{32}$/.test(r.folder)):[];
+  const rules=activeRules(input?.rules);
   const providerFolders=input?.inbox_only===true?['inbox']:PROVIDER;
   const permitted=(chosen==='all'?MAILBOXES:[chosen])
     .flatMap(mailbox=>providerFolders.map(folder=>({mailbox,folder,
@@ -372,9 +419,11 @@ export async function syncMailHeaders(pool,actor,input={},{
             'AND folder_key=ANY($2::text[]) ORDER BY folder_key FOR SHARE',
             [key,applicable.map(r=>r.folder)]
           )).rows.map(r=>r.folder_key):[]);
+          // A higher-priority address/body rule must be evaluated before a subject fallback.
+          const deferred=applicable.some(r=>r.field&&r.field!=='subject');
           for(const row of rows){
-            const rule=!old.has(row.id)&&applicable.find(r=>allowed.has(r.folder)&&
-              row.subject.toLowerCase().includes(r.contains.trim().toLowerCase()));
+            const rule=!deferred&&!old.has(row.id)&&applicable.find(r=>allowed.has(r.folder)&&
+              ruleMatches(r,row.subject));
             if(rule){
               const inserted=await client.query(
                 'INSERT INTO enkyron_mail_local_threads '+
@@ -474,7 +523,7 @@ export async function syncLocalMailBodies(pool,actor,input={},{
     try{
       for(;pages<2;pages++){
         const page=await fetchAndCacheThread(pool,actor,{
-          mailbox:current.mailbox,thread_id:current.thread,after
+          mailbox:current.mailbox,thread_id:current.thread,after,rules:input.rules
         },{listMessages});
         if(page.items.some(m=>m.html_only===true))html=1;
         if(page.has_more){
@@ -526,7 +575,7 @@ export async function syncLocalMailBodies(pool,actor,input={},{
     'ORDER BY t.last_message_at DESC LIMIT $3',
     [key,selected,9]
   )).rows;
-  let cached=0,failed=0,html=0,unfinishedPages=0,reopened=0,newlyUnread=0;
+  let cached=0,failed=0,html=0,unfinishedPages=0,reopened=0,newlyUnread=0,routed=0;
   // Max two concurrent reads, eight threads per check. This keeps normal
   // operation beneath the Qt bridge timeout even if provider GETs are slow.
   const selectedRows=candidates.slice(0,8);
@@ -534,12 +583,12 @@ export async function syncLocalMailBodies(pool,actor,input={},{
     const attempts=await Promise.all(selectedRows.slice(offset,offset+2).map(async row=>{
       try{
         const page=await fetchAndCacheThread(pool,actor,{
-          mailbox:row.mailbox_key,thread_id:row.thread_id
+          mailbox:row.mailbox_key,thread_id:row.thread_id,rules:input.rules
         },{listMessages});
         return {saved:page.items.length>0,
           html:page.items.some(m=>m.html_only===true),
           incomplete:page.has_more===true,failed:false,reopened:page.reopened===true,
-          newlyUnread:page.newly_unread===true};
+          routed:page.routed===true,newlyUnread:page.newly_unread===true};
       }catch{return {saved:false,html:false,incomplete:false,failed:true};}
     }));
     for(const attempt of attempts){
@@ -547,13 +596,14 @@ export async function syncLocalMailBodies(pool,actor,input={},{
       if(attempt.html)html++;
       if(attempt.incomplete)unfinishedPages++;
       if(attempt.reopened)reopened++;
+      if(attempt.routed)routed++;
       if(attempt.newlyUnread)newlyUnread++;
       if(attempt.failed)failed++;
     }
   }
   return {cached_threads:cached,failed_threads:failed,
     requires_safe_html_viewer:html,
-    reopened_threads:reopened,newly_unread_threads:newlyUnread,
+    routed_threads:routed,reopened_threads:reopened,newly_unread_threads:newlyUnread,
     more_pending:candidates.length>8||unfinishedPages>0,
     note:recent
       ?'Automatic Inbox poll checks 8 recent conversations; run Send / Receive for full history.'
@@ -633,8 +683,20 @@ export async function fetchAndCacheThread(pool,actor,input,{
     "SELECT to_regclass('enkyron_mail_full_messages') IS NOT NULL AS ready"
   )).rows[0]?.ready===true;
   const changes=await withTransaction(pool,async client=>{
+    const rules=after===null?activeRules(input.rules).filter(r=>r.mailbox===mailbox):[];
+    // Lock destination folders before the thread, as for manual moves.
+    const context=await prepareCacheRules(client,key,rules,items);
     const threadRow=await lockLocalThread(client,key,mailbox,thread);
     if(!threadRow)throw Error("Mail thread no longer indexed locally");
+    let rule;
+    if(context&&threadRow.folder_key==='inbox'&&threadRow.provider_folder==='inbox'){
+      const fresh=(await client.query(
+        "SELECT subject FROM enkyron_mail_local_threads t WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3 "+
+        "AND NOT EXISTS (SELECT 1 FROM enkyron_mail_local_messages WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3) "+
+        "AND NOT EXISTS (SELECT 1 FROM enkyron_mail_local_events WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3 AND event_kind='thread_moved')",
+        [key,mailbox,thread])).rows[0];
+      if(fresh)rule=rules.find(r=>context.allowed.has(r.folder)&&ruleMatches(r,fresh.subject||'',context.inbound));
+    }
     const added=[];
     for(const item of items){
       const id=requireUuid(item.id);
@@ -656,6 +718,13 @@ export async function fetchAndCacheThread(pool,actor,input,{
           item.html_only===true,String(item.created_at||'').slice(0,64)]
       );
       if(inserted.rowCount===1)added.push(item);
+    }
+    if(rule&&(context.inbound?added.includes(context.inbound):added.length>0)){
+      await client.query('UPDATE enkyron_mail_local_threads SET folder_key=$4 '+
+        'WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3',[key,mailbox,thread,rule.folder]);
+      await audit(client,key,actor,'thread_moved',
+        {target:rule.folder,automatic:true,field:rule.field||'subject'},mailbox,thread);
+      return {routed:true,routed_folder:rule.folder};
     }
     // Sent has its own waiting-for-reply rules. Never undo local filing.
     if(threadRow.folder_key==='sent'){

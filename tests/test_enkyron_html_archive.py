@@ -772,3 +772,37 @@ class ArchivedReader(unittest.TestCase):
             view._edit_steps()
             self.assertEqual(view.step_button.text(), expected)
         self.assertEqual(view._steps(), [])
+
+    def test_address_rules_priority_disable_and_edit(self):
+        from PySide6.QtCore import QTimer, Qt
+        from PySide6.QtWidgets import QComboBox, QLineEdit, QListWidget, QPushButton
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_owner_mailboxes({'mailboxes': [
+            dict(key=k, address=k+'@example.org') for k in ('direction', 'support')]})
+        view.set_local_mode()
+        key = 'user_' + 'a'*32
+        view.set_local_folders([dict(key=key, name='Projects', system=False)])
+        def configure():
+            dialog = app.activeModalWidget()
+            try:
+                buttons = {b.text():b for b in dialog.findChildren(QPushButton)}
+                listing = dialog.findChild(QListWidget)
+                field = dialog.findChildren(QComboBox)[1]
+                buttons['Add rule'].click()
+                field.setCurrentIndex(field.findData('domain'))
+                buttons['Add rule'].click()
+                buttons['Move up'].click()
+                listing.item(0).setCheckState(Qt.CheckState.Unchecked)
+                buttons['Edit'].click()
+                dialog.findChild(QLineEdit).setText('example.net')
+                buttons['Save rules'].click()
+            finally:
+                if dialog.isVisible():
+                    dialog.reject()
+        QTimer.singleShot(0, configure)
+        view._manage_rules('support', 'Project', 'Sales <sales@example.org>')
+        self.assertEqual(view.inbox_rules(), [
+            dict(mailbox='support',field='domain',contains='example.net',enabled=False,folder=key),
+            dict(mailbox='support',field='sender',contains='sales@example.org',folder=key)])
