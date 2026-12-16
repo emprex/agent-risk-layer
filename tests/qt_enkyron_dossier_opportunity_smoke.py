@@ -79,20 +79,20 @@ class DossierOpportunitySmoke(unittest.TestCase):
             self.assertTrue(button.isEnabled())
 
             # Cancelling input or refusing human confirmation must never write.
-            with patch("desktop.enkyron.QInputDialog.getMultiLineText",
-                       return_value=("", False)):
+            with patch.object(window, "prompt_direct_opportunity",
+                       return_value=None):
                 button.click()
             self.assertEqual(count("crm-company-direct-opportunity-create"), 0)
-            with patch("desktop.enkyron.QInputDialog.getMultiLineText",
-                       return_value=("Prepare a scoped introduction", True)), \
+            with patch.object(window, "prompt_direct_opportunity",
+                       return_value=("Prepare a scoped introduction", "2026-12-18")), \
                  patch("desktop.enkyron.QMessageBox.question",
                        return_value=QMessageBox.StandardButton.No):
                 button.click()
             self.assertEqual(count("crm-company-direct-opportunity-create"), 0)
 
             # An explicit review invokes the existing company-only domain route.
-            with patch("desktop.enkyron.QInputDialog.getMultiLineText",
-                       return_value=("Prepare a scoped introduction", True)), \
+            with patch.object(window, "prompt_direct_opportunity",
+                       return_value=("Prepare a scoped introduction", "2026-12-18")), \
                  patch("desktop.enkyron.QMessageBox.question",
                        return_value=QMessageBox.StandardButton.Yes):
                 button.click()
@@ -104,7 +104,7 @@ class DossierOpportunitySmoke(unittest.TestCase):
                 "company_id": COMPANY,
                 "company_name_at_review": COMPANY_DATA["name"],
                 "next_action": "Prepare a scoped introduction",
-                "due_date": None,
+                "due_date": "2026-12-18",
                 "confirmed": True,
             })
             self.assertFalse(button.isEnabled())
@@ -147,7 +147,7 @@ class DossierOpportunitySmoke(unittest.TestCase):
                 "source_ticket_id": None,
                 "stage": "research",
                 "next_action": "Prepare a scoped introduction",
-                "due_date": None,
+                "due_date": "2026-12-18",
                 "version": 1,
             }]), None)
             self.assertIsNone(window.crm_dossier_opportunity_check_id)
@@ -216,8 +216,8 @@ class DossierOpportunitySmoke(unittest.TestCase):
             dialog = window.crm_dossier_dialog
             new = dialog.findChild(QPushButton, "crmDossierNewOpportunity")
             self.assertTrue(new.isEnabled())
-            with patch("desktop.enkyron.QInputDialog.getMultiLineText",
-                       return_value=("Review synthetic follow-up", True)), \
+            with patch.object(window, "prompt_direct_opportunity",
+                       return_value=("Review synthetic follow-up", None)), \
                  patch("desktop.enkyron.QMessageBox.question",
                        return_value=QMessageBox.StandardButton.Yes):
                 new.click()
@@ -299,8 +299,8 @@ class DossierOpportunitySmoke(unittest.TestCase):
             button = window.crm_dossier_dialog.findChild(
                 QPushButton, "crmDossierNewOpportunity"
             )
-            with patch("desktop.enkyron.QInputDialog.getMultiLineText",
-                       return_value=("Review the scoped introduction", True)), \
+            with patch.object(window, "prompt_direct_opportunity",
+                       return_value=("Review the scoped introduction", None)), \
                  patch("desktop.enkyron.QMessageBox.question",
                        return_value=QMessageBox.StandardButton.Yes):
                 button.click()

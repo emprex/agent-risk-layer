@@ -12984,6 +12984,56 @@ class EnkyronWindow(QMainWindow):
             if active else False
         )
 
+    def prompt_direct_opportunity(self, parent, name):
+        """Collect the next action and optional date without writing any record."""
+        dialog = QDialog(parent)
+        dialog.setWindowTitle("ENKYRON · New company opportunity")
+        dialog.setMinimumWidth(520)
+        layout = QVBoxLayout(dialog)
+        company_label = QLabel(name)
+        company_label.setTextFormat(Qt.TextFormat.PlainText)
+        company_label.setWordWrap(True)
+        form = QFormLayout()
+        form.addRow("Company", company_label)
+        action = QPlainTextEdit()
+        action.setPlainText("Prepare a written introduction and record replies in the CRM.")
+        action.setMaximumHeight(140)
+        form.addRow("Next commercial action *", action)
+        schedule = QCheckBox("Schedule a follow-up")
+        due = QDateEdit(QDate.currentDate())
+        due.setDisplayFormat("yyyy-MM-dd")
+        due.setCalendarPopup(True)
+        due.setEnabled(False)
+        schedule.toggled.connect(due.setEnabled)
+        date_row = QHBoxLayout()
+        date_row.addWidget(schedule)
+        date_row.addWidget(due)
+        date_row.addStretch()
+        form.addRow("Reminder", date_row)
+        layout.addLayout(form)
+        buttons = QHBoxLayout()
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(dialog.reject)
+        submit = QPushButton("Continue")
+        submit.setObjectName("primary")
+
+        def review():
+            if not 5 <= len(action.toPlainText().strip()) <= 1000:
+                QMessageBox.warning(dialog, "Next action required",
+                    "Enter a specific next step in 5–1000 characters.")
+                return
+            dialog.accept()
+
+        submit.clicked.connect(review)
+        buttons.addWidget(cancel)
+        buttons.addStretch()
+        buttons.addWidget(submit)
+        layout.addLayout(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return (action.toPlainText().strip(),
+                due.date().toString("yyyy-MM-dd") if schedule.isChecked() else None)
+
     def open_dossier_direct_opportunity(self, company_id):
         """Create one company-only opportunity without leaving the 360 dossier."""
         dialog = self.crm_dossier_dialog
@@ -13031,20 +13081,10 @@ class EnkyronWindow(QMainWindow):
                 "Refresh the company dossier before creating an opportunity."
             )
             return
-        action, accepted = QInputDialog.getMultiLineText(
-            dialog, "ENKYRON · New company opportunity",
-            "Company: {}\n\nNext commercial action (5–1000 characters):".format(name),
-            "Prepare a written introduction and record replies in the CRM."
-        )
-        if not accepted:
+        details = self.prompt_direct_opportunity(dialog, name)
+        if details is None:
             return
-        action = action.strip()
-        if not 5 <= len(action) <= 1000:
-            QMessageBox.warning(
-                dialog, "Next action required",
-                "Enter a specific next step in 5–1000 characters."
-            )
-            return
+        action, due_date = details
         if QMessageBox.question(
             dialog, "Confirm commercial opportunity",
             ("Create one internal CRM opportunity for {}?\n\n"
@@ -13070,7 +13110,7 @@ class EnkyronWindow(QMainWindow):
             "company_id": company_id,
             "company_name_at_review": name,
             "next_action": action,
-            "due_date": None,
+            "due_date": due_date,
             "confirmed": True
         }
 
@@ -13123,18 +13163,10 @@ class EnkyronWindow(QMainWindow):
         if not company:
             return
         name = company.get("name") or ""
-        action, accepted = QInputDialog.getMultiLineText(
-            self, "ENKYRON · Commercial opportunity",
-            "Company: {}\\n\\nNext commercial action (5–1000 characters):".format(name),
-            "Prepare a written introduction and record replies in the CRM."
-        )
-        if not accepted:
+        details = self.prompt_direct_opportunity(self, name)
+        if details is None:
             return
-        action = action.strip()
-        if not 5 <= len(action) <= 1000:
-            QMessageBox.warning(self, "Next action required",
-                "Enter a specific next step in 5–1000 characters.")
-            return
+        action, due_date = details
         if QMessageBox.question(
             self, "Confirm commercial opportunity",
             ("Create a CRM-only opportunity for {}?\\n\\n"
@@ -13144,12 +13176,17 @@ class EnkyronWindow(QMainWindow):
             QMessageBox.StandardButton.No
         ) != QMessageBox.StandardButton.Yes:
             return
+        if (company_id != self.crm_company_id
+                or not self.crm_company_opportunity_add.isEnabled()
+                or not any(c.get("id") == company_id and c.get("name") == name
+                           for c in self.crm_company_items)):
+            return
         self.crm_company_opportunity_add.setEnabled(False)
         payload = {
             "company_id": company_id,
             "company_name_at_review": name,
             "next_action": action,
-            "due_date": None,
+            "due_date": due_date,
             "confirmed": True
         }
 
