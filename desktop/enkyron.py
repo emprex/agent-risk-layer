@@ -27,10 +27,12 @@ from PySide6.QtWidgets import (
 )
 
 if __package__:
+    from . import enkyron_ticket_files as ticket_files
     from .enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing, copy_outgoing
     from .enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
     from .enkyron_prospect_discovery import qualification_evidence
 else:
+    import enkyron_ticket_files as ticket_files
     from enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing, copy_outgoing
     from enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
     from enkyron_prospect_discovery import qualification_evidence
@@ -463,7 +465,7 @@ class DesktopBridge:
         process.start()
         # Allow the canonical ARL reader's bounded 75s timeout to finish and
         # return a structured refusal before the Qt supervisor terminates it.
-        timer.start(195000 if action == "control-batch-advice" else 120000 if action == "t05-read" else 105000 if action == "crm-prospect-qualify" else 95000 if action in ("control-batch-preview", "control-batch-save", "pilot-lab-run", "pilot-lab-handoff", "operator-state", "assessment-link", "control-queue", "control-detail", "control-applicability-save", "source-review", "static-candidate-collect", "static-candidate-record", "batch-source-replay", "static-batch-preview", "static-batch-commit", "master-init-preview", "master-init-record") else
+        timer.start(60000 if action.startswith("ticket-files-") else 195000 if action == "control-batch-advice" else 120000 if action == "t05-read" else 105000 if action == "crm-prospect-qualify" else 95000 if action in ("control-batch-preview", "control-batch-save", "pilot-lab-run", "pilot-lab-handoff", "operator-state", "assessment-link", "control-queue", "control-detail", "control-applicability-save", "source-review", "static-candidate-collect", "static-candidate-record", "batch-source-replay", "static-batch-preview", "static-batch-commit", "master-init-preview", "master-init-record") else
                     60000 if action in ("evidence-summary", "evidence-pack", "mail-attachment-quarantine", "mail-attachment-preview") else
                     45000 if action in ("crm-prospect-discover", "crm-prospect-research", "assessment-report-open", "crm-csv-import-commit", "mail-local-sync", "mail-local-sync-bodies", "mail-attachment-binary", "mail-thread-conversation") else
                     15000)
@@ -943,7 +945,10 @@ class EnkyronWindow(QMainWindow):
         self.ticket_related_mail.setEnabled(False)
         self.ticket_related_mail.clicked.connect(self.open_ticket_related_mail)
         detail_nav.addWidget(self.ticket_related_mail)
-        self.ticket_documents_button = QPushButton("Linked documents…")
+        attach_button = QPushButton("Attach files…")
+        attach_button.clicked.connect(lambda: ticket_files.attach(self, self.current_ticket, self))
+        detail_nav.addWidget(attach_button)
+        self.ticket_documents_button = QPushButton("Documents…")
         self.ticket_documents_button.setObjectName(
             "enkyronTicketLinkedDocuments"
         )
@@ -3994,6 +3999,10 @@ class EnkyronWindow(QMainWindow):
         header.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(header)
 
+        reload_files = None
+        if destination_kind == "ticket" and (self.current_ticket or {}).get("id") == destination_id:
+            reload_files = ticket_files.file_panel(self, dialog, layout, self.current_ticket)
+            dialog.resize(800, 620)
         documents = QPlainTextEdit(dialog)
         documents.setReadOnly(True)
         documents.setPlainText("Loading document references…")
@@ -4011,6 +4020,8 @@ class EnkyronWindow(QMainWindow):
         state = {"sequence": 0}
 
         def refresh_documents():
+            if reload_files:
+                reload_files()
             state["sequence"] += 1
             sequence = state["sequence"]
             documents.setPlainText("Loading from NEMORYTH…")
@@ -4053,7 +4064,7 @@ class EnkyronWindow(QMainWindow):
 
                 if not items:
                     documents.setPlainText(
-                        "No documents are associated with this dossier yet.\n\n"
+                        "No documents linked from Mail yet.\n\n"
                         "Use Save to dossier… from Mail to create "
                         "a reviewed association."
                     )
@@ -22249,6 +22260,7 @@ class EnkyronWindow(QMainWindow):
         )
         self.intake_description.setMinimumHeight(120)
         form.addRow("Request *", self.intake_description)
+        ticket_files.intake_files(dialog, form)
         layout.addLayout(form)
         buttons = QHBoxLayout()
         cancel = QPushButton("Cancel")
@@ -22288,6 +22300,9 @@ class EnkyronWindow(QMainWindow):
         if not self.intake_submit.isEnabled():
             return
         self.intake_submit.setEnabled(False)
+        pending = dialog.pending_files[:]
+        for control in dialog.file_controls:
+            control.setEnabled(False)
         company_context = self.new_ticket_company_context
 
         def outcome_uncertain(reason):
@@ -22310,6 +22325,7 @@ class EnkyronWindow(QMainWindow):
                 not read_error and isinstance(ticket, dict)
                 and ticket.get("id") == result["id"]
                 and ticket.get("ticket_number") == result["ticket_number"]
+                and [f["sha256"] for f in pending] == [f.get("sha256") for f in result.get("attachments", [])]
                 and ticket.get("title") == data["title"].strip()
                 and ticket.get("client_name") == data["client_name"].strip()
                 and ticket.get("target_reference") == "intake:" + data["source"]
@@ -22377,7 +22393,10 @@ class EnkyronWindow(QMainWindow):
                 )
             )
 
-        self.bridge.call("create-ticket", payload=data, callback=completed)
+        if pending:
+            self.bridge.call("ticket-files-create", payload={"ticket": data, "files": pending}, callback=completed)
+        else:
+            self.bridge.call("create-ticket", payload=data, callback=completed)
 
     def my_tickets_toggled(self, checked):
         self.my_tickets.setText(
