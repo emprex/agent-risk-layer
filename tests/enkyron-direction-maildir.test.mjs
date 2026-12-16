@@ -4,45 +4,51 @@ import {tmpdir,userInfo} from 'node:os';
 import {mkdtempSync,rmSync,renameSync,readdirSync,statSync,unlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import pg from 'pg';
+import {randomUUID} from 'node:crypto';
 import {copyInbox} from '../desktop/enkyron-direction-maildir.mjs';
 
-test('Direction exports only captured inbound Inbox copies and respects local moves', {
-  skip:process.env.ARL_TEST_MAILDIR!=='1'
-}, async t=>{
+const direction=randomUUID(), support=randomUUID(), thread=randomUUID();
+const inbound=randomUUID(), outbound=randomUUID();
+const config=async()=>({mailboxes:{direction,support},credentialProvider:async()=>'fixture'});
+const grant={async query(sql,args){
+  assert.equal(sql,'SELECT mailbox_key,role,can_read,can_send FROM enkyron_local_mail_access WHERE workspace_key=$1');
+  assert.deepEqual(args,['local:'+userInfo().username]);
+  return {rows:[{mailbox_key:'direction',role:'organization_owner_l5',can_read:true}]};
+}};
+
+test('no provider request or credential lookup without Direction permission', async()=>{
+  const db={query:async()=>({rows:[{mailbox_key:'support',role:'organization_owner_l5',can_read:true}]})};
+  await assert.rejects(copyInbox(db,'',()=>assert.fail()),/permission/);
+});
+
+test('Resend Direction GET only, paged inbox, no local message query or repeat downloads', async t=>{
   const home=mkdtempSync(join(tmpdir(),'arl-test-'));
   t.after(()=>rmSync(home,{recursive:true,force:true}));
-  const db=new pg.Client();
-  await db.connect();
-  t.after(()=>db.end());
-  await db.query(`
-    CREATE TEMP TABLE enkyron_mail_local_threads(workspace_key text,mailbox_key text,
-      thread_id uuid,folder_key text);
-    CREATE TEMP TABLE enkyron_mail_full_messages(workspace_key text,mailbox_key text,
-      thread_id uuid,message_id uuid,direction text,archive_state text,rfc_message_id text,
-      sender text,recipients jsonb,cc jsonb,reply_to jsonb,body_text_full text,body_html_inert text);
-    CREATE TEMP TABLE enkyron_mail_local_messages(workspace_key text,mailbox_key text,
-      thread_id uuid,message_id uuid,subject text,created_at text);
-    CREATE TEMP TABLE enkyron_mail_attachment_quarantine(workspace_key text,
-      mailbox_key text,message_id uuid);`);
-  for(const [box,folder,direction,state,user] of [
-    [],['support'],[undefined,'spam'],[undefined,'trash'],[undefined,undefined,'outbound'],
-    [undefined,undefined,undefined,'incomplete'],[undefined,undefined,undefined,undefined,'other']
-  ]){
-    await db.query(`WITH thread AS (
-      INSERT INTO enkyron_mail_local_threads VALUES ($1,$2,gen_random_uuid(),$3) RETURNING *
-    ), mail AS (
-      INSERT INTO enkyron_mail_full_messages SELECT workspace_key,mailbox_key,thread_id,
-        gen_random_uuid(),$4,$5,'<example@example.org>','Demo <demo@example.org>',
-        '["user@example.org"]','[]','[]',NULL,
-        '<script>hidden</script><img src="https://example.org/t"><p>Résumé</p>'
-        FROM thread RETURNING *
-    ) INSERT INTO enkyron_mail_local_messages SELECT workspace_key,mailbox_key,thread_id,
-      message_id,E'Test\\r\\nBcc: trap','2026-12-16T08:10:00Z' FROM mail`,
-    ['local:'+(user??userInfo().username),box??'direction',folder??'inbox',
-     direction??'inbound',state??'body_captured']);
-  }
-  assert.deepEqual(await copyInbox(db,home),{eligible:1,added:1,existing:0,failed:0});
+  let downloads=0;
+  const transport=async(url,options)=>{
+    assert.equal(url.origin,'https://api.resend.com');
+    assert.equal(options.method,'GET');
+    assert.equal(options.redirect,'error');
+    const base='/inboxes/'+direction+'/threads';
+    if(url.pathname===base){
+      assert.equal(url.searchParams.get('folders'),'inbox');
+      return Response.json({data:[{id:thread}],has_more:false});
+    }
+    if(url.pathname===base+'/'+thread+'/emails'){
+      if(!url.searchParams.has('after'))
+        return Response.json({data:[{id:outbound,direction:'outbound'}],has_more:true});
+      assert.equal(url.searchParams.get('after'),outbound);
+      return Response.json({data:[{id:inbound,direction:'inbound',subject:'Test\r\nBcc: trap',
+        received_at:'2026-12-16T08:10:00Z'}],has_more:false});
+    }
+    assert.equal(url.pathname,base+'/'+thread+'/emails/'+inbound);
+    downloads++;
+    return Response.json({id:inbound,direction:'inbound',message_id:'<example@example.org>',
+      from:'Demo <demo@example.org>',to:['user@example.org'],attachments:[],
+      html:'<script>hidden</script><img src="https://example.org/t"><p>Résumé</p>'});
+  };
+  const run=()=>copyInbox(grant,home,config,transport);
+  assert.deepEqual(await run(),{eligible:1,added:1,existing:0,failed:0});
   const root=join(home,'ARL-Direction');
   const [file]=readdirSync(join(root,'new'));
   const path=join(root,'new',file);
@@ -58,8 +64,9 @@ assert mail['From']=='Demo <demo@example.org>' and mail['Date']
 `,root]);
   const moved=join(root,'cur',file+':2,S');
   renameSync(path,moved);
-  assert.equal((await copyInbox(db,home)).existing,1);
+  assert.equal((await run()).existing,1);
   unlinkSync(moved);
-  assert.equal((await copyInbox(db,home)).added,0);
+  assert.equal((await run()).added,0);
+  assert.equal(downloads,1);
   assert.deepEqual(readdirSync(join(root,'new')),[]);
 });

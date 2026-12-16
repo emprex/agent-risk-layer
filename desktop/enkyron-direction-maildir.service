@@ -1,9 +1,9 @@
 [Unit]
-Description=Copy archived Direction Inbox messages to Evolution
+Description=Copy Resend Direction Inbox messages to Evolution
 
 [Service]
 Type=oneshot
 WorkingDirectory=%h/agent-risk-layer
-ExecStart=/usr/bin/env node desktop/enkyron-direction-maildir.mjs
+ExecStart=/usr/bin/flock -n %t/arl-direction.lock /usr/bin/env node desktop/enkyron-direction-maildir.mjs
 UMask=0077
 NoNewPrivileges=yes

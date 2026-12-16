@@ -1,4 +1,8 @@
-// Explicit Debian operator export. No provider access or changes to ENKYRON.
+// Direct Resend Inbox → local Maildir. PostgreSQL supplies the operator grant only.
+import {mailAccess} from './enkyron-mail-service.mjs';
+import {loadPrivateResendConfig} from './enkyron-mail-private-config.mjs';
+import {createResendInboxReader} from './enkyron-resend-inbox-read.mjs';
+import {setTimeout as sleep} from 'node:timers/promises';
 import {userInfo} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -15,29 +19,55 @@ function privateDir(path) {
     throw Error('Expected a private directory (0700)');
 }
 
-export async function copyInbox(db, home) {
+async function* pages(getPage) {
+  const cursors = new Set();
+  let after = null;
+  do {
+    const page = await getPage(after);
+    yield* page.items;
+    if (!page.has_more) return;
+    after = page.items.at(-1)?.id;
+    if (!after || cursors.has(after)) throw Error('Invalid Resend pagination');
+    cursors.add(after);
+  } while (true);
+}
+
+async function pacedFetch(url, options) {
+  await sleep(600);
+  const response = await fetch(url, options);
+  if (response.status !== 429) return response;
+  await response.body?.cancel();
+  const seconds = Number(response.headers.get('retry-after') || 2);
+  if (!(seconds >= 0 && seconds <= 5)) return response;
+  await sleep(Math.max(seconds,1)*1000);
+  return fetch(url,options);
+}
+
+export async function copyInbox(db, home, config=loadPrivateResendConfig, transport=pacedFetch) {
+  const operator = userInfo().username;
+  const mailbox = 'direction';
+  const access = await mailAccess(db,operator);
+  const granted = access.mailboxes.some(item=>item.key===mailbox && item.can_read);
+  if (!granted) throw Error('Direction read permission unavailable');
+  const reader = createResendInboxReader({
+    ...await config(), organizationId:'local-workspace:'+operator,
+    authoriseRead:key=>granted && key===mailbox, fetchImpl:transport
+  });
   const root = join(home,'ARL-Direction');
   const ledger = join(home,'.arl-direction-delivered');
   for (const path of [root,ledger,...['cur','tmp','new'].map(d=>join(root,d))])
     privateDir(path);
   const summary = {eligible:0, added:0, existing:0, failed:0};
-  await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-  try {
-    // Serialize local invocations, including a manual run alongside a timer.
-    const {rows:[lock]} = await db.query("SELECT pg_try_advisory_xact_lock(62006, 1) AS acquired");
-    if (!lock.acquired) throw Error('Export already running');
-    const seen = new Set(['new','cur'].flatMap(d =>
-      readdirSync(join(root,d)).map(file=>file.split(':')[0])));
-    const scope = 'local:' + userInfo().username;
-    const {rows} = await db.query(`
-      SELECT a.message_id AS id
-      FROM enkyron_mail_full_messages a
-      JOIN enkyron_mail_local_threads t USING(workspace_key,mailbox_key,thread_id)
-      WHERE a.workspace_key=$1 AND a.mailbox_key='direction'
-        AND a.direction='inbound' AND a.archive_state='body_captured'
-        AND t.folder_key='inbox' ORDER BY a.message_id`,[scope]);
-    summary.eligible = rows.length;
-    for (const {id} of rows) {
+  const seen = new Set(['new','cur'].flatMap(d =>
+    readdirSync(join(root,d)).map(file=>file.split(':')[0])));
+  const threads = pages(after=>reader.listThreads({mailbox,folder:'inbox',limit:50,after}));
+  for await (const thread of threads) {
+    const threadId = thread.id;
+    const messages = pages(after=>reader.listThreadEmails({mailbox,threadId,limit:50,after}));
+    for await (const item of messages) {
+      if (item.direction !== 'inbound') continue;
+      const id = item.id;
+      summary.eligible++;
       if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))
         throw Error('Invalid message ID');
       const name = id + '.arl.local';
@@ -45,19 +75,17 @@ export async function copyInbox(db, home) {
       if (existsSync(marker)) { summary.existing++; continue; }
       try {
         if (!seen.has(name)) {
-          const {rows:[mail]} = await db.query(`
-            SELECT a.message_id AS id,a.rfc_message_id,a.sender,a.recipients,a.cc,
-              a.reply_to,a.body_text_full AS body,a.body_html_inert AS html,
-              m.subject,m.created_at, EXISTS (
-                SELECT 1 FROM enkyron_mail_attachment_quarantine q
-                WHERE q.workspace_key=a.workspace_key AND q.mailbox_key=a.mailbox_key
-                  AND q.message_id=a.message_id) AS attachments
-            FROM enkyron_mail_full_messages a
-            JOIN enkyron_mail_local_messages m USING(workspace_key,mailbox_key,thread_id,message_id)
-            WHERE a.workspace_key=$1 AND a.mailbox_key='direction'
-              AND a.message_id=$2 AND a.direction='inbound'
-              AND a.archive_state='body_captured'`,[scope,id]);
-          if (!mail) throw Error('Missing metadata');
+          const detail = await reader.getThreadEmail({mailbox,threadId,emailId:id});
+          if (detail.direction !== 'inbound' || detail.id !== id ||
+              (detail.text == null && detail.html == null && !detail.attachments.length))
+            throw Error('Missing inbound message');
+          const mail = {
+            id, subject:item.subject || thread.subject, created_at:item.created_at,
+            sender:detail.from || item.from, recipients:detail.to, cc:detail.cc,
+            reply_to:detail.reply_to, rfc_message_id:detail.rfc_message_id,
+            body:detail.text ?? null, html:detail.html ?? null,
+            attachments:detail.attachments.length > 0
+          };
           const result = spawnSync('python3',['-I','-B',converter],{
             input:JSON.stringify(mail),timeout:10000,maxBuffer:16*1024*1024,
             env:{PATH:'/usr/bin:/bin'}
@@ -76,10 +104,13 @@ export async function copyInbox(db, home) {
         } else summary.existing++;
         // Preserve local moves/deletions across later runs.
         writeFileSync(marker,'',{flag:'wx',mode:0o600});
-      } catch { summary.failed++; }
+      } catch (error) {
+        if (/HTTP (401|403|429)/.test(error.message)) throw error;
+        summary.failed++;
+      }
     }
-    return summary;
-  } finally { await db.query('ROLLBACK'); }
+  }
+  return summary;
 }
 
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
@@ -92,8 +123,8 @@ if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)
     console.log(join(homedir,'ARL-Direction'), report);
     if (report.failed) process.exitCode=1;
   } catch (err) {
-    console.error('Direction export failed. Check local database, schema and directory permissions.',
-      err.code || 'Check for another running export.');
+    console.error('Direction sync failed. Check Resend, local read grant and private directories.',
+      err.message?.match(/HTTP [0-9]{3}/)?.[0] || err.code || '');
     process.exitCode=1;
   } finally { await db.end(); }
 }
