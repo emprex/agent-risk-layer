@@ -447,7 +447,7 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
     throw error;
   }finally{client.release();}
 
-  let providerId=null;
+  let providerId=null, providerHttpStatus=null;
   try{
     const response=await fetchImpl('https://api.resend.com/emails',{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),
@@ -455,6 +455,7 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
         'Content-Type':'application/json','Idempotency-Key':prepared.idempotency},
       body:JSON.stringify(prepared.request),
     });
+    if(Number.isInteger(response?.status))providerHttpStatus=response.status;
     if(response?.ok){
       const reply=await response.json();
       if(typeof reply?.id==='string'&&UUID.test(reply.id))
@@ -479,7 +480,7 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
       ?'Resend accepted the message. Delivery has not been verified. '+
        (followup.updated?'CRM opportunity set to Contacted with follow-up in seven days.':
         'CRM follow-up not changed; review the linked company opportunity.')
-      :'Provider outcome uncertain. Check Resend before trying another email; no automatic retry.',
+      :'Provider outcome uncertain'+(providerHttpStatus!==null?' (Resend HTTP '+providerHttpStatus+')':'')+'. Check Resend before trying another email; no automatic retry.',
   };
 }
 

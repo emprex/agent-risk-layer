@@ -27,11 +27,11 @@ from PySide6.QtWidgets import (
 )
 
 if __package__:
-    from .enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing
+    from .enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing, copy_outgoing
     from .enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
     from .enkyron_prospect_discovery import qualification_evidence
 else:
-    from enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing
+    from enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing, copy_outgoing
     from enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
     from enkyron_prospect_discovery import qualification_evidence
 
@@ -5877,7 +5877,10 @@ class EnkyronWindow(QMainWindow):
                           if event in ("bounced", "failed", "suppressed", "complained")
                           else "· " + event + " (not confirmed)")
             else:
-                status = "? Delivery not verified"
+                status = ("? Submission uncertain — no provider ID"
+                          if self.mail_sent_items[row].get("outcome") == "uncertain"
+                          and not self.mail_sent_items[row].get("provider_message_id")
+                          else "? Delivery not verified")
             self.mail_inbox.update_local_sent_delivery(row, status)
             self._verify_next_sent_mail()
 
@@ -19881,7 +19884,7 @@ class EnkyronWindow(QMainWindow):
         layout.addWidget(self.crm_mail_body, 1)
         import uuid
         dialog.m05_files_key = str(
-            draft.get('id') or ('new-'+uuid.uuid4().hex)
+            draft.get('id') or draft.get('_recovery_files_key') or ('new-'+uuid.uuid4().hex)
         )
         files_toolbar=QHBoxLayout()
 
@@ -19961,6 +19964,12 @@ class EnkyronWindow(QMainWindow):
         self.crm_mail_send.setVisible(not read_only)
         self.crm_mail_send.clicked.connect(self.request_mail_send)
         buttons.addWidget(self.crm_mail_send)
+        if (submitted and outcome == "uncertain" and not provider_id
+                and draft.get("id")):
+            recover = QPushButton("Recover as new draft…")
+            recover.setObjectName("enkyronRecoverUncertainMail")
+            recover.clicked.connect(lambda: self.recover_uncertain_mail(dialog, draft))
+            buttons.addWidget(recover)
         if (submitted and outcome == "accepted" and draft.get("company_id")
                 and draft.get("mailbox_key") == "direction"
                 and isinstance(draft.get("id"), str)
@@ -20003,7 +20012,7 @@ class EnkyronWindow(QMainWindow):
             "mailbox_key": draft.get("mailbox_key") or "direction",
             "loaded_mailbox": draft.get("mailbox_key") or "direction",
             "recipient_contact_id": (
-                draft.get("recipient_contact_id") if draft.get("_outreach_proposal") else None
+                draft.get("recipient_contact_id") if (draft.get("_outreach_proposal") or draft.get("_recovery_files_key")) else None
             ),
             "original_company_id": draft.get("company_id"),
         }
@@ -20080,6 +20089,40 @@ class EnkyronWindow(QMainWindow):
                     "mail-provider-status", draft_id, callback=provider_status
                 )
 
+
+    def recover_uncertain_mail(self, dialog, draft):
+        """Operator-reviewed recovery only; no send or alteration of original."""
+        if (self.crm_draft_dialog is not dialog or not dialog.isVisible()
+                or draft.get("mail_state") != "provider_submitted"
+                or draft.get("provider_outcome") != "uncertain"
+                or draft.get("provider_message_id") or not draft.get("id")):
+            return
+        answer = QMessageBox.question(
+            dialog, "Recover uncertain submission?",
+            "Confirm you checked the Resend outbound Emails / Logs and found no accepted "
+            "message for this attempt. A missing ID alone is not proof of failure. "
+            "Creating a new draft may lead to a duplicate if the original was accepted. "
+            "The original remains in history. No email will be sent now.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        import uuid
+        key = "new-" + uuid.uuid4().hex
+        try:
+            copy_outgoing(str(draft["id"]), key)
+        except Exception as error:
+            QMessageBox.warning(dialog, "Recovery blocked", str(error)[:200])
+            return
+        recovered = {k: draft[k] for k in (
+            "company_id", "company_name_at_creation", "opportunity_id",
+            "recipient_contact_id", "recipient_email", "mailbox_key", "subject",
+            "body_text", "to_recipients", "cc_recipients", "bcc_recipients"
+        ) if k in draft}
+        recovered.update({"mail_state": "draft", "_recovery_files_key": key})
+        dialog._close_approved = True
+        dialog.accept()
+        self.show_mail_draft_dialog(recovered)
 
     def mail_recipient_text_edited(self, _text):
         """Typing invalidates a previously chosen contact."""

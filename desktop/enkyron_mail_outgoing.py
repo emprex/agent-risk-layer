@@ -117,3 +117,45 @@ def discard_new_outgoing(key):
         if folder.exists() and not folder.is_symlink():
             import shutil
             shutil.rmtree(folder)
+
+
+def copy_outgoing(source_key, new_key):
+    """Copy verified attachment bytes to a fresh unsent draft; retain originals."""
+    if not new_key.startswith('new-') or source_key == new_key:
+        raise ValueError('Expected a fresh attachment destination')
+    source = _m05_outgoing_folder(source_key)
+    dest = _m05_outgoing_folder(new_key)
+    if dest.exists() or dest.is_symlink():
+        raise ValueError('Attachment destination already exists')
+    items = list_outgoing(source_key)
+    if not items:
+        return
+    total = 0
+    verified = []
+    for item in items:
+        ident, name = item['id'], item['filename']
+        if not re.fullmatch(r'[a-f0-9]{32}', ident) or not isinstance(name, str) or Path(name).name != name or Path(name).suffix.lower() not in FORMATS or len(name)>160 or any(ord(c)<32 for c in name):
+            raise ValueError('Invalid saved attachment')
+        blob = source / (ident + '.blob')
+        fd = os.open(blob, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 10*1024*1024 or info.st_size != item['size']:
+                raise ValueError('Invalid saved attachment size')
+            content = handle.read(10*1024*1024+1)
+        total += len(content)
+        if total > MAX_TOTAL or len(content) != info.st_size or hashlib.sha256(content).hexdigest() != item['sha256']:
+            raise ValueError('Saved attachment integrity check failed')
+        verified.append((uuid.uuid4().hex, name, content))
+    dest.mkdir(parents=True, mode=0o700)
+    try:
+        copied = []
+        for ident, name, content in verified:
+            fd = os.open(dest/(ident+'.blob'), os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600)
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(content)
+            copied.append({'id':ident,'filename':name,'size':len(content),'sha256':hashlib.sha256(content).hexdigest()})
+        _write(new_key, copied)
+    except Exception:
+        discard_new_outgoing(new_key)
+        raise
