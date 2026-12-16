@@ -130,6 +130,7 @@ export async function deleteEmptyLocalMailFolder(pool,actor,input){
 // Bounded, local, plain-text only. No read-state changes or provider requests.
 export async function withMailExcerpts(pool, actor, command, result) {
   const key = scope(actor);
+  let unavailable = false;
   async function add(rows, kind) {
     if (!Array.isArray(rows) || !rows.length) return rows;
     const threads = kind === 'threads';
@@ -142,7 +143,7 @@ export async function withMailExcerpts(pool, actor, command, result) {
         'FROM enkyron_mail_local_messages m WHERE m.workspace_key=$1 AND m.mailbox_key=k.box AND m.thread_id=k.id '+
         'ORDER BY m.created_at DESC NULLS LAST, m.message_id DESC LIMIT 1'
       : 'SELECT left(d.body_text,240) AS excerpt FROM enkyron_crm_mail_drafts d '+
-        'WHERE d.workspace_key=$1 AND d.mailbox_key=k.box AND d.id=k.id';
+        'WHERE d.workspace_key=$1 AND d.mailbox_key=k.box AND d.id::text=k.id::text';
     try {
       const found = await pool.query(
         'SELECT k.box,k.id,p.excerpt FROM unnest($2::text[], $3::uuid[]) AS k(box,id) '+
@@ -157,18 +158,22 @@ export async function withMailExcerpts(pool, actor, command, result) {
         const preview = row && snippets.get(box(row)+':'+id(row));
         return preview ? {...row,preview} : row;
       });
-    } catch (error) {
-      if (['42P01','42703','42501'].includes(error.code)) return rows;
-      throw error;
+    } catch {
+      // An optional preview must never invalidate an already-authorized list.
+      // Do not retry with weaker access checks or expose database errors.
+      unavailable = true;
+      return rows;
     }
   }
   if (!result?.items) return result;
   const kind = {'mail-local-list':'threads','mail-sent':'sent','mail-unsent-drafts':'drafts'}[command];
   if (!kind) return result;
   const items = await add(result.items,kind);
-  if (kind === 'sent' && result.conversations)
-    return {...result,items,conversations:await add(result.conversations,'threads')};
-  return {...result,items};
+  const output = {...result,items};
+  if (kind === 'sent' && result.conversations && !unavailable)
+    output.conversations = await add(result.conversations,'threads');
+  if (unavailable) output.previews_unavailable = true;
+  return output;
 }
 
 export async function localMailList(pool,actor,input={}){

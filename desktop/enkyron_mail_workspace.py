@@ -1791,6 +1791,11 @@ class MailInboxView(QWidget):
         choose_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         choose_text.setStyleSheet("color:#284b63; font-size:16px; font-weight:600;")
         choose_layout.addWidget(choose_text)
+        self.retry_sent = QPushButton("Reload Sent")
+        self.retry_sent.setToolTip("Read local Sent history again. No email will be sent.")
+        self.retry_sent.clicked.connect(lambda: self.localPageRequested.emit(0))
+        self.retry_sent.hide()
+        choose_layout.addWidget(self.retry_sent, 0, Qt.AlignmentFlag.AlignHCenter)
         choose_layout.addStretch()
         self.reader_stack.addWidget(choose_page)
 
@@ -2288,11 +2293,20 @@ class MailInboxView(QWidget):
                 and not self.search.text().strip() and not self.quick_filter.currentIndex()):
             self._show_empty("No saved conversations in Inbox", note)
 
+    def sent_load_failed(self):
+        if not self.local_mode or self.selected_folder != "sent":
+            return
+        self._clear_threads("Sent history unavailable.")
+        self.count.setText("Sent unavailable")
+        self._show_empty("Could not load Sent", "The number of saved messages is unknown. Try again.")
+        self.retry_sent.show()
+
     def _show_empty(self, title, detail):
+        self.retry_sent.hide()
         self.empty_title.setText(title)
         self.empty_explanation.setText(detail)
         if self.local_mode:
-            self.reader_empty_text.setText(title if detail == self.inbox_status else title + "\n\n" + detail)
+            self.reader_empty_text.setText(title if not detail or detail == self.inbox_status else title + "\n\n" + detail)
             self.reader_stack.setCurrentIndex(0)
             self.mail_stack.setCurrentIndex(1)
         else:
@@ -3651,7 +3665,8 @@ class MailInboxView(QWidget):
         elif self.connection_state == "disconnected":
             self._show_empty("Mail unavailable", explanation)
         else:
-            self._show_empty("Inbox is empty", explanation)
+            self._show_empty("Loading Sent…" if self.selected_folder == "sent" else "Inbox is empty",
+                             "" if self.selected_folder == "sent" else explanation)
 
     def _account_changed(self, _index):
         if (self.selected_mailbox != self._accepted_mailbox

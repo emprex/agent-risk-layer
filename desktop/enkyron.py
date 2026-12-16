@@ -5873,28 +5873,40 @@ class EnkyronWindow(QMainWindow):
         self.mail_sent_verifying = False
         self._verifying_sent_row = None
 
-        def received(data, error):
+        def received(data, error, history_only=False):
             if generation != self.mail_sent_generation:
+                return
+            valid = (not error and isinstance(data, dict) and data.get("available") is True
+                     and isinstance(data.get("items"), list)
+                     and all(isinstance(row, dict) for row in data["items"]))
+            if not valid and not history_only:
+                # Retry only the read-only, pre-preview Sent query. Never resubmit a draft.
+                self.bridge.call("mail-sent", "history-only",
+                    callback=lambda result, failure: received(result, failure, True))
                 return
             self.mail_sent_items = []
             self.mail_sent_link_button.setEnabled(False)
             self.mail_sent_table.blockSignals(True)
             self.mail_sent_table.setRowCount(0)
-            if error or not data or not data.get("available"):
+            if not valid:
                 self.mail_sent_table.blockSignals(False)
-                self.mail_sent_status.setText(
-                    "Submitted message history unavailable."
-                )
-                self.mail_inbox.show_local_records("sent", [])
+                self.mail_sent_status.setText("Sent history unavailable.")
+                self.mail_inbox.sent_load_failed()
                 return
-            entries = data.get("items") or []
+            entries = data["items"]
             self.mail_sent_items = entries
             self.mail_inbox.show_local_records("sent", entries,
                 more=bool(data.get("conversations_more")),
                 conversations=data.get("conversations"))
-            if data.get("conversation_unavailable") and self.mail_inbox.selected_folder == "sent":
-                self.mail_inbox.connection_label.setText("Sent conversation listing unavailable; showing submission history.")
-                self.mail_inbox.connection_label.setVisible(True)
+            if self.mail_inbox.selected_folder == "sent":
+                if data.get("conversation_unavailable") and not entries:
+                    self.mail_inbox.sent_load_failed()
+                elif data.get("conversation_unavailable") or data.get("previews_unavailable") or history_only:
+                    note = ("Conversation list unavailable. Showing submission history."
+                            if data.get("conversation_unavailable") else
+                            "Sent history loaded without message previews.")
+                    self.mail_inbox.connection_label.setText(note)
+                    self.mail_inbox.connection_label.show()
             self.mail_sent_table.setRowCount(len(entries))
             for n, entry in enumerate(entries):
                 fields = [

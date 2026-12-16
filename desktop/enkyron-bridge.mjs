@@ -716,7 +716,8 @@ async function main() {
       command === 'ticket-triage-save' ? await recordTicketTriage(pool, payload, os.userInfo().username) :
       command === 'ticket-action-save' ? await recordTicketAction(pool, payload, os.userInfo().username) :
       await saveNote(pool, payload);
-    if (["mail-local-list","mail-sent","mail-unsent-drafts"].includes(command)) {
+    if (["mail-local-list","mail-unsent-drafts"].includes(command) ||
+        (command === "mail-sent" && arg !== "history-only")) {
       result = await withMailExcerpts(pool,os.userInfo().username,command,result);
     }
     if (["mail-thread-conversation","mail-local-messages","mail-local-fetch"].includes(command)) {

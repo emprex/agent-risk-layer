@@ -1198,3 +1198,29 @@ class ArchivedReader(unittest.TestCase):
         other._reset_layout()
         self.assertTrue(other.conversation_delegate.show_initials)
         self.assertEqual(other.conversation_delegate.preview_lines, 1)
+
+    def test_sent_read_error_is_not_an_empty_folder(self):
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_local_mode()
+        view.set_owner_mailboxes({'mailboxes':[dict(key=k,address=k+'@example.org') for k in ('direction','support')]})
+        view.activate_local_folder('sent')
+        view.sent_load_failed()
+        self.assertIn('Could not load Sent', view.reader_empty_text.text())
+        self.assertNotIn('0 conversation', view.count.text())
+        reloads = []
+        view.localPageRequested.connect(reloads.append)
+        view.retry_sent.click()
+        self.assertEqual(reloads,[0])
+        records = [dict(draft_id=str(i),mailbox_key='support',recipient_email='person@example.org',
+                        subject='Saved mail '+str(i),outcome='accepted') for i in range(84)]
+        view.show_local_records('sent',records)
+        self.assertEqual(view.thread_list.count(),84)
+        self.assertTrue(view.retry_sent.isHidden())
+        view.activate_local_folder('inbox')
+        view.sent_load_failed()
+        self.assertTrue(view.retry_sent.isHidden())
+        view.activate_local_folder('sent')
+        view.show_local_records('sent',[])
+        self.assertIn('No sent mail',view.reader_empty_text.text())

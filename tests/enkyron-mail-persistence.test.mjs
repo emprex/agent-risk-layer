@@ -336,3 +336,17 @@ test('Mail survives sync and reopening with its filing and read status', async t
   }while(after);
   assert.equal(total,55);
 });
+
+test('Sent retains all 84 submission records when optional excerpts fail', async () => {
+  const items=Array.from({length:84},()=>({mailbox_key:'direction',draft_id:randomUUID()}));
+  const original={available:true,items,conversations:[{mailbox:'support',id:randomUUID()}]};
+  for (const code of ['42883','57014','42501','42P01']) {
+    const pool={query:async()=>{throw Object.assign(new Error('preview failed'),{code})}};
+    const list=await mail.withMailExcerpts(pool,'demo','mail-sent',original);
+    assert.equal(list.available,true);
+    assert.equal(list.previews_unavailable,true);
+    assert.equal(list.items.length,84);
+    assert.deepEqual(list.items,items);
+    assert.deepEqual(list.conversations,original.conversations);
+  }
+});
