@@ -73,3 +73,13 @@ width and on a second display. Work windows must move and resize independently.
 - [ ] Test contacts and recipient lookup, recurring entries, reminders, invitation responses, overdue tasks, and duplicate-free retry before claiming broader Outlook parity.
 
 Interaction references: [Outlook on the web](https://www.microsoft.com/en-gb/microsoft-365/outlook/web-email-login-for-outlook) and [Microsoft My Day](https://support.microsoft.com/en-us/outlook/calendar/drag-a-message-to-create-a-task).
+
+### 5. Desktop ribbon and reading layout
+
+- [x] Keep New email, Send / Receive and My Day reachable with the ribbon collapsed. Ctrl+F1 toggles the ribbon. The active tab can reopen it.
+- [x] Sync the selected mailbox or all accounts via the existing Resend workflow. Guard unsent replies. Restrict folder rename and delete to custom folders.
+- [x] View changes the reading pane between Right and Bottom while leaving the folder tree vertical. Hide folders independently. Reset layout restores folders, right pane and 100% message text. F8 expands and restores the reader.
+- [x] Show conversation count, selected count, sync feedback and zoom below the panes. The percentage resets text size when clicked.
+- [ ] Verify Calendar, Tasks and Contacts navigation with real data and detached windows on Debian. Check both mailbox scopes, offline status, high DPI and 1366×768. Session layout changes are not persisted.
+
+Reference: [Microsoft Outlook reading pane](https://support.microsoft.com/en-us/outlook/use-and-configure-the-reading-pane-to-preview-messages-in-outlook).

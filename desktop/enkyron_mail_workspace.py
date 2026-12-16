@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
-    QAbstractItemView, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSplitter,
     QStackedWidget, QVBoxLayout, QWidget, QTreeWidget, QTreeWidgetItem, QInputDialog,
     QTextBrowser, QMessageBox, QScrollArea, QCheckBox, QToolButton,
@@ -498,6 +498,7 @@ class MailInboxView(QWidget):
     folderChanged = Signal(str)
     threadMoveRequested = Signal(str, str, str, str)
     refreshRequested = Signal(str)
+    workspaceRequested = Signal(str)
     threadRequested = Signal(str, str)
     threadOpenRequested = Signal(str, str)
     draftsRequested = Signal()
@@ -572,7 +573,7 @@ class MailInboxView(QWidget):
         root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(10)
 
-        # One compact toolbar; the Inbox tab is already the page title.
+        # Search and quick access stay visible even with the ribbon collapsed.
         toolbar = QHBoxLayout()
         toolbar.setSpacing(10)
         self.account_picker = QComboBox()
@@ -637,15 +638,43 @@ class MailInboxView(QWidget):
             "QPushButton:disabled,QToolButton:disabled {background:#f7f9fa; color:#738493;}"
             "QPushButton#enkyronMailCompose {background:#146b7b;color:white;font-weight:bold;}"
             "QPushButton#enkyronMailCompose:hover {background:#105663;}")
+        quick = QHBoxLayout()
+        quick.setSpacing(6)
+        self.ribbon_tabs = QTabBar()
+        self.ribbon_tabs.setExpanding(False)
+        self.ribbon_tabs.setUsesScrollButtons(False)
+        self.ribbon_tabs.setDrawBase(False)
+        self.ribbon_tabs.setAccessibleName("Mail commands")
+        self.ribbon_tabs.setStyleSheet(
+            "QTabBar::tab {padding:8px 14px; color:#315366; border-bottom:3px solid transparent;}"
+            "QTabBar::tab:selected {color:#126778; border-color:#167380; background:white;}"
+            "QTabBar::tab:hover {background:#e7f3f6;}")
+        for name in ("Home", "Send / Receive", "Folder", "View"):
+            self.ribbon_tabs.addTab(name)
+        quick.addWidget(self.ribbon_tabs)
+        quick.addStretch()
+        self.quick_access = quick
+        quick.addWidget(self.new_email_button)
+        quick.addWidget(self.refresh_button)
+        self.collapse = QToolButton()
+        self.collapse.setCheckable(True)
+        self.collapse.setArrowType(Qt.ArrowType.UpArrow)
+        self.collapse.setToolTip("Collapse or expand ribbon (Ctrl+F1)")
+        self.collapse.setAccessibleName("Collapse ribbon")
+        quick.addWidget(self.collapse)
+        root.addLayout(quick)
+        self.ribbon = QStackedWidget()
+        self.ribbon.addWidget(self.command_bar)
         self.command_rows = QHBoxLayout(self.command_bar)
         self.command_rows.setContentsMargins(7, 6, 7, 6)
         self.command_rows.setSpacing(7)
         self.primary_tools = QHBoxLayout()
         self.primary_tools.setSpacing(5)
         self.command_rows.addLayout(self.primary_tools)
-        self.primary_tools.addWidget(self.new_email_button)
-        self.primary_tools.addWidget(self.refresh_button)
-        root.addWidget(self.command_bar)
+        self.new_email_button.setStyleSheet(
+            "QPushButton {background:#146b7b;color:white;font-weight:bold;padding:7px 13px;}"
+            "QPushButton:hover {background:#105663;}")
+        root.addWidget(self.ribbon)
         root.addLayout(toolbar)
 
         self.connection_label = QLabel(
@@ -706,13 +735,14 @@ class MailInboxView(QWidget):
         left_layout.setContentsMargins(0, 0, 8, 0)
         left_layout.setSpacing(8)
         list_heading = QHBoxLayout()
-        list_heading.addWidget(QLabel("Conversations"))
+        self.list_title = QLabel("Conversations")
+        list_heading.addWidget(self.list_title)
         list_heading.addStretch()
         self.count = QLabel("0 conversations")
         self.count.setObjectName("enkyronMailCount")
         self.count.setTextFormat(Qt.TextFormat.PlainText)
         self.count.setStyleSheet("color: #60768a;")
-        list_heading.addWidget(self.count)
+        # The count lives in the status bar below the panes.
         self.empty_trash_button = QPushButton("Empty Trash…")
         self.empty_trash_button.setObjectName("enkyronMailEmptyTrash")
         self.empty_trash_button.setToolTip(
@@ -739,13 +769,14 @@ class MailInboxView(QWidget):
         toolbar.addWidget(self.quick_filter)
         order_tools = QHBoxLayout()
         order_tools.addWidget(self.mail_sort, 1)
+        self.order_tools = order_tools
         self._grouping = False
         self.undo_batch = QToolButton()
         self.undo_batch.setText("Undo")
         self.undo_batch.setToolTip("Undo the last group move if the conversations are unchanged")
         self.undo_batch.clicked.connect(self._undo_batch)
         self.undo_batch.hide()
-        order_tools.addWidget(self.undo_batch)
+        self.quick_access.insertWidget(self.quick_access.count() - 1, self.undo_batch)
         self.undo_batch.setStyleSheet("QToolButton {padding:5px 9px; border:1px solid #c7d7df;"
                                       "border-radius:5px; background:white;}")
         left_layout.addLayout(order_tools)
@@ -788,7 +819,11 @@ class MailInboxView(QWidget):
         self.local_page_toolbar.addWidget(self.local_later_button)
         left_layout.addLayout(self.local_page_toolbar)
         self.list_pane = left
-        self.splitter.addWidget(left)
+        self.reading_split = QSplitter(Qt.Orientation.Horizontal)
+        self.reading_split.setChildrenCollapsible(False)
+        self.reading_split.setHandleWidth(5)
+        self.reading_split.addWidget(left)
+        self.splitter.addWidget(self.reading_split)
 
         self.reader_stack = QStackedWidget()
         self.reader_stack.setObjectName("enkyronMailReaderStack")
@@ -1100,15 +1135,153 @@ class MailInboxView(QWidget):
         batch.addStretch()
         self.reader_stack.addWidget(self.batch_page)
         self.reader_stack.setCurrentIndex(0)
-        self.splitter.addWidget(self.reader_stack)
-        self.splitter.setSizes([440, 720])
+        self.reading_split.addWidget(self.reader_stack)
+        self.reading_split.setSizes([380, 700])
         self.mail_stack.addWidget(self.splitter)
         self.work_area = QSplitter(Qt.Orientation.Horizontal)
         self.work_area.setChildrenCollapsible(False)
         self.work_area.addWidget(self.mail_stack)
         root.addWidget(self.work_area, 1)
 
+        self._build_ribbon(root)
         self._show_empty("Inbox is empty", "No messages yet.")
+
+    def _build_ribbon(self, root):
+        def page():
+            frame = QFrame()
+            frame.setObjectName("enkyronMailCommandBar")
+            frame.setStyleSheet(self.command_bar.styleSheet())
+            line = QHBoxLayout(frame)
+            line.setContentsMargins(7, 5, 7, 5)
+            self.ribbon.addWidget(frame)
+            return line
+
+        def action(line, name, callback):
+            button = QToolButton()
+            button.setText(name)
+            button.clicked.connect(lambda checked=False: callback())
+            line.addWidget(button)
+            return button
+
+        sync = page()
+        self.sync_current = action(sync, "Sync selected account", self.refresh_button.click)
+        self.sync_all = action(sync, "Sync all accounts", lambda: self._refresh(all_accounts=True))
+        sync.addWidget(QLabel("Resend · Saved messages stay available offline"))
+        sync.addStretch()
+        folders = page()
+        action(folders, "New folder…", self.create_folder_prompt)
+        self.rename_folder = action(folders, "Rename…", lambda: self._edit_folder(self._folder))
+        self.delete_folder = action(folders, "Delete empty folder…",
+                                    lambda: self._edit_folder(self._folder, delete=True))
+        action(folders, "New label…", self.create_label_prompt)
+        folders.addStretch()
+        view = page()
+        self.show_folders = QCheckBox("Folder pane")
+        self.show_folders.setChecked(True)
+        self.show_folders.toggled.connect(self._toggle_folders)
+        view.addWidget(self.show_folders)
+        view.addSpacing(18)
+        view.addWidget(QLabel("Reading pane"))
+        self.reading_position = QComboBox()
+        self.reading_position.setAccessibleName("Reading pane position")
+        self.reading_position.addItems(["Right", "Bottom"])
+        self.reading_position.currentIndexChanged.connect(self._position_reader)
+        view.addWidget(self.reading_position)
+        action(view, "Reset layout", self._reset_layout)
+        view.addStretch()
+        self.ribbon_tabs.currentChanged.connect(self._ribbon_page)
+        self.ribbon_tabs.tabBarClicked.connect(lambda _: self.collapse.setChecked(False))
+        self.collapse.toggled.connect(self._collapse_ribbon)
+        self.ribbon_key = QShortcut(QKeySequence("Ctrl+F1"), self)
+        self.ribbon_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.ribbon_key.activated.connect(self.collapse.toggle)
+        self.ribbon_tabs.hide()
+        self.collapse.hide()
+        self.status_row = QFrame()
+        self.status_row.setStyleSheet(
+            "QToolButton {padding:3px 7px;color:#215266;border:1px solid transparent;}"
+            "QToolButton:hover {background:#deeff3;border-color:#accbd0;}")
+        bottom = QHBoxLayout(self.status_row)
+        bottom.setContentsMargins(0, 0, 0, 0)
+        for title in ("Calendar", "Tasks", "Contacts"):
+            action(bottom, title, lambda key=title: self.workspaceRequested.emit(key))
+        bottom.addSpacing(10)
+        bottom.addWidget(self.count)
+        self.selection_count = QLabel()
+        self.selection_count.setStyleSheet("color:#146b7b;font-weight:bold;")
+        bottom.addWidget(self.selection_count)
+        self.sync_note = QLabel()
+        self.sync_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.sync_note.setMinimumWidth(0)
+        self.sync_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.sync_note.setStyleSheet("color:#536c7b;")
+        bottom.addWidget(self.sync_note, 1)
+        bottom.addWidget(self.smaller)
+        self.zoom = QSlider(Qt.Orientation.Horizontal)
+        self.zoom.setAccessibleName("Message text size")
+        self.zoom.setRange(9, 22)
+        self.zoom.setValue(self._reader_size)
+        self.zoom.setFixedWidth(110)
+        self.zoom.valueChanged.connect(lambda size: self._reader_zoom(size - self._reader_size))
+        bottom.addWidget(self.zoom)
+        bottom.addWidget(self.larger)
+        self.zoom_reset = action(bottom, "100%", lambda: self.zoom.setValue(12))
+        self.zoom_reset.setToolTip("Reset message text size")
+        root.addWidget(self.status_row)
+        self._sync_feedback()
+        self.set_sync_enabled(False)
+
+    def _sync_feedback(self):
+        note = self.inbox_status
+        self.sync_note.setToolTip(note)
+        self.sync_note.setText(self.sync_note.fontMetrics().elidedText(
+            note, Qt.TextElideMode.ElideRight, max(0, self.sync_note.width() - 10)))
+
+    def _collapse_ribbon(self, collapsed):
+        self.ribbon.setVisible(not collapsed)
+        self.collapse.setArrowType(Qt.ArrowType.DownArrow if collapsed else Qt.ArrowType.UpArrow)
+        self.collapse.setAccessibleName("Expand ribbon" if collapsed else "Collapse ribbon")
+
+    def _ribbon_page(self, index):
+        self.collapse.setChecked(False)
+        self.ribbon.setCurrentIndex(index)
+        self._folder_commands()
+
+    def _folder_commands(self):
+        custom = any(f.get("key") == self._folder and f.get("system") is False
+                     for f in self.local_folders if isinstance(f, dict))
+        self.rename_folder.setEnabled(custom)
+        self.delete_folder.setEnabled(custom)
+
+    def _sync_caption(self):
+        box = self.selected_mailbox
+        self.sync_current.setText("Sync " + str(box or "selected account").title())
+        self.sync_current.setVisible(box in ("direction", "support"))
+
+    def set_sync_enabled(self, enabled):
+        self.refresh_button.setEnabled(enabled)
+        self.sync_all.setEnabled(enabled)
+        self.sync_current.setEnabled(enabled)
+
+    def _toggle_folders(self, visible):
+        if hasattr(self, "folder_pane") and not hasattr(self, "_split_sizes"):
+            self.folder_pane.setVisible(visible)
+
+    def _position_reader(self, index):
+        self._restore_panes()
+        self.list_title.setVisible(not index)
+        for button in (self.local_earlier_button, self.local_later_button):
+            (self.order_tools if index else self.local_page_toolbar).addWidget(button)
+        self.reading_split.setOrientation(Qt.Orientation.Vertical if index else Qt.Orientation.Horizontal)
+        self.reading_split.setSizes([220, 420] if index else [380, 700])
+
+    def _reset_layout(self):
+        self._restore_panes()
+        self.show_folders.setChecked(True)
+        self.reading_position.setCurrentIndex(0)
+        self._position_reader(0)
+        self.splitter.setSizes([195, 1080])
+        self.zoom.setValue(12)
 
     @property
     def selected_mailbox(self):
@@ -1119,7 +1292,8 @@ class MailInboxView(QWidget):
         return self._folder if self.local_mode else self.folder_picker.currentData()
 
     def set_inbox_status(self, note):
-        self.inbox_status = note
+        self.inbox_status = note or "No sync result yet"
+        self._sync_feedback()
         if (self.selected_folder == "inbox" and self.thread_list.count() == 0
                 and self.empty_title.text() == "No saved conversations in Inbox"
                 and not self.search.text().strip() and not self.quick_filter.currentIndex()):
@@ -1140,6 +1314,8 @@ class MailInboxView(QWidget):
         if self.local_mode:
             return
         self.local_mode = True
+        self.ribbon_tabs.show()
+        self.collapse.show()
         self.folder_picker.hide()
         self.refresh_button.setText("Send / Receive")
         self.refresh_button.setToolTip(
@@ -1190,7 +1366,7 @@ class MailInboxView(QWidget):
         layout.addWidget(self.folder_tree)
         self.folder_pane = left
         self.splitter.insertWidget(0, left)
-        self.splitter.setSizes([195, 380, 700])
+        self.splitter.setSizes([195, 1080])
         self._local_folder_rows([
             {"key":key, "name":name, "system":True}
             for key,name in [
@@ -1236,6 +1412,7 @@ class MailInboxView(QWidget):
         if selected:
             self.folder_tree.setCurrentItem(selected)
         self.folder_tree.blockSignals(False)
+        self._folder_commands()
 
     def _folder_context_menu(self, pos):
         """Rename or remove only user-created folders, never provider mail."""
@@ -1260,13 +1437,24 @@ class MailInboxView(QWidget):
         rename = menu.addAction("Rename folder…")
         delete = menu.addAction("Delete empty folder…")
         selected = menu.exec(self.folder_tree.viewport().mapToGlobal(pos))
-        if selected == rename:
+        if selected in (rename, delete):
+            self._edit_folder(key, delete=selected == delete)
+
+    def _edit_folder(self, key, delete=False):
+        folder = next((f for f in self.local_folders if isinstance(f, dict)
+                       and f.get("key") == key and f.get("system") is False), None)
+        if not self.local_mode or not folder:
+            return
+        if not delete:
             name, accepted = QInputDialog.getText(
                 self, "Rename local folder", "Folder name:",
                 text=str(folder.get("name") or ""))
             if accepted and name.strip() and name.strip() != folder.get("name"):
                 self.localRenameFolderRequested.emit(key, name.strip())
-        elif selected == delete:
+        elif QMessageBox.question(self, "Delete empty folder",
+                "Delete the selected empty local folder?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             # The server additionally refuses deletion when messages remain.
             self.localDeleteFolderRequested.emit(key)
 
@@ -1305,6 +1493,7 @@ class MailInboxView(QWidget):
             self._restore_local_folder_selection()
             return
         self._folder = folder
+        self._folder_commands()
         self.quick_filter.blockSignals(True)
         self.quick_filter.setCurrentIndex(0)
         self.quick_filter.blockSignals(False)
@@ -1568,6 +1757,7 @@ class MailInboxView(QWidget):
         self.account_picker.setCurrentIndex(idx if idx >= 0 else 0)
         self.account_picker.blockSignals(False)
         self._accepted_mailbox = self.selected_mailbox
+        self._sync_caption()
         self._clear_threads("No messages yet.")
 
     def set_connection_state(self, state, explanation=None):
@@ -1582,9 +1772,11 @@ class MailInboxView(QWidget):
             "error": "Unable to load conversations. Try Refresh.",
         }
         self.connection_label.setText(str(explanation or defaults[state])[:180])
+        if state in ("disconnected", "error"):
+            self.set_inbox_status(self.connection_label.text())
         self.connection_label.setVisible(state != "connected")
         active = state in ("connected", "error") and bool(self._mailboxes)
-        self.refresh_button.setEnabled(active)
+        self.set_sync_enabled(active)
         self.search.setEnabled(state == "connected" and bool(self._mailboxes))
         if state in ("disconnected", "loading", "error"):
             # The previous loading pane must never remain visible on failure.
@@ -1606,6 +1798,7 @@ class MailInboxView(QWidget):
         if active and (not self.reply_editor.isHidden() or not any(self._batch_rows())):
             return
         self._grouping = active
+        self.selection_count.clear()
         if active:
             self._selected(None, self.thread_list.currentItem())
         self.thread_list.blockSignals(True)
@@ -1636,6 +1829,7 @@ class MailInboxView(QWidget):
             return
         rows = list(self._batch_rows())
         count = sum(row.isSelected() for row, _, _ in rows)
+        self.selection_count.setText(f"{count} selected")
         self.batch_title.setText(f"{count} of {len(rows)} conversations selected"
                                  + (" · Select up to 50" if count > 50 else ""))
         self.filing_tools.setEnabled(0 < count <= 50)
@@ -1766,6 +1960,7 @@ class MailInboxView(QWidget):
             self.account_picker.blockSignals(False)
             return
         self._accepted_mailbox = self.selected_mailbox
+        self._sync_caption()
         self._clear_threads("No messages yet.")
         if self.selected_mailbox is not None:
             self.mailboxChanged.emit(self.selected_mailbox)
@@ -1837,7 +2032,9 @@ class MailInboxView(QWidget):
             self.threadMoveRequested.emit(source[0], source[1],
                                           self.selected_folder, target)
 
-    def _refresh(self):
+    def _refresh(self, _checked=False, *, all_accounts=False):
+        if not self.refresh_button.isEnabled():
+            return
         if (self.connection_state in ("connected", "error")
                 and (self.selected_mailbox in self._mailboxes
                      or self.selected_mailbox == "all")):
@@ -1846,7 +2043,7 @@ class MailInboxView(QWidget):
             if not self._confirm_inline_reply_discard():
                 return
             self.hide_reply_editor()
-            self.refreshRequested.emit(self.selected_mailbox)
+            self.refreshRequested.emit("all" if all_accounts else self.selected_mailbox)
 
     def show_threads(self, mailbox, items, has_more=False, folder='inbox',
                      search_query=None, page=0, preserve_reader=False):
@@ -2148,7 +2345,7 @@ class MailInboxView(QWidget):
     def _restore_panes(self):
         if not hasattr(self, "_split_sizes"):
             return
-        self.folder_pane.show()
+        self.folder_pane.setVisible(self.show_folders.isChecked())
         self.list_pane.show()
         self.splitter.setSizes(self._split_sizes)
         del self._split_sizes
@@ -2173,7 +2370,9 @@ class MailInboxView(QWidget):
         self.spam_action.setText("Spam")
 
     def _mail_shortcut(self, target):
-        if not target.isVisible() or not target.isEnabled():
+        if not target.isEnabled() or target.isHidden():
+            return
+        if not target.isVisible() and target not in (self.reply_button, self.reply_all_button):
             return
         if target is self.search:
             self.search.setFocus()
@@ -2939,6 +3138,8 @@ class MailInboxView(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, "sync_note"):
+            self._sync_feedback()
         if hasattr(self, "filing_tools"):
             self._fit_reader_tools()
 
@@ -2947,7 +3148,7 @@ class MailInboxView(QWidget):
         self.day_button.setCheckable(True)
         self.day_button.setToolTip("Show appointments and tasks next to Mail")
         self.day_button.toggled.connect(panel.setVisible)
-        self.primary_tools.addWidget(self.day_button)
+        self.quick_access.insertWidget(self.quick_access.count() - 1, self.day_button)
         self.work_area.addWidget(panel)
         self.work_area.setStretchFactor(0, 1)
         self.work_area.setStretchFactor(1, 0)
@@ -3075,6 +3276,10 @@ class MailInboxView(QWidget):
         size = max(9, min(22, self._reader_size + delta))
         self.body.setStyleSheet("QTextBrowser {font-size:%dpt; background:white; color:#20354a;}" % size)
         self._reader_size = size
+        self.zoom.blockSignals(True)
+        self.zoom.setValue(size)
+        self.zoom.blockSignals(False)
+        self.zoom_reset.setText(f"{round(size * 100 / 12)}%")
         self.smaller.setEnabled(size > 9)
         self.larger.setEnabled(size < 22)
 

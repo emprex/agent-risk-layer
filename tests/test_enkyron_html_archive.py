@@ -352,3 +352,87 @@ class ArchivedReader(unittest.TestCase):
         mail.day_button.click()
         self.assertFalse(panel.timer.isActive())
         self.assertEqual(panel.tasks.count(), 0)
+
+    def test_ribbon_layout_zoom_and_unsent_reply(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QMessageBox, QToolButton
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_owner_mailboxes({'mailboxes': [
+            dict(key=k, address=k+'@example.org') for k in ('direction', 'support')]})
+        view.set_local_mode()
+        view.resize(1450, 800)
+        view.show()
+        app.processEvents()
+        navigate, synced = [], []
+        view.workspaceRequested.connect(navigate.append)
+        view.refreshRequested.connect(synced.append)
+        for button in view.status_row.findChildren(QToolButton):
+            if button.text() in ('Calendar', 'Tasks', 'Contacts'):
+                button.click()
+        self.assertEqual(navigate, ['Calendar', 'Tasks', 'Contacts'])
+        view.account_picker.setCurrentIndex(view.account_picker.findData('direction'))
+        view.ribbon_tabs.setCurrentIndex(1)
+        view.sync_current.click()
+        view.sync_all.click()
+        self.assertEqual(synced, ['direction', 'all'])
+        view.set_sync_enabled(False)
+        view.sync_all.click()
+        self.assertEqual(len(synced), 2)
+        view.set_sync_enabled(True)
+        thread = '00000000-0000-0000-0000-000000000001'
+        row = dict(id=thread, mailbox='direction', folder_key='inbox', subject='Review')
+        view.show_threads('direction', [row], folder='inbox')
+        view.thread_list.setCurrentRow(0)
+        self.assertTrue(view.show_messages('direction', thread, [dict(row, text='Reading')]))
+        view.ribbon_tabs.setCurrentIndex(3)
+        view.reading_position.setCurrentIndex(1)
+        self.assertEqual(view.reading_split.orientation(), Qt.Orientation.Vertical)
+        self.assertEqual(view.splitter.orientation(), Qt.Orientation.Horizontal)
+        view.show_folders.click()
+        view.expand_action.click()
+        view.expand_action.click()
+        self.assertTrue(view.folder_pane.isHidden())
+        self.assertTrue(view.list_pane.isVisible())
+        view.zoom.setValue(18)
+        self.assertEqual(view.zoom_reset.text(), '150%')
+        self.assertEqual(view.body.font().pointSize(), 18)
+        view.zoom_reset.click()
+        self.assertEqual(view.body.font().pointSize(), 12)
+        QTest.keyClick(view.body, Qt.Key.Key_F1, Qt.KeyboardModifier.ControlModifier)
+        self.assertTrue(view.ribbon.isHidden())
+        self.assertTrue(view.new_email_button.isVisible())
+        self.assertTrue(view.show_reply_editor('direction', thread, 'user@example.org'))
+        view.reply_body.setPlainText('Keep this reply')
+        view._reset_layout()
+        self.assertTrue(view.folder_pane.isVisible())
+        self.assertEqual(view.reading_split.orientation(), Qt.Orientation.Horizontal)
+        view.ribbon_tabs.setCurrentIndex(1)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+            view.sync_all.click()
+        self.assertEqual(view.reply_body.toPlainText(), 'Keep this reply')
+        self.assertEqual(synced, ['direction', 'all'])
+        self.assertEqual(view.current_thread_id, thread)
+
+    def test_folder_commands_only_for_custom_folders(self):
+        from PySide6.QtWidgets import QMessageBox
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_local_mode()
+        view.set_local_folders([dict(key='inbox', name='Inbox', system=True),
+                                dict(key='user_a', name='Clients', system=False)])
+        view.ribbon_tabs.setCurrentIndex(2)
+        self.assertFalse(view.rename_folder.isEnabled())
+        self.assertFalse(view.delete_folder.isEnabled())
+        view.activate_local_folder('user_a')
+        writes = []
+        view.localRenameFolderRequested.connect(lambda *args: writes.append(args))
+        view.localDeleteFolderRequested.connect(writes.append)
+        with patch.object(QInputDialog, 'getText', return_value=('Sales', True)):
+            view.rename_folder.click()
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+            view.delete_folder.click()
+        self.assertEqual(writes, [('user_a', 'Sales')])

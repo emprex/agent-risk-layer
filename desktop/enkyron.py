@@ -1969,6 +1969,7 @@ class EnkyronWindow(QMainWindow):
         mail_l.addWidget(self.crm_mail_folders, 1)
         self.mail_inbox = MailInboxView()
         self.mail_inbox.set_local_mode()
+        self.mail_inbox.workspaceRequested.connect(self.open_mail_workspace_target)
         self.mail_inbox.document_dossier_button.clicked.connect(
             self.open_mail_save_to_dossier
         )
@@ -2597,7 +2598,7 @@ class EnkyronWindow(QMainWindow):
             eligible = (self.mail_provider_ready and data.get("schema_ready") is True
                         and any(x.get("can_read") is True
                                 for x in permitted if isinstance(x, dict)))
-            self.mail_inbox.inbox_status = "Checking Resend…" if eligible else msg
+            self.mail_inbox.set_inbox_status("Checking Resend…" if eligible else msg)
             self.load_local_mail_metadata()
             self.load_local_mail(self.mail_inbox.selected_mailbox)
             if eligible:
@@ -2646,7 +2647,8 @@ class EnkyronWindow(QMainWindow):
         self._mail_list_request = request
         self.mail_inbox.set_connection_state("connected")
         self.mail_inbox.search.setEnabled(True)
-        self.mail_inbox.refresh_button.setEnabled(self.mail_provider_ready)
+        self.mail_inbox.set_sync_enabled(self.mail_provider_ready and not self._mail_auto_running
+                                         and not getattr(self, "_mail_sync_running", False))
         self.mail_inbox.connection_label.setVisible(False)
         if folder in ("sent", "drafts"):
             self.mail_inbox._clear_threads(
@@ -2739,11 +2741,11 @@ class EnkyronWindow(QMainWindow):
                 or self._mail_auto_running):
             return
         self._mail_auto_running = True
-        self.mail_inbox.refresh_button.setEnabled(False)
+        self.mail_inbox.set_sync_enabled(False)
 
         def complete(note="", refresh=False, reopened=False):
             self._mail_auto_running = False
-            self.mail_inbox.refresh_button.setEnabled(self.mail_provider_ready)
+            self.mail_inbox.set_sync_enabled(self.mail_provider_ready)
             if note:
                 self.mail_inbox.set_inbox_status(note)
             if note and self.mail_inbox.selected_folder == "inbox":
@@ -2836,19 +2838,19 @@ class EnkyronWindow(QMainWindow):
                      "cursors": None, "body": None, "partial": False}
         self._mail_sync_state = state
         self._mail_sync_running = True
-        self.mail_inbox.refresh_button.setEnabled(False)
+        self.mail_inbox.set_inbox_status("Syncing " + chosen.title() + " · Resend…")
+        self.mail_inbox.set_sync_enabled(False)
         self.mail_inbox.connection_label.setVisible(True)
         steps = [0]
 
         def stop(message, preserve=True):
             self._mail_sync_running = False
-            self.mail_inbox.refresh_button.setEnabled(True)
+            self.mail_inbox.set_sync_enabled(True)
             if not preserve:
                 self._mail_sync_state = None
             self.load_local_mail_metadata()
             self.load_local_mail(self.mail_inbox.selected_mailbox)
-            if chosen == "all":
-                self.mail_inbox.set_inbox_status(message)
+            self.mail_inbox.set_inbox_status(chosen.title() + " · " + message)
             self.mail_inbox.connection_label.setText(message)
             self.mail_inbox.connection_label.setVisible(bool(message))
 
@@ -6622,6 +6624,28 @@ class EnkyronWindow(QMainWindow):
         self.batch_review_detach_button.setText("Open matrix in window")
         self.batch_review_detach_placeholder = None
         self.batch_review_detached_window = None
+
+    def open_mail_workspace_target(self, target):
+        """Use the existing workspace, preserving the live conversation and editor."""
+        if target == "Contacts":
+            self.navigation.setCurrentRow(2)
+            self.crm_tabs.setCurrentIndex(0)
+        elif target in ("Calendar", "Tasks"):
+            self.calendar_view.tabs.setCurrentIndex(1 if target == "Tasks" else 0)
+            if self.calendar_detached_window is not None:
+                window = self.calendar_detached_window
+                if window.isMinimized():
+                    window.showNormal()
+                window.raise_()
+                window.activateWindow()
+                self.calendar_view.request_range()
+                return
+            self.navigation.setCurrentRow(4)
+        else:
+            return
+        if self.mail_detached_window is not None:
+            self.raise_()
+            self.activateWindow()
 
     def toggle_mail_window(self):
         """Open the *same* Mail workspace as a genuine movable native window."""
