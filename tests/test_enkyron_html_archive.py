@@ -27,6 +27,7 @@ class ArchivedReader(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         def settings(*args):
             return QSettings(directory.name + '/mail.ini', QSettings.Format.IniFormat)
+        settings.Status = QSettings.Status
         isolated = patch('desktop.enkyron_mail_workspace.QSettings', settings)
         isolated.start()
         self.addCleanup(isolated.stop)
@@ -859,3 +860,87 @@ class ArchivedReader(unittest.TestCase):
         self.assertEqual(calls[2][1]['token'], 'preview')
         self.assertEqual(refreshed, [True])
         self.assertTrue(all('Review' in line for line in seen))
+
+    def test_signatures_per_account_and_reply_settings(self):
+        from desktop.enkyron_mail_workspace import MailSignatures, SignatureButton
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QComboBox, QTabBar, QPlainTextEdit, QPushButton, QCheckBox
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        def fill():
+            dialog = app.activeModalWidget()
+            try:
+                account = dialog.findChild(QComboBox)
+                tabs = dialog.findChild(QTabBar)
+                body = next(w for w in dialog.findChildren(QPlainTextEdit) if not w.isReadOnly())
+                auto = dialog.findChild(QCheckBox)
+                body.setPlainText('Direction 📨')
+                auto.setChecked(True)
+                tabs.setCurrentIndex(1)
+                body.setPlainText('Short reply')
+                auto.setChecked(True)
+                account.setCurrentIndex(1)
+                tabs.setCurrentIndex(0)
+                body.setPlainText('Support team')
+                auto.setChecked(True)
+                next(b for b in dialog.findChildren(QPushButton) if b.text() == 'Save signatures').click()
+            finally:
+                if dialog.isVisible():
+                    dialog.reject()
+        QTimer.singleShot(0, fill)
+        view.signatures_button.click()
+        self.assertEqual(MailSignatures.profile('direction', 'new'), ('Direction 📨', True))
+        self.assertEqual(MailSignatures.profile('support', 'reply'), ('', False))
+        body = QPlainTextEdit()
+        button = SignatureButton(body)
+        box = QComboBox()
+        box.addItem('Direction', 'direction')
+        box.addItem('Support', 'support')
+        box.currentIndexChanged.connect(button.switch)
+        button.start('direction', 'new')
+        self.assertTrue(button.signature_only())
+        body.insertPlainText('Hello 🐧')
+        self.assertFalse(button.signature_only())
+        button.click()
+        self.assertEqual(body.toPlainText(), 'Hello 🐧\n\n-- \nDirection 📨')
+        box.setCurrentIndex(1)
+        self.assertEqual(body.toPlainText(), 'Hello 🐧\n\n-- \nSupport team')
+        button.remove()
+        self.assertEqual(body.toPlainText(), 'Hello 🐧')
+        box.setCurrentIndex(0)
+        self.assertEqual(body.toPlainText(), 'Hello 🐧')
+        button.insert()
+        self.assertEqual(body.toPlainText().count('Direction 📨'), 1)
+        saved = body.toPlainText()
+        button.start('direction', 'new', automatic=False)
+        self.assertEqual(saved, body.toPlainText())
+        body.setReadOnly(True)
+        button.remove()
+        self.assertEqual(saved, body.toPlainText())
+        body.setReadOnly(False)
+        body.setPlainText('\n\n' + MailSignatures.forward + '\nOriginal\n-- \nOther person')
+        button.start('direction', 'reply')
+        self.assertFalse(button.signature_only())
+        self.assertIn('Short reply\n\n' + MailSignatures.forward, body.toPlainText())
+        self.assertTrue(body.toPlainText().endswith('Other person'))
+
+    def test_reply_signature_preserves_edited_text(self):
+        from desktop.enkyron_mail_workspace import MailSignatures
+        from PySide6.QtWidgets import QMessageBox
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.current_thread_mailbox = 'direction'
+        view.current_thread_id = 'thread'
+        with patch.object(MailSignatures, 'profile', return_value=('Kind regards', True)):
+            view.show_reply_editor('direction', 'thread', 'a@example.org')
+            self.assertTrue(view.reply_signature.signature_only())
+            self.assertTrue(view._confirm_inline_reply_discard())
+            view.reply_body.insertPlainText('My reply')
+            view.show_reply_editor('direction', 'thread', 'a@example.org')
+            self.assertEqual(view.reply_body.toPlainText(), 'My reply\n\n-- \nKind regards')
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+                self.assertFalse(view._confirm_inline_reply_discard())
+            view.hide_reply_editor()
+            self.assertFalse(view.reply_body.toPlainText())

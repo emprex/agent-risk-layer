@@ -492,6 +492,215 @@ class MailFilters(QTabBar):
 
 
 
+class MailSignatures:
+    """Local plain-text signatures. No content is added after send review."""
+    accounts = {"direction": "guillaume.strohecker@agentrisklayer.com",
+                "support": "support@agentrisklayer.com"}
+    kinds = {"new": "New messages", "reply": "Replies and forwards"}
+    divider = "-- \n"
+    forward = "---------- Forwarded text-only message ----------"
+
+    @classmethod
+    def profile(cls, box, kind):
+        if box not in cls.accounts or kind not in cls.kinds:
+            return "", False
+        prefs = QSettings("AgentRiskLayer", "ENKYRON")
+        key = f"Mail/Signatures/{box}/{kind}/"
+        text = prefs.value(key + "text", "", type=str).strip()
+        return text, prefs.value(key + "auto", False, type=bool)
+
+    @classmethod
+    def configure(cls, parent, mailbox, kind="new"):
+        dialog = QDialog(parent)
+        dialog.setWindowTitle("Email signatures")
+        dialog.resize(650, 480)
+        root = QVBoxLayout(dialog)
+        account = QComboBox()
+        for key, address in cls.accounts.items():
+            account.addItem(address, key)
+        account.setCurrentIndex(max(0, account.findData(mailbox)))
+        form = QFormLayout()
+        form.addRow("From", account)
+        root.addLayout(form)
+        tabs = QTabBar()
+        for key, name in cls.kinds.items():
+            tabs.setTabData(tabs.addTab(name), key)
+        tabs.setCurrentIndex(1 if kind == "reply" else 0)
+        root.addWidget(tabs)
+        editor = QPlainTextEdit()
+        editor.setAccessibleName("Signature text")
+        editor.setPlaceholderText("Name and position\nCompany\nEmail · Phone\nWebsite or LinkedIn URL")
+        root.addWidget(editor, 1)
+        auto = QCheckBox("Insert automatically for this account and message type")
+        root.addWidget(auto)
+        root.addWidget(QLabel("Plain-text preview · Saved on this computer"))
+        preview = QPlainTextEdit()
+        preview.setReadOnly(True)
+        preview.setStyleSheet("background:#f2f7fa; color:#274459; padding:6px;")
+        root.addWidget(preview, 1)
+        buttons = QHBoxLayout()
+        root.addLayout(buttons)
+        count = QLabel()
+        buttons.addWidget(count, 1)
+        cancel, save = QPushButton("Cancel"), QPushButton("Save signatures")
+        buttons.addWidget(cancel)
+        buttons.addWidget(save)
+        cancel.clicked.connect(dialog.reject)
+        values = {(box, mode): cls.profile(box, mode) for box in cls.accounts for mode in cls.kinds}
+
+        def current():
+            return account.currentData(), tabs.tabData(tabs.currentIndex())
+
+        def changed(*_):
+            value = editor.toPlainText()
+            values[current()] = (value, auto.isChecked())
+            preview.setPlainText(cls.divider + value.strip() if value.strip() else "")
+            valid = all(len(text.strip()) <= 1000 and not re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text)
+                        for text, _ in values.values())
+            count.setText(f"{len(value.strip())} / 1000" if valid else "Check signatures · 1000 characters maximum")
+            save.setEnabled(valid)
+
+        def load(*_):
+            text, enabled = values[current()]
+            with QSignalBlocker(editor), QSignalBlocker(auto):
+                editor.setPlainText(text)
+                auto.setChecked(enabled)
+            changed()
+
+        def commit():
+            prefs = QSettings("AgentRiskLayer", "ENKYRON")
+            for (box, mode), (value, enabled) in values.items():
+                key = f"Mail/Signatures/{box}/{mode}/"
+                prefs.setValue(key + "text", value.strip())
+                prefs.setValue(key + "auto", bool(value.strip() and enabled))
+            prefs.sync()
+            if prefs.status() != QSettings.Status.NoError:
+                count.setText("Could not save settings.")
+                return
+            dialog.accept()
+
+        tabs.currentChanged.connect(load)
+        account.currentIndexChanged.connect(load)
+        editor.textChanged.connect(changed)
+        auto.toggled.connect(changed)
+        save.clicked.connect(commit)
+        load()
+        return dialog.exec() == QDialog.DialogCode.Accepted
+
+
+class SignatureButton(QToolButton):
+    """Track only exact, unmodified signature blocks in the current editor."""
+    def __init__(self, editor):
+        super().__init__()
+        self.editor = editor
+        self.box, self.kind, self.block = None, "new", ""
+        self.automatic = False
+        self.setText("Signature")
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.clicked.connect(self.insert)
+        menu = QMenu(self)
+        menu.addAction("Insert signature", self.insert)
+        menu.addAction("Remove signature", self.remove)
+        menu.addAction("Edit signatures…", self.configure)
+        self.setMenu(menu)
+        self.setToolTip("Insert signature · Use the arrow to edit or remove it")
+
+    def start(self, box, kind, automatic=True):
+        self.box, self.kind, self.automatic = box, kind, automatic
+        self.block = ""
+        text, enabled = MailSignatures.profile(box, kind)
+        if text:
+            block = MailSignatures.divider + text
+            if self._range(block) is not None:
+                self.block = block
+            elif automatic and enabled:
+                self._replace(block)
+
+    def _range(self, block):
+        if not block:
+            return None
+        text = self.editor.toPlainText()
+        prefix = text.partition(MailSignatures.forward)[0].rstrip()
+        if prefix == block or prefix.endswith("\n" + block):
+            return len(prefix) - len(block), len(prefix)
+        return None
+
+    def _replace(self, block):
+        if self.editor.isReadOnly() or self.box not in MailSignatures.accounts:
+            return False
+        text = self.editor.toPlainText()
+        bounds = self._range(self.block)
+        before = text.partition(MailSignatures.forward)[0]
+        if bounds:
+            start, end = bounds
+            value = block
+            if not block and text[:start].endswith("\n\n"):
+                start -= 2
+        else:
+            if not block or re.search(r"(?m)^--[ \t]*$", before):
+                return False
+            start = end = len(before.rstrip())
+            value = "\n\n" + block
+        # Qt cursor offsets are UTF-16 code units, even when Python counts one emoji.
+        pos = lambda n: len(text[:n].encode("utf-16-le")) // 2
+        cursor = self.editor.textCursor()
+        old = cursor.position()
+        cursor.setPosition(pos(start))
+        cursor.setPosition(pos(end), cursor.MoveMode.KeepAnchor)
+        cursor.insertText(value)
+        cursor.setPosition(min(old, pos(start)))
+        self.editor.setTextCursor(cursor)
+        self.block = block
+        return True
+
+    def switch(self, *_):
+        box = self.sender().currentData()
+        if box == self.box:
+            return
+        managed = self._range(self.block) is not None
+        previous = self.block
+        self.box = box
+        text, enabled = MailSignatures.profile(box, self.kind)
+        if managed:
+            self._replace(MailSignatures.divider + text if text and enabled else "")
+        elif previous:
+            self.block = ""
+            if re.search(r"(?m)^--[ \t]*$", self.editor.toPlainText()):
+                QMessageBox.information(self, "Check signature",
+                    "The signature was edited. Check it against the new From address.")
+        elif self.automatic and enabled and text:
+            self._replace(MailSignatures.divider + text)
+
+    def configure(self):
+        if self.editor.isReadOnly() or self.box not in MailSignatures.accounts:
+            return
+        if MailSignatures.configure(self, self.box, self.kind):
+            text, enabled = MailSignatures.profile(self.box, self.kind)
+            if self.block and self._range(self.block):
+                self._replace(MailSignatures.divider + text if text else "")
+            elif enabled and text and self.automatic:
+                self._replace(MailSignatures.divider + text)
+
+    def insert(self):
+        if self.editor.isReadOnly() or self.box not in MailSignatures.accounts:
+            return
+        text, _ = MailSignatures.profile(self.box, self.kind)
+        if not text:
+            self.configure()
+            text, _ = MailSignatures.profile(self.box, self.kind)
+        if text and not self._replace(MailSignatures.divider + text):
+            QMessageBox.information(self, "Signature", "Check the existing signature before adding another.")
+
+    def remove(self):
+        if self._range(self.block):
+            self._replace("")
+            self.automatic = False
+
+    def signature_only(self):
+        text = self.editor.toPlainText().strip()
+        return bool(self.block and text == self.block)
+
+
 class RecipientPicker(QDialog):
     """Stage selections locally until the operator accepts the dialog."""
     def __init__(self, parent, bridge, field, existing):
@@ -1076,6 +1285,10 @@ class MailInboxView(QWidget):
         self.respond_tools.setEnabled(False)
         self.primary_tools.addSpacing(6)
         self.primary_tools.addWidget(self.respond_tools)
+        self.signatures_button = QToolButton()
+        self.signatures_button.setText("Signatures…")
+        self.signatures_button.clicked.connect(lambda: MailSignatures.configure(self, self.selected_mailbox))
+        self.primary_tools.addWidget(self.signatures_button)
         self.primary_tools.addStretch()
         for button, icon in ((self.new_email_button, "mail-message-new"),
                              (self.refresh_button, "mail-send-receive"),
@@ -1166,7 +1379,9 @@ class MailInboxView(QWidget):
         self.reply_target = QLabel("")
         self.reply_target.setWordWrap(True)
         self.reply_target.setTextFormat(Qt.TextFormat.PlainText)
-        reply_layout.addWidget(self.reply_target)
+        target_line = QHBoxLayout()
+        target_line.addWidget(self.reply_target, 1)
+        reply_layout.addLayout(target_line)
         self.reply_people_panel = QFrame()
         people_layout = QVBoxLayout(self.reply_people_panel)
         people_layout.setContentsMargins(0, 0, 0, 0)
@@ -1197,6 +1412,8 @@ class MailInboxView(QWidget):
         self.reply_body.setPlaceholderText("Write your reply…")
         self.reply_body.setMinimumHeight(130)
         reply_layout.addWidget(self.reply_body)
+        self.reply_signature = SignatureButton(self.reply_body)
+        target_line.addWidget(self.reply_signature)
         reply_actions = QHBoxLayout()
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.cancel_reply_editor)
@@ -3862,6 +4079,7 @@ class MailInboxView(QWidget):
             return True
         self.reply_target.setText("Reply to: " + recipient)
         self.reply_body.clear()
+        self.reply_signature.start(mailbox, "reply")
         self.reply_send.setText("Send reply…")
         self.reply_send.setEnabled(True)
         self.reply_add_people.show()
@@ -3876,7 +4094,7 @@ class MailInboxView(QWidget):
         self.reply_body.setFocus()
         return True
 
-    def show_followup_editor(self, index, recipient):
+    def show_followup_editor(self, index, recipient, mailbox=None):
         current = self.thread_list.currentItem()
         reference = (current.data(Qt.ItemDataRole.UserRole)
                      if current is not None else None)
@@ -3889,6 +4107,7 @@ class MailInboxView(QWidget):
             return True
         self.reply_target.setText("New follow-up to: " + recipient)
         self.reply_body.clear()
+        self.reply_signature.start(mailbox, "reply")
         self.reply_send.setText("Send follow-up…")
         self.reply_send.setEnabled(True)
         self.reply_add_people.hide()
@@ -3916,7 +4135,7 @@ class MailInboxView(QWidget):
                 "Wait for the current reply outcome before changing conversations."
             )
             return False
-        if (not self.reply_body.toPlainText().strip()
+        if ((not self.reply_body.toPlainText().strip() or self.reply_body.toPlainText().strip() == self.reply_signature.block)
                 and not self.reply_cc.text().strip()
                 and not self.reply_bcc.text().strip()
                 and not self.reply_all_toggle.isChecked()):

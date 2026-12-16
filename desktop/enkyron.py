@@ -44,7 +44,7 @@ if __package__:
     from .enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from .enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from .enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from .enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker
+    from .enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton
     from .enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from .enkyron_mission_board import MissionBoardView
     from .enkyron_pilot_lab import PilotLabPanel
@@ -60,7 +60,7 @@ else:
     from enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker
+    from enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton
     from enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from enkyron_mission_board import MissionBoardView
     from enkyron_pilot_lab import PilotLabPanel
@@ -5437,7 +5437,7 @@ class EnkyronWindow(QMainWindow):
                 or inbox.reply_editor.isHidden()):
             return
         body = inbox.reply_body.toPlainText().strip()
-        if not body or len(body.encode("utf-8")) > 12000:
+        if not body or inbox.reply_signature.signature_only() or len(body.encode("utf-8")) > 12000:
             QMessageBox.warning(self, "Reply text",
                 "Enter a reply of at most 12 KB of text.")
             return
@@ -5627,7 +5627,7 @@ class EnkyronWindow(QMainWindow):
             self._m03j_send_reviewed_reply(ctx, inbox)
             return
         body = inbox.reply_body.toPlainText().strip()
-        if not body or len(body.encode("utf-8")) > 12000:
+        if not body or inbox.reply_signature.signature_only() or len(body.encode("utf-8")) > 12000:
             QMessageBox.warning(self, "Reply text",
                 "Enter your reply (maximum 12 KB of text).")
             return
@@ -6146,6 +6146,7 @@ class EnkyronWindow(QMainWindow):
                 "subject": subject if subject.casefold().startswith("fwd:")
                            else "Fwd: " + subject[:185],
                 "body_text": content,
+                "_mail_forward": True,
                 "company_name_at_creation": "Independent email"
             })
 
@@ -6497,7 +6498,7 @@ class EnkyronWindow(QMainWindow):
             QMessageBox.warning(self, "Follow-up unavailable",
                                 "Cannot safely identify this sent message recipient.")
             return
-        if not inbox.show_followup_editor(index, recipient):
+        if not inbox.show_followup_editor(index, recipient, mailbox):
             return
         self._reply_context = None
         self._sent_followup_context = {
@@ -6527,7 +6528,7 @@ class EnkyronWindow(QMainWindow):
                 or sent.get("mailbox_key") != ctx["mailbox"]):
             return
         body = inbox.reply_body.toPlainText().strip()
-        if not body or len(body.encode("utf-8")) > 12000:
+        if not body or inbox.reply_signature.signature_only() or len(body.encode("utf-8")) > 12000:
             QMessageBox.warning(self, "Follow-up text",
                                 "Enter a follow-up (maximum 12 KB).")
             return
@@ -19858,7 +19859,9 @@ class EnkyronWindow(QMainWindow):
             or self.crm_mail_cc.text().strip() != ctx.get("loaded_cc", "")
             or self.crm_mail_bcc.text().strip() != ctx.get("loaded_bcc", "")
             or self.crm_mail_subject.text().strip() != ctx.get("loaded_subject", "")
-            or self.crm_mail_body.toPlainText().strip() != ctx.get("loaded_body", "")
+            or (self.crm_mail_body.toPlainText().strip() != ctx.get("loaded_body", "")
+                and not (not ctx.get("id") and not ctx.get("loaded_body")
+                         and self.crm_mail_body.toPlainText().strip() == self.crm_signature.block))
             or self.crm_mail_from.currentData() != ctx.get("loaded_mailbox")
             or ctx.get("recipient_contact_id") is not None
             or ctx.get("company_id") != ctx.get("original_company_id")
@@ -20041,6 +20044,15 @@ class EnkyronWindow(QMainWindow):
         files_remove=QPushButton("Remove file…")
         files_remove.setVisible(not read_only)
         files_toolbar.addWidget(files_remove)
+        self.crm_signature = SignatureButton(self.crm_mail_body)
+        self.crm_signature.setVisible(not read_only)
+        if not read_only:
+            reply_style = draft.get("_mail_forward") or draft.get("_m03_reply_copy_only")
+            self.crm_signature.start(self.crm_mail_from.currentData(), "reply" if reply_style else "new",
+                automatic=not existing and not draft.get("_recovery_files_key")
+                and (not draft.get("body_text") or bool(draft.get("_mail_forward"))))
+            self.crm_mail_from.currentIndexChanged.connect(self.crm_signature.switch)
+        files_toolbar.addWidget(self.crm_signature)
         files_toolbar.addStretch()
         layout.addLayout(files_toolbar)
 
@@ -20933,6 +20945,9 @@ class EnkyronWindow(QMainWindow):
         if (not dialog or not dialog.isVisible()
                 or ctx.get("mail_state") != "draft"
                 or getattr(dialog, "_mail_send_status_pending", False)):
+            return
+        if self.crm_signature.signature_only():
+            QMessageBox.warning(dialog, "Incomplete email", "Write a message above your signature.")
             return
         try:
             groups = self._m03_mail_groups()
