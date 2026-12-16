@@ -13,7 +13,7 @@ else:
     from enkyron_mail_html import archive_text, safe_mail_html, _mail_image_url
 
 from PySide6.QtCore import QTimer, QSettings, QSignalBlocker, Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
-from PySide6.QtGui import QTextCharFormat, QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
+from PySide6.QtGui import QTextImageFormat, QTextCharFormat, QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
     QTextEdit, QDialog, QFormLayout, QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -500,7 +500,10 @@ class MailComposer(QTextEdit):
 
     def __init__(self):
         super().__init__()
+        self.pictures = {}
+        self.rich_enabled = True
         self.setAcceptRichText(False)
+        self.setStyleSheet("QTextEdit { background:white; color:#173042; padding:9px; border:1px solid #bccdd6; border-radius:5px; } QTextEdit:focus { border:1px solid #137782; }")
         self.setAccessibleName("Message body")
         self.bar = QWidget()
         row = QHBoxLayout(self.bar)
@@ -529,6 +532,7 @@ class MailComposer(QTextEdit):
             ("U", "Underline", lambda: self.toggle(4)),
             ("• List", "Bullet selected lines", lambda: self.list_lines(False)),
             ("1. List", "Number selected lines", lambda: self.list_lines(True)),
+            ("Image…", "Insert a PNG or JPEG", lambda: self.add_picture()),
             ("Link", "Insert HTTPS address", self.link),
             ("Clear", "Clear formatting", self.clear_style),
         ):
@@ -577,7 +581,7 @@ class MailComposer(QTextEdit):
             combo.setCurrentIndex(value)
 
     def toggle(self, bit):
-        if self.isReadOnly():
+        if self.isReadOnly() or not self.rich_enabled:
             return
         fmt = QTextCharFormat()
         on = not (self.describe(self.currentCharFormat())[0] & bit)
@@ -605,6 +609,19 @@ class MailComposer(QTextEdit):
 
     def clear_style(self):
         if not self.isReadOnly():
+            cursor = self.textCursor()
+            if "\ufffc" in cursor.selectedText():
+                start = cursor.selectionStart()
+                cursor.beginEditBlock()
+                for part in cursor.selectedText().split("\ufffc"):
+                    length = len(part.encode("utf-16-le")) // 2
+                    if length:
+                        cursor.setPosition(start)
+                        cursor.setPosition(start + length, cursor.MoveMode.KeepAnchor)
+                        cursor.setCharFormat(QTextCharFormat())
+                    start += length + 1
+                cursor.endEditBlock()
+                return
             self.setCurrentCharFormat(QTextCharFormat())
             self.setFocus()
 
@@ -646,6 +663,99 @@ class MailComposer(QTextEdit):
         self.setCurrentCharFormat(QTextCharFormat())
         self.setFocus()
 
+    def add_picture(self, logo=False):
+        if self.isReadOnly():
+            return
+        from pathlib import Path
+        from PySide6.QtWidgets import QFileDialog
+        try:
+            if logo:
+                svg = (Path(__file__).resolve().parent.parent / "public/arl-logo.svg").read_bytes()
+                match = re.search(rb"data:image/png;base64,([a-zA-Z0-9+/=]+)", svg)
+                if not match:
+                    raise ValueError
+                raw = QByteArray.fromBase64(match[1])
+            else:
+                name, _ = QFileDialog.getOpenFileName(self, "Insert image", "", "Images (*.png *.jpg *.jpeg *.PNG *.JPG *.JPEG)")
+                if not name:
+                    return
+                with open(name, "rb") as stream:
+                    raw = QByteArray(stream.read(8 * 1024 * 1024 + 1))
+            if len(raw) > 8 * 1024 * 1024:
+                raise ValueError
+            source = QBuffer(raw)
+            source.open(QIODevice.OpenModeFlag.ReadOnly)
+            reader = QImageReader(source)
+            reader.setAutoTransform(True)
+            size = reader.size()
+            if (bytes(reader.format()) not in (b"png", b"jpeg") or size.isEmpty()
+                    or size.width() * size.height() > 16000000):
+                raise ValueError
+            image = reader.read()
+            if image.isNull():
+                raise ValueError
+            for bound in ((80,) if logo else (640, 480, 320, 240)):
+                if max(image.width(), image.height()) > bound:
+                    image = image.scaled(bound, bound, Qt.AspectRatioMode.KeepAspectRatio,
+                                         Qt.TransformationMode.SmoothTransformation)
+                # Paint into a fresh buffer to omit camera and location metadata.
+                clean = QImage(image.size(), QImage.Format.Format_ARGB32)
+                clean.fill(Qt.GlobalColor.transparent)
+                painter = QPainter(clean)
+                painter.drawImage(0, 0, image)
+                painter.end()
+                buf = QBuffer()
+                buf.open(QIODevice.OpenModeFlag.WriteOnly)
+                if clean.save(buf, "PNG") and len(buf.data()) <= 260000:
+                    break
+            else:
+                raise ValueError
+            if self.toPlainText().count("\ufffc") >= 4:
+                QMessageBox.information(self, "Image limit", "Use up to four inline images, including the logo.")
+                return
+            c = self.textCursor()
+            c.beginEditBlock()
+            if logo and not c.atBlockStart():
+                c.insertBlock()
+            self.insert_png(c, bytes(buf.data().toBase64()).decode("ascii"))
+            if logo and not c.atBlockEnd():
+                c.insertBlock()
+            c.endEditBlock()
+            self.setTextCursor(c)
+            self.setCurrentCharFormat(QTextCharFormat())
+            self.setFocus()
+        except (OSError, ValueError):
+            QMessageBox.warning(self, "Image unavailable", "Choose a PNG or JPEG up to 8 MB and 16 megapixels.")
+
+    def insert_png(self, cursor, content):
+        import hashlib
+        data = QByteArray.fromBase64(content.encode("ascii"))
+        image = QImage.fromData(data, "PNG")
+        if image.isNull():
+            raise ValueError
+        url = QUrl("cid:" + hashlib.sha256(data).hexdigest())
+        self.document().addResource(QTextDocument.ResourceType.ImageResource, url, image)
+        self.pictures[url.toString()] = content
+        fmt = QTextImageFormat()
+        fmt.setName(url.toString())
+        cursor.insertImage(fmt)
+
+    @staticmethod
+    def preview(payload):
+        viewer = QTextEdit()
+        viewer.setReadOnly(True)
+        for item in payload.get("attachments", []):
+            image = QImage.fromData(QByteArray.fromBase64(item["content"].encode("ascii")), "PNG")
+            viewer.document().addResource(QTextDocument.ResourceType.ImageResource,
+                                          QUrl("cid:" + item["content_id"]), image)
+        viewer.setHtml(payload["html"])
+        return viewer
+
+    def complete(self):
+        runs = self.runs()
+        count = self.toPlainText().count("\ufffc")
+        return count <= 4 and len(runs) <= 300 and count == sum(row[2] == "png" for row in runs)
+
     def runs(self):
         raw = self.toPlainText()
         start = len(raw[:len(raw)-len(raw.lstrip())].encode("utf-16-le")) // 2
@@ -659,7 +769,11 @@ class MailComposer(QTextEdit):
                 style = self.describe(frag.charFormat())
                 a = frag.position() - start
                 b = min(length, a + frag.length())
-                if any(style) and b > max(0, a):
+                if frag.charFormat().isImageFormat():
+                    name = frag.charFormat().toImageFormat().name()
+                    if name in self.pictures:
+                        result.extend([n, n+1, "png", self.pictures[name]] for n in range(a, b))
+                elif any(style) and b > max(0, a):
                     result.append([max(0, a), b, *style])
                 it += 1
             block = block.next()
@@ -695,7 +809,13 @@ class MailComposer(QTextEdit):
 
     def apply_runs(self, runs, offset=0):
         c = self.textCursor()
-        for a, b, flags, family, size, color in runs:
+        for row in runs:
+            if row[2] == "png":
+                c.setPosition(offset + row[0])
+                c.setPosition(offset + row[1], c.MoveMode.KeepAnchor)
+                self.insert_png(c, row[3])
+                continue
+            a, b, flags, family, size, color = row
             fmt = QTextCharFormat()
             if flags & 1:
                 fmt.setFontWeight(QFont.Weight.Bold)
@@ -717,7 +837,7 @@ class MailSignatures:
     accounts = {"direction": "guillaume.strohecker@agentrisklayer.com",
                 "support": "support@agentrisklayer.com"}
     kinds = {"new": "New messages", "reply": "Replies and forwards"}
-    divider = "-- \n"
+    divider = ""
     forward = "---------- Forwarded text-only message ----------"
 
     @classmethod
@@ -735,7 +855,9 @@ class MailSignatures:
         try:
             rows = json.loads(prefs.value(f"Mail/Signatures/{box}/{kind}/styles", "[]"))
             if isinstance(rows, list) and all(
-                    isinstance(row, list) and len(row) == 6 and
+                    (isinstance(row, list) and len(row) == 4 and row[2] == "png"
+                     and type(row[0]) is int and row[1] == row[0]+1 and isinstance(row[3], str))
+                    or isinstance(row, list) and len(row) == 6 and
                     all(type(n) is int and 0 <= n <= limit for n, limit in
                         zip(row, (2000, 2000, 7, 4, 7, 6))) for row in rows):
                 return rows
@@ -762,13 +884,18 @@ class MailSignatures:
         tabs.setCurrentIndex(1 if kind == "reply" else 0)
         root.addWidget(tabs)
         editor = MailComposer()
+        logo = QToolButton()
+        logo.setText("ARL logo")
+        logo.setToolTip("Insert the AgentRiskLayer logo at the cursor")
+        logo.clicked.connect(lambda: editor.add_picture(True))
+        editor.bar.layout().insertWidget(editor.bar.layout().count()-1, logo)
         root.addWidget(editor.bar)
         editor.setAccessibleName("Signature text")
         editor.setPlaceholderText("Name and position\nCompany\nEmail · Phone\nWebsite or LinkedIn URL")
         root.addWidget(editor, 1)
         auto = QCheckBox("Insert automatically for this account and message type")
         root.addWidget(auto)
-        root.addWidget(QLabel("Plain-text fallback · Inline replies use this version"))
+        root.addWidget(QLabel("Plain-text fallback · Images appear in the formatted version"))
         preview = QPlainTextEdit()
         preview.setReadOnly(True)
         preview.setStyleSheet("background:#f2f7fa; color:#274459; padding:6px;")
@@ -792,11 +919,11 @@ class MailSignatures:
             value = editor.toPlainText()
             values[current()] = (value, auto.isChecked())
             styles[current()] = editor.runs()
-            preview.setPlainText(cls.divider + value.strip() if value.strip() else "")
+            preview.setPlainText(value.strip().replace("\ufffc", "[Image]"))
             valid = all(len(text.strip()) <= 1000 and not re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text)
                         for text, _ in values.values())
             count.setText(f"{len(value.strip())} / 1000" if valid else "Check signatures · 1000 characters maximum")
-            save.setEnabled(valid)
+            save.setEnabled(valid and editor.complete())
 
         def load(*_):
             text, enabled = values[current()]
@@ -853,7 +980,9 @@ class SignatureButton(QToolButton):
         text, enabled = MailSignatures.profile(box, kind)
         if text:
             block = MailSignatures.divider + text
-            if self._range(block) is not None:
+            if self._range("-- \n" + block) is not None:
+                self.block = "-- \n" + block
+            elif self._range(block) is not None:
                 self.block = block
             elif automatic and enabled:
                 self._replace(block)
@@ -863,13 +992,15 @@ class SignatureButton(QToolButton):
             return None
         text = self.editor.toPlainText()
         prefix = text.partition(MailSignatures.forward)[0].rstrip()
-        if prefix == block or prefix.endswith("\n" + block):
+        if prefix == block or prefix.endswith("\n\n" + block):
             return len(prefix) - len(block), len(prefix)
         return None
 
     def _replace(self, block):
         if self.editor.isReadOnly() or self.box not in MailSignatures.accounts:
             return False
+        if not getattr(self.editor, "rich_enabled", True):
+            block = block.replace("\ufffc", "[Image]")
         text = self.editor.toPlainText()
         bounds = self._range(self.block)
         before = text.partition(MailSignatures.forward)[0]
@@ -879,7 +1010,7 @@ class SignatureButton(QToolButton):
             if not block and text[:start].endswith("\n\n"):
                 start -= 2
         else:
-            if not block or re.search(r"(?m)^--[ \t]*$", before):
+            if not block or (self.block and before.strip()) or re.search(r"(?m)^--[ \t]*$", before):
                 return False
             start = end = len(before.rstrip())
             value = "\n\n" + block
@@ -891,7 +1022,7 @@ class SignatureButton(QToolButton):
         cursor.setPosition(pos(end), cursor.MoveMode.KeepAnchor)
         cursor.beginEditBlock()
         cursor.insertText(value, QTextCharFormat())
-        if block and isinstance(self.editor, MailComposer):
+        if block and isinstance(self.editor, MailComposer) and self.editor.rich_enabled:
             offset = pos(start) + len(value) - len(block) + len(MailSignatures.divider)
             self.editor.apply_runs(MailSignatures.styles(self.box, self.kind), offset)
         cursor.endEditBlock()
@@ -912,7 +1043,7 @@ class SignatureButton(QToolButton):
             self._replace(MailSignatures.divider + text if text and enabled else "")
         elif previous:
             self.block = ""
-            if re.search(r"(?m)^--[ \t]*$", self.editor.toPlainText()):
+            if self.editor.toPlainText().strip():
                 QMessageBox.information(self, "Check signature",
                     "The signature was edited. Check it against the new From address.")
         elif self.automatic and enabled and text:
@@ -1654,7 +1785,8 @@ class MailInboxView(QWidget):
         people_layout.addLayout(bcc_row)
         self.reply_people_panel.hide()
         reply_layout.addWidget(self.reply_people_panel)
-        self.reply_body = QPlainTextEdit()
+        self.reply_body = MailComposer()
+        reply_layout.addWidget(self.reply_body.bar)
         self.reply_body.setObjectName("enkyronMailReplyBody")
         self.reply_body.setPlaceholderText("Write your reply…")
         self.reply_body.setMinimumHeight(130)
@@ -4326,6 +4458,10 @@ class MailInboxView(QWidget):
             return True
         self.reply_target.setText("Reply to: " + recipient)
         self.reply_body.clear()
+        self.reply_body.pictures.clear()
+        self.reply_body.setCurrentCharFormat(QTextCharFormat())
+        self.reply_body.bar.show()
+        self.reply_body.rich_enabled = True
         self.reply_signature.start(mailbox, "reply")
         self.reply_send.setText("Send reply…")
         self.reply_send.setEnabled(True)
@@ -4354,6 +4490,10 @@ class MailInboxView(QWidget):
             return True
         self.reply_target.setText("New follow-up to: " + recipient)
         self.reply_body.clear()
+        self.reply_body.pictures.clear()
+        self.reply_body.setCurrentCharFormat(QTextCharFormat())
+        self.reply_body.bar.hide()
+        self.reply_body.rich_enabled = False
         self.reply_signature.start(mailbox, "reply")
         self.reply_send.setText("Send follow-up…")
         self.reply_send.setEnabled(True)

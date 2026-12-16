@@ -433,7 +433,7 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
     }
     const attemptId=randomUUID(),idempotency=randomUUID();
     const attachedFiles=await outgoingAttachmentsForDraft(draftId);
-    if(attachedFiles.length)request.attachments=attachedFiles;
+    if(attachedFiles.length)request.attachments=[...(request.attachments||[]),...attachedFiles];
     const hash=createHash('sha256').update(JSON.stringify(request)).digest('hex');
     await client.query(
       'INSERT INTO enkyron_mail_send_attempts '+
@@ -518,7 +518,7 @@ export async function mailThreadSendReview(pool,actor,input,{
   const plan=planThreadReply({...source,thread_id:threadId},{
     threadId,emailId,replyAll:input.reply_all,
     additionalCc:input.additional_cc,additionalBcc:input.additional_bcc,
-    text:input.text
+    text:input.text,styles:input.styles
   });
   return {mailbox,...plan};
 }
@@ -613,7 +613,7 @@ export async function mailReplyDraft(pool,actor,input,{
         mailbox,source:{...original,thread_id:threadId},
         reviewed:input.reply_review,replyAll:input.reply_all,
         additionalCc:input.additional_cc,
-        additionalBcc:input.additional_bcc,text:draft.body_text
+        additionalBcc:input.additional_bcc,text:draft.body_text,styles:input.styles
       });
       if(verified.confirmation_sha256!==confirmationSha256
         ||verified.to.length!==1||verified.to[0]!==recipient
@@ -640,7 +640,7 @@ export async function mailReplyDraft(pool,actor,input,{
     if(reported)throw new Error('CRM draft has an external send record');
     const idempotency=uuid(),attemptId=uuid();
     const request=professional
-      ?{text:verified.provider_request.text,
+      ?{...verified.provider_request,
          cc:[...verified.provider_request.cc],
          bcc:[...verified.provider_request.bcc]}
       :{text:draft.body_text};
@@ -648,7 +648,7 @@ export async function mailReplyDraft(pool,actor,input,{
     if(Object.hasOwn(request,'reply_all'))
       throw new Error('M03-J unsafe automatic reply_all');
     const attachedFiles=await outgoingAttachmentsForDraft(draftId);
-    if(attachedFiles.length)request.attachments=attachedFiles;
+    if(attachedFiles.length)request.attachments=[...(request.attachments||[]),...attachedFiles];
     const hash=createHash('sha256').update(JSON.stringify({
       mailbox,threadId,emailId,recipient,request
     })).digest('hex');

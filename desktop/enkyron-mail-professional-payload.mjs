@@ -48,7 +48,7 @@ export function prepareProfessionalMailPayload(draft, styles){
     bcc:recipients.bcc,
     subject,
     text:body,
-    ...(styles === undefined ? {} : {html:formatMailText(body,styles)})
+    ...mailPresentation(body, styles)
   };
 }
 
@@ -65,6 +65,7 @@ export function professionalPayloadFingerprint(payload){
   });
 
   if (payload.html !== undefined) normalized.html = payload.html;
+  if (payload.attachments !== undefined) normalized.attachments = payload.attachments;
   return createHash('sha256')
     .update(JSON.stringify(normalized))
     .digest('hex');
@@ -72,7 +73,15 @@ export function professionalPayloadFingerprint(payload){
 
 // Positions are UTF-16 offsets into the saved text, matching QTextCursor.
 // The editor cannot supply markup, arbitrary CSS or a hidden link target.
-export function formatMailText(text, runs) {
+export function mailPresentation(text, styles) {
+  if (styles === undefined) return {};
+  const attachments = [];
+  const html = formatMailText(text,styles,attachments);
+  if (html.includes('\uFFFC')) throw Error('Missing inline image. Reinsert it before sending.');
+  return attachments.length ? {text:text.replaceAll('\uFFFC','[Image]'),html,attachments} : {html};
+}
+
+export function formatMailText(text, runs, attachments=[]) {
   if (!Array.isArray(runs) || !runs.length || runs.length > 300)
     throw Error('Invalid email formatting');
   const fonts = ['', 'Arial', 'Georgia', 'Verdana', 'Courier New'];
@@ -83,6 +92,25 @@ export function formatMailText(text, runs) {
   const plain = s => escape(s).replace(/\r?\n/g,'<br>');
   let end = 0, html = '<div style="white-space:pre-wrap">';
   for (const run of runs) {
+    if (Array.isArray(run) && run.length === 4 && run[2] === 'png') {
+      const [a,b,,content] = run;
+      if (!Number.isSafeInteger(a) || a < end || b !== a + 1 || text[a] !== '\uFFFC' ||
+          typeof content !== 'string' || content.length > 350000 || attachments.length >= 4)
+        throw Error('Invalid inline image');
+      const bytes = Buffer.from(content,'base64');
+      if (bytes.toString('base64') !== content || bytes.length < 45 ||
+          bytes.subarray(0,16).toString('hex') !== '89504e470d0a1a0a0000000d49484452' ||
+          bytes.readUInt32BE(16) < 1 || bytes.readUInt32BE(16) > 640 ||
+          bytes.readUInt32BE(20) < 1 || bytes.readUInt32BE(20) > 640 ||
+          bytes.subarray(-12).toString('hex') !== '0000000049454e44ae426082')
+        throw Error('Invalid inline PNG');
+      const id = 'img-' + a + '-' + createHash('sha256').update(bytes).digest('hex');
+      attachments.push({filename:'image-'+attachments.length+'.png',content,content_id:id,content_type:'image/png'});
+      html += plain(text.slice(end,a)) + '<img alt="Image" style="max-width:100%;height:auto" src="cid:'+id+'">';
+      end = b;
+      continue;
+    }
+
     if (!Array.isArray(run) || run.length !== 6 || !run.every(Number.isSafeInteger))
       throw Error('Invalid email style');
     const [a,b,bits,font,size,color] = run;

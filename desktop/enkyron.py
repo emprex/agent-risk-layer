@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QFileDialog,
     QInputDialog,
-    QTextEdit, QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QSpinBox, QDateEdit, QTabWidget,
+    QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QSpinBox, QDateEdit, QTabWidget,
     QTableWidget, QTableWidgetItem, QAbstractItemView, QHeaderView, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -5337,6 +5337,7 @@ class EnkyronWindow(QMainWindow):
             "_m03_reply_copy_only": True
         })
 
+        self.crm_mail_body.apply_runs(inbox.reply_body.runs(), len(body[:len(body)-len(body.lstrip())]))
         self.crm_draft_context["m03_reply_copy_only"] = True
         self.crm_draft_context["m03_professional_loaded"] = True
         self.crm_mail_send.setText("Thread send unavailable")
@@ -5426,7 +5427,7 @@ class EnkyronWindow(QMainWindow):
     def _m03j_send_reviewed_reply(self, ctx, inbox):
         """Review authoritative provider recipients, then confirm a saved draft.
 
-        This is never invoked for legacy one-recipient Reply.
+        Formatted replies also require this review.
         Cancel makes no PostgreSQL changes and no provider request.
         """
         if not self.mail_provider_ready:
@@ -5462,6 +5463,8 @@ class EnkyronWindow(QMainWindow):
                  "email_id":ctx["email_id"],"subject":ctx["subject"],
                  "text":body,"reply_all":reply_all,
                  "additional_cc":added_cc,"additional_bcc":added_bcc}
+        if inbox.reply_body.runs():
+            scope["styles"] = inbox.reply_body.runs()
         # Freeze the inline editor while the independent provider review runs.
         inbox.reply_send.setEnabled(False)
         inbox.reply_body.setReadOnly(True)
@@ -5496,7 +5499,7 @@ class EnkyronWindow(QMainWindow):
                    and isinstance(data.get("cc"),list)
                    and isinstance(data.get("bcc"),list)
                    and isinstance(data.get("provider_request"),dict)
-                   and data["provider_request"].get("text")==scope["text"]
+                   and data["provider_request"].get("text")==scope["text"].replace("\ufffc", "[Image]")
                    and isinstance(data.get("confirmation_sha256"),str)
                    and re.fullmatch(r"[a-f0-9]{64}",data["confirmation_sha256"]))
             if not valid:
@@ -5522,8 +5525,15 @@ class EnkyronWindow(QMainWindow):
                 "SEND posts into the existing Resend conversation."))
             viewer=QPlainTextEdit(confirmation)
             viewer.setReadOnly(True)
-            viewer.setPlainText(review_text)
+            viewer.setPlainText(review_text.replace("\ufffc", "[Image]"))
             layout.addWidget(viewer)
+            if scope.get("styles"):
+                if not data["provider_request"].get("html"):
+                    unlock()
+                    QMessageBox.warning(self, "Reply", "Missing formatted preview. Nothing sent.")
+                    return
+                viewer.setMaximumHeight(170)
+                layout.addWidget(MailComposer.preview(data["provider_request"]), 1)
             layout.addWidget(QLabel("No automatic retry. Acceptance is not proof of delivery."))
             buttons=QHBoxLayout()
             cancel=QPushButton("Cancel — do not send",confirmation)
@@ -5541,6 +5551,7 @@ class EnkyronWindow(QMainWindow):
                     or inbox.current_thread_id!=scope["thread_id"]
                     or inbox.current_thread_mailbox!=scope["mailbox"]
                     or inbox.reply_body.toPlainText().strip()!=scope["text"]
+                    or inbox.reply_body.runs()!=scope.get("styles", [])
                     or split_addresses(inbox.reply_cc.text(),"CC")!=added_cc
                     or split_addresses(inbox.reply_bcc.text(),"BCC")!=added_bcc
                     or inbox.reply_all_toggle.isChecked()!=scope["reply_all"]):
@@ -5563,6 +5574,11 @@ class EnkyronWindow(QMainWindow):
                     QMessageBox.warning(self,"Thread reply draft not saved",
                         str(save_error or "Could not save the approved draft."))
                     return
+                if scope.get("styles") and not inbox.reply_body.persist(
+                        record["id"], record["revision"], scope["text"], scope["styles"]):
+                    unlock()
+                    QMessageBox.warning(self, "Reply", "Formatting could not be saved. Nothing sent.")
+                    return
                 payload={"draft_id":record["id"],
                          "expected_revision":record["revision"],
                          "mailbox":scope["mailbox"],
@@ -5571,6 +5587,7 @@ class EnkyronWindow(QMainWindow):
                          "recipient_verified":True,"confirmed":True,
                          "confirmation_sha256":data["confirmation_sha256"],
                          "reply_review":data,
+                         **({"styles": scope["styles"]} if scope.get("styles") else {}),
                          "reply_all":scope["reply_all"],
                          "additional_cc":added_cc,
                          "additional_bcc":added_bcc}
@@ -5621,7 +5638,10 @@ class EnkyronWindow(QMainWindow):
         if (ctx["mailbox"] != inbox.current_thread_mailbox
                 or ctx["thread_id"] != inbox.current_thread_id):
             return
-        if (inbox.reply_all_toggle.isChecked()
+        if not inbox.reply_body.complete():
+            QMessageBox.warning(self, "Reply", "Check missing images or reduce formatting (4 images, 300 styles).")
+            return
+        if (inbox.reply_body.runs() or inbox.reply_all_toggle.isChecked()
                 or inbox.reply_cc.text().strip()
                 or inbox.reply_bcc.text().strip()):
             self._m03j_send_reviewed_reply(ctx, inbox)
@@ -20705,9 +20725,9 @@ class EnkyronWindow(QMainWindow):
             )
             return
         styles = self.crm_mail_body.runs()
-        if len(styles) > 300:
+        if not self.crm_mail_body.complete():
             self.crm_mail_send.setEnabled(True)
-            QMessageBox.warning(dialog, "Formatting limit", "Select some text and use Clear to reduce formatting.")
+            QMessageBox.warning(dialog, "Formatting limit", "Check missing images or reduce formatting (4 images, 300 styles).")
             return
         professional = self._m03_professional_editor(groups) or (send_after and bool(styles))
         if professional and not groups["to_recipients"]:
@@ -20879,23 +20899,21 @@ class EnkyronWindow(QMainWindow):
                 "CC: " + (", ".join(payload["cc"]) or "(none)") + "\n" +
                 "BCC (private): " + (", ".join(payload["bcc"]) or "(none)") + "\n" +
                 "Subject: " + payload["subject"] + "\n\n" +
-                "BODY — exact saved text\n" + payload["text"]
+                "BODY — plain text\n" + payload["text"].replace("\ufffc", "[Image]")
             )
             if self.crm_mail_body.saved_runs:
-                if not isinstance(payload.get("html"), str) or payload["text"] != self.crm_mail_body.toPlainText().strip():
+                if not isinstance(payload.get("html"), str) or payload["text"] != self.crm_mail_body.toPlainText().strip().replace("\ufffc", "[Image]"):
                     lock_editor(False)
                     QMessageBox.warning(dialog, "Review unavailable", "Formatted email could not be verified.")
                     return
                 tabs = QTabWidget()
-                preview = QTextEdit()
-                preview.setReadOnly(True)
-                preview.setHtml(payload["html"])
+                preview = MailComposer.preview(payload)
                 rendered.setMaximumHeight(160)
                 layout.addWidget(rendered)
                 tabs.addTab(preview, "Formatted message")
                 plain = QPlainTextEdit()
                 plain.setReadOnly(True)
-                plain.setPlainText(payload["text"])
+                plain.setPlainText(payload["text"].replace("\ufffc", "[Image]"))
                 tabs.addTab(plain, "Plain text")
                 layout.addWidget(tabs, 1)
             else:
@@ -20987,6 +21005,9 @@ class EnkyronWindow(QMainWindow):
         if (not dialog or not dialog.isVisible()
                 or ctx.get("mail_state") != "draft"
                 or getattr(dialog, "_mail_send_status_pending", False)):
+            return
+        if not self.crm_mail_body.complete():
+            QMessageBox.warning(dialog, "Message", "Check missing images or reduce formatting (4 images, 300 styles).")
             return
         if self.crm_signature.signature_only():
             QMessageBox.warning(dialog, "Incomplete email", "Write a message above your signature.")
