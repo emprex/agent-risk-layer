@@ -1260,6 +1260,12 @@ class MailSignatures:
             tabs.setTabData(tabs.addTab(name), key)
         tabs.setCurrentIndex(1 if kind == "reply" else 0)
         root.addWidget(tabs)
+        copy = QToolButton()
+        copy.setText("Copy from saved signature…")
+        copy.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        sources = QMenu(copy)
+        copy.setMenu(sources)
+        root.addWidget(copy, 0, Qt.AlignmentFlag.AlignLeft)
         editor = MailComposer()
         logo = QToolButton()
         logo.setText("ARL logo")
@@ -1322,6 +1328,27 @@ class MailSignatures:
             editor.reflect(editor.currentCharFormat())
             changed()
 
+        def copy_from(source):
+            if editor.toPlainText().strip() and QMessageBox.question(
+                    dialog, "Replace signature?", "Replace this signature with the selected copy?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            values[current()] = (values[source][0], auto.isChecked())
+            styles[current()] = list(styles[source])
+            load()
+
+        def choices():
+            sources.clear()
+            for key, (text, _) in values.items():
+                if key != current() and text.strip():
+                    box, mode = key
+                    action = sources.addAction(f"{cls.accounts[box]} · {cls.kinds[mode]}")
+                    action.triggered.connect(lambda checked=False, key=key: copy_from(key))
+            if not sources.actions():
+                sources.addAction("No other signatures saved").setEnabled(False)
+        sources.aboutToShow.connect(choices)
+
         def commit():
             prefs = QSettings("AgentRiskLayer", "ENKYRON")
             for (box, mode), (value, enabled) in values.items():
@@ -1356,6 +1383,8 @@ class SignatureButton(QToolButton):
         self.clicked.connect(self.insert)
         menu = QMenu(self)
         menu.addAction("Insert signature", self.insert)
+        self.saved = menu.addMenu("Insert saved signature")
+        menu.aboutToShow.connect(self._choices)
         menu.addAction("Remove signature", self.remove)
         menu.addAction("Edit signatures…", self.configure)
         self.setMenu(menu)
@@ -1383,7 +1412,17 @@ class SignatureButton(QToolButton):
             return len(prefix) - len(block), len(prefix)
         return None
 
-    def _replace(self, block):
+    def _choices(self):
+        self.saved.clear()
+        for box, address in MailSignatures.accounts.items():
+            for kind, title in MailSignatures.kinds.items():
+                if MailSignatures.profile(box, kind)[0]:
+                    action = self.saved.addAction(f"{address} · {title}")
+                    action.triggered.connect(
+                        lambda checked=False, box=box, kind=kind: self._insert_saved(box, kind))
+        self.saved.setEnabled(bool(self.saved.actions()))
+
+    def _replace(self, block, source=None):
         if self.editor.isReadOnly() or self.box not in MailSignatures.accounts:
             return False
         if not getattr(self.editor, "rich_enabled", True):
@@ -1411,7 +1450,7 @@ class SignatureButton(QToolButton):
         cursor.insertText(value, QTextCharFormat())
         if block and isinstance(self.editor, MailComposer) and self.editor.rich_enabled:
             offset = pos(start) + len(value) - len(block) + len(MailSignatures.divider)
-            self.editor.apply_runs(MailSignatures.styles(self.box, self.kind), offset)
+            self.editor.apply_runs(MailSignatures.styles(*(source or (self.box, self.kind))), offset)
         cursor.endEditBlock()
         cursor.setPosition(min(old, pos(start)))
         self.editor.setTextCursor(cursor)
@@ -1449,12 +1488,39 @@ class SignatureButton(QToolButton):
     def insert(self):
         if self.editor.isReadOnly() or self.box not in MailSignatures.accounts:
             return
-        text, _ = MailSignatures.profile(self.box, self.kind)
-        if not text:
-            self.configure()
-            text, _ = MailSignatures.profile(self.box, self.kind)
-        if text and not self._replace(MailSignatures.divider + text):
+        if not MailSignatures.profile(self.box, self.kind)[0]:
+            self._choices()
+            if self.saved.isEnabled():
+                self.saved.exec(self.mapToGlobal(QPoint(0, self.height())))
+                return
+            if not MailSignatures.configure(self, self.box, self.kind):
+                return
+        self._insert_saved(self.box, self.kind)
+
+    def _insert_saved(self, box, kind):
+        text, _ = MailSignatures.profile(box, kind)
+        if not text or self.editor.isReadOnly():
+            return
+        block = MailSignatures.divider + text
+        # Never overwrite a hand-edited signature. A complete replacement of
+        # the message (e.g. Select All then Paste) can remove the tracked block.
+        if self._range(block) and not self._range(self.block):
+            self.block = block
+        if self.block and not self._range(self.block):
+            previous = self.block.replace("￼", "").splitlines()
+            if not any(line.strip() and line.strip() in self.editor.toPlainText()
+                       for line in previous):
+                self.block = ""
+        if not self._replace(block, (box, kind)):
             QMessageBox.information(self, "Signature", "Check the existing signature before adding another.")
+            return
+        bounds = self._range(self.block)
+        if bounds:
+            cursor = self.editor.textCursor()
+            cursor.setPosition(len(self.editor.toPlainText()[:bounds[1]].encode("utf-16-le")) // 2)
+            self.editor.setTextCursor(cursor)
+            self.editor.ensureCursorVisible()
+            self.editor.setFocus()
 
     def remove(self):
         if self._range(self.block):

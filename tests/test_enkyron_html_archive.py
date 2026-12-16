@@ -20,6 +20,67 @@ def choose_menu_item(index):
 
 
 class ArchivedReader(unittest.TestCase):
+    def test_saved_logo_signature_in_support_reply_keeps_sender(self):
+        from desktop.enkyron_mail_workspace import MailComposer, MailSignatures, QSettings
+        import json
+        view, rows = self._hover_view()
+        self.addCleanup(view.hide_reply_editor)
+        profile = MailComposer()
+        profile.setPlainText("Founder")
+        profile.selectAll()
+        profile.toggle(1)
+        profile.moveCursor(profile.textCursor().MoveOperation.End)
+        profile.add_picture(True)
+        settings = QSettings("AgentRiskLayer", "ENKYRON")
+        key = "Mail/Signatures/direction/new/"
+        settings.setValue(key+'text', profile.toPlainText())
+        settings.setValue(key+'styles', json.dumps(profile.runs()))
+        settings.sync()
+        view.thread_list.setCurrentRow(1)
+        self.assertTrue(view.show_reply_editor('support', rows[1]['id'], 'team@example.org'))
+        body, button = view.reply_body, view.reply_signature
+        body.setPlainText('Hello 🐧\n\nBest regards,')
+        button._choices()
+        choices = button.saved.actions()
+        self.assertEqual(len(choices), 1)
+        self.assertIn('New messages', choices[0].text())
+        for _ in range(2):
+            choices[0].trigger()
+            self.assertEqual(body.toPlainText(), 'Hello 🐧\n\nBest regards,\n\n' + profile.toPlainText())
+            self.assertTrue(body.complete())
+            self.assertEqual(sum(x[2] == 'png' for x in body.runs()), 1)
+        self.assertEqual(button.box, 'support')
+        self.assertEqual(view.current_thread_mailbox, 'support')
+        self.assertEqual(MailSignatures.profile('support', 'reply'), ('', False))
+        button.remove()
+        self.assertEqual(body.toPlainText(), 'Hello 🐧\n\nBest regards,')
+
+    def test_copy_signature_only_to_selected_reply_profile(self):
+        from desktop.enkyron_mail_workspace import MailSignatures, QSettings
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QToolButton, QCheckBox, QPushButton
+        view, rows = self._hover_view()
+        prefs = QSettings('AgentRiskLayer', 'ENKYRON')
+        prefs.setValue('Mail/Signatures/direction/new/text', 'Saved signature')
+        prefs.sync()
+        def copy():
+            dialog = self.app.activeModalWidget()
+            try:
+                button = next(b for b in dialog.findChildren(QToolButton)
+                              if b.text() == 'Copy from saved signature…')
+                button.menu().aboutToShow.emit()
+                button.menu().actions()[0].trigger()
+                dialog.findChild(QCheckBox).setChecked(True)
+                next(b for b in dialog.findChildren(QPushButton) if b.text() == 'Save signatures').click()
+            finally:
+                if dialog.isVisible():
+                    dialog.reject()
+        QTimer.singleShot(0, copy)
+        self.assertTrue(MailSignatures.configure(view, 'support', 'reply'))
+        self.assertEqual(MailSignatures.profile('support', 'reply'), ('Saved signature', True))
+        self.assertEqual(MailSignatures.profile('support', 'new'), ('', False))
+        self.assertEqual(MailSignatures.profile('direction', 'new'), ('Saved signature', False))
+
     def test_reply_window_keeps_reader_and_controls_visible(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest

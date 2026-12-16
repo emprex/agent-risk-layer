@@ -5491,6 +5491,18 @@ class EnkyronWindow(QMainWindow):
                  "additional_cc":added_cc,"additional_bcc":added_bcc}
         if inbox.reply_body.runs():
             scope["styles"] = inbox.reply_body.runs()
+        file_key = getattr(self, "_m05_reply_file_key", None)
+        try:
+            if not file_key or self._m05_reply_ref != (ctx["mailbox"], ctx["thread_id"]):
+                raise ValueError("Reply attachment context changed.")
+            files = list_outgoing(file_key)
+            if files != getattr(inbox.m05_reply_file_label, "review_files", None):
+                raise ValueError("The displayed attachment list changed.")
+            file_summary = ", ".join(f"{f['filename']} ({f['size']} bytes)" for f in files)
+        except Exception as error:
+            QMessageBox.warning(inbox.reply_editor, "Check reply attachments", str(error)[:200])
+            return
+        inbox.reply_files.setEnabled(False)
         # Freeze the inline editor while the independent provider review runs.
         inbox.reply_send.setEnabled(False)
         inbox.reply_body.setReadOnly(True)
@@ -5501,6 +5513,7 @@ class EnkyronWindow(QMainWindow):
         def unlock():
             if self._reply_context is ctx and not inbox.reply_editor.isHidden():
                 inbox.reply_send.setEnabled(True)
+                inbox.reply_files.setEnabled(True)
                 inbox.reply_body.setReadOnly(False)
                 inbox.reply_cc.setReadOnly(False)
                 inbox.reply_bcc.setReadOnly(False)
@@ -5539,6 +5552,7 @@ class EnkyronWindow(QMainWindow):
                 + "To: " + ", ".join(data["to"]) + "\n"
                 + "CC: " + (", ".join(data["cc"]) or "(none)") + "\n"
                 + "BCC (private): " + (", ".join(data["bcc"]) or "(none)") + "\n"
+                + "Attachments: " + (file_summary or "(none)") + "\n"
                 + "Subject: " + scope["subject"] + "\n\n"
                 + "BODY — exact text\n" + scope["text"]
             )
@@ -5605,6 +5619,18 @@ class EnkyronWindow(QMainWindow):
                     unlock()
                     QMessageBox.warning(self, "Reply", "Formatting could not be saved. Nothing sent.")
                     return
+                try:
+                    if (self._reply_context is not ctx or file_key != self._m05_reply_file_key
+                            or list_outgoing(file_key) != files):
+                        raise ValueError("The reviewed attachments changed.")
+                    self._m05_reply_file_key = self._m05_outgoing_bind(file_key, record["id"])
+                    if list_outgoing(record["id"]) != files:
+                        raise ValueError("Could not verify saved attachments.")
+                except Exception as error:
+                    unlock()
+                    QMessageBox.warning(inbox.reply_editor, "Nothing sent",
+                                        "Check the saved draft. " + str(error)[:200])
+                    return
                 payload={"draft_id":record["id"],
                          "expected_revision":record["revision"],
                          "mailbox":scope["mailbox"],
@@ -5667,7 +5693,8 @@ class EnkyronWindow(QMainWindow):
         if not inbox.reply_body.complete():
             QMessageBox.warning(self, "Reply", "Check missing images or reduce formatting (4 images, 300 styles).")
             return
-        if (inbox.reply_body.runs() or inbox.reply_all_toggle.isChecked()
+        if (getattr(getattr(inbox, "m05_reply_file_label", None), "review_files", None)
+                or inbox.reply_body.runs() or inbox.reply_all_toggle.isChecked()
                 or inbox.reply_cc.text().strip()
                 or inbox.reply_bcc.text().strip()):
             self._m03j_send_reviewed_reply(ctx, inbox)
@@ -6276,6 +6303,7 @@ class EnkyronWindow(QMainWindow):
 
     def _m05_outgoing_show(self, key, label):
         files = list_outgoing(key)
+        label.review_files = files
         label.setText("Files ({}): {}".format(
             len(files),", ".join(x['filename'] for x in files))
             if files else "No files attached")
