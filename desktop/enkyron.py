@@ -1973,6 +1973,7 @@ class EnkyronWindow(QMainWindow):
             self.open_mail_save_to_dossier
         )
         self.mail_inbox.localMoveRequested.connect(self.move_local_mail)
+        self.mail_inbox.batchMoveRequested.connect(self.move_local_mail_batch)
         self.mail_inbox.localRecordMoveRequested.connect(self.move_saved_mail_record)
         self.mail_inbox.filedRecordMoveRequested.connect(self.move_filed_mail_record)
         self.mail_inbox.filedRecordOpenRequested.connect(self.open_filed_mail_record)
@@ -2587,12 +2588,13 @@ class EnkyronWindow(QMainWindow):
             else:
                 msg = "Email configured · Direction and Support"
             self.crm_mail_connection.setText(msg)
-            self.load_local_mail_metadata()
-            self.load_local_mail(self.mail_inbox.selected_mailbox)
             # Only a configured, readable provider Inbox may be polled.
             eligible = (self.mail_provider_ready and data.get("schema_ready") is True
                         and any(x.get("can_read") is True
                                 for x in permitted if isinstance(x, dict)))
+            self.mail_inbox.inbox_status = "Checking Resend…" if eligible else msg
+            self.load_local_mail_metadata()
+            self.load_local_mail(self.mail_inbox.selected_mailbox)
             if eligible:
                 self.mail_poll_timer.start()
                 self.poll_local_inbox()
@@ -2737,6 +2739,8 @@ class EnkyronWindow(QMainWindow):
         def complete(note="", refresh=False, reopened=False):
             self._mail_auto_running = False
             self.mail_inbox.refresh_button.setEnabled(self.mail_provider_ready)
+            if note:
+                self.mail_inbox.set_inbox_status(note)
             if note and self.mail_inbox.selected_folder == "inbox":
                 self.mail_inbox.connection_label.setText(note)
                 self.mail_inbox.connection_label.setVisible(True)
@@ -2838,6 +2842,8 @@ class EnkyronWindow(QMainWindow):
                 self._mail_sync_state = None
             self.load_local_mail_metadata()
             self.load_local_mail(self.mail_inbox.selected_mailbox)
+            if chosen == "all":
+                self.mail_inbox.set_inbox_status(message)
             self.mail_inbox.connection_label.setText(message)
             self.mail_inbox.connection_label.setVisible(bool(message))
 
@@ -2860,7 +2866,7 @@ class EnkyronWindow(QMainWindow):
                         stop("Resend header import paused. Saved mail is preserved; "
                              "press Send / Receive to retry.")
                         return
-                    state["partial"] = bool(data.get("partial"))
+                    state["partial"] = state["partial"] or bool(data.get("partial"))
                     state["cursors"] = data.get("continuation") or None
                     if data.get("more_pending"):
                         step()
@@ -2895,7 +2901,8 @@ class EnkyronWindow(QMainWindow):
                     stop("Saved local mail updated. Some Resend folders failed; "
                          "press Send / Receive again to retry them.", preserve=False)
                 else:
-                    stop("", preserve=False)
+                    stop("Send / Receive completed at " + datetime.now().astimezone().strftime("%H:%M"),
+                         preserve=False)
             self.bridge.call("mail-local-sync-bodies",
                              payload=payload, callback=cached)
         step()
@@ -2940,6 +2947,16 @@ class EnkyronWindow(QMainWindow):
             self.load_local_mail_metadata()
         self.bridge.call("mail-local-folder-create",
             payload={"name":name},callback=received)
+
+    def move_local_mail_batch(self, moves):
+        view = self.mail_inbox
+        def received(data, error):
+            note = view.finish_batch(moves, None if error else data)
+            self.load_local_mail_metadata()
+            self.load_local_mail(view.selected_mailbox, page=0)
+            view.connection_label.setText(note)
+            view.connection_label.show()
+        self.bridge.call("mail-local-move", payload={"moves":moves}, callback=received)
 
     def move_local_mail(self, mailbox, thread_id, folder):
         # Local-only operation; never changes the Resend Inbox or sends an email.

@@ -49,7 +49,9 @@ width and on a second display. Work windows must move and resize independently.
 - [x] Filter unread, starred and attachment references before pagination in saved conversations. Verify sender mailbox isolation for attachment matches.
 - [x] Exercise persistent commands, explicit From/To/Subject/Body searches, and F8 expansion and restore with fixtures.
 - [x] Test toolbar signals for read state, stars, separate window and Reply all. Keep unsent text when updating the star.
-- [ ] Check all-mail search and sorting. Complete date filters and search beyond cached text. Verify bulk selection, undo and duplicate handling.
+- [ ] Check all-mail search and sorting. Complete date filters and search beyond cached text. Verify duplicate handling.
+- [x] Select visible local conversations (up to 50), confirm Spam or Trash, move atomically and undo the last batch in the same session. Reject undo if a row changed. Exercise with Qt and database fixtures.
+- [ ] On Debian, check Select → Select page → Archive → Move selected → Undo. Confirm unread counts, automatic refresh, and empty Inbox status after a failed receive.
 - [ ] Distinguish local filing from provider actions. Verify sender blocking, reversible rules, safe unsubscribe and false-positive recovery separately. Moving mail locally does not stop delivery.
 
 ### 3. Write, send and follow up

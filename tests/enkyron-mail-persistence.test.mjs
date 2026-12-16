@@ -130,4 +130,37 @@ test('Mail survives sync and reopening with its filing and read status', async t
   assert.equal(row.unread,true);
   assert.equal(row.flagged,true);
   assert.equal(row.id,thread_id);
+  // One operation, two mailboxes, and no read side effect.
+  await db.exec(`CREATE TABLE enkyron_local_mail_access(workspace_key text, mailbox_key text, role text, can_read boolean);
+    INSERT INTO enkyron_local_mail_access VALUES
+    ('local:demo','direction','organization_owner_l5',true),
+    ('local:demo','support','organization_owner_l5',true);`);
+  const first=randomUUID(), second=randomUUID();
+  await db.query(`INSERT INTO enkyron_mail_local_threads
+      (workspace_key,mailbox_key,thread_id,folder_key,subject,unread) VALUES
+      ('local:demo','direction',$1,'inbox','One',true),
+      ('local:demo','support',$2,'spam','Two',true)`,[first,second]);
+  const moves=[{mailbox:'direction',thread_id:first,source:'inbox',folder:'archive'},
+               {mailbox:'support',thread_id:second,source:'spam',folder:'archive'}];
+  const batch=moves=>mail.moveLocalThread(pool,'demo',{moves});
+  const state=async()=> (await db.query(
+    'SELECT folder_key,unread FROM enkyron_mail_local_threads WHERE thread_id IN ($1,$2) ORDER BY mailbox_key',
+    [first,second])).rows.map(x=>[x.folder_key,x.unread]);
+  const original=[['inbox',true],['spam',true]];
+  await assert.rejects(batch([moves[0],moves[0]]),/Invalid batch/);
+  await assert.rejects(batch(Array(51).fill(moves[0])),/1 to 50/);
+  await assert.rejects(batch([{...moves[0],folder:'hidden'}]),/Unsupported/);
+  await assert.rejects(mail.moveLocalThread(pool,'other',{moves}),/permission/);
+  await assert.rejects(batch([moves[0],{...moves[1],source:'inbox'}]),/changed/);
+  assert.deepEqual(await state(),original);
+  const batchResult=await batch(moves);
+  assert.equal(batchResult.count,2);
+  assert.equal(batchResult.provider_unchanged,true);
+  assert.deepEqual(await state(),[['archive',true],['archive',true]]);
+  await batch(batchResult.undo);
+  assert.deepEqual(await state(),original);
+  await batch(moves);
+  await assert.rejects(batch(batchResult.undo),/changed/);
+  assert.deepEqual(await state(),[['archive',true],['archive',true]]);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM enkyron_mail_local_events WHERE detail->>'batch'='true'")).rows[0].n,6);
 });

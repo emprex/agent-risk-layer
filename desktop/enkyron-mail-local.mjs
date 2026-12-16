@@ -662,7 +662,60 @@ export async function fetchAndCacheThread(pool,actor,input,{
     next_after:response.has_more===true?last:null,
     cached_page_messages:items.length,...changes};
 }
+// One page of explicit local conversations. Never interpret a search, wildcard,
+// provider folder or saved draft as a list of write targets.
+function batchFolder(value){
+  const folder=requireFolderKey(value);
+  if(!PROVIDER.includes(folder) && !folder.startsWith('user_'))
+    throw Error('Unsupported batch folder');
+  return folder;
+}
+
+async function moveLocalBatch(pool,actor,moves){
+  const key=scope(actor);
+  if(!Array.isArray(moves)||!moves.length||moves.length>50)
+    throw Error('Select 1 to 50 conversations');
+  const ids=new Set(), folders=new Set(), mailboxes=new Set();
+  const ordered=moves.map(item=>{
+    const {mailbox,thread}=checkTarget(item);
+    const source=batchFolder(item.source), target=batchFolder(item.folder);
+    const id=mailbox+'/'+thread;
+    if(ids.has(id)||source===target)throw Error('Invalid batch selection');
+    if(item.version!==undefined &&
+       (typeof item.version!=='string'||!/^\d{1,10}$/.test(item.version)))
+      throw Error('Invalid batch version');
+    ids.add(id);
+    mailboxes.add(mailbox);
+    for(const name of [source,target])if(name.startsWith('user_'))folders.add(name);
+    return {mailbox,thread,source,target,id,version:item.version};
+  }).sort((a,b)=>a.id.localeCompare(b.id));
+  return withTransaction(pool,async c=>{
+    for(const box of [...mailboxes].sort())await ensureMailReadAccess(c,key,box);
+    for(const folder of [...folders].sort()){
+      const result=await c.query(
+        'SELECT folder_key FROM enkyron_mail_local_folders WHERE workspace_key=$1 AND folder_key=$2 FOR SHARE',
+        [key,folder]);
+      if(!result.rows.length)throw Error('Local Mail folder not found');
+    }
+    const undo=[];
+    for(const {mailbox,thread,source,target,version} of ordered){
+      // Refuse stale moves. An undo also checks the exact row version written
+      // by the original transaction, even after a round trip to the same folder.
+      const {rows}=await c.query(
+        'UPDATE enkyron_mail_local_threads SET folder_key=$5 '+
+        'WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3 AND folder_key=$4 '+
+        'AND ($6::text IS NULL OR xmin::text=$6) RETURNING xmin::text AS version',
+        [key,mailbox,thread,source,target,version??null]);
+      if(rows.length!==1)throw Error('Conversation changed. Refresh local Mail.');
+      await audit(c,key,actor,'thread_moved',{source,target,batch:true},mailbox,thread);
+      undo.push({mailbox,thread_id:thread,source:target,folder:source,version:rows[0].version});
+    }
+    return {moved:true,count:undo.length,undo,provider_unchanged:true};
+  });
+}
+
 export async function moveLocalThread(pool,actor,input){
+  if(input && Object.hasOwn(input,'moves'))return moveLocalBatch(pool,actor,input.moves);
   const key=scope(actor),{mailbox,thread}=checkTarget(input);
   const target=requireFolderKey(input?.folder);
   return withTransaction(pool,async c=>{

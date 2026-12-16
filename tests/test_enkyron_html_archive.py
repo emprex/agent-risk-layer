@@ -187,3 +187,45 @@ class ArchivedReader(unittest.TestCase):
         view._clear_threads('New mailbox')
         self.assertTrue(view.folder_pane.isVisible())
         self.assertFalse(view.trash_action.isEnabled())
+
+    def test_select_page_confirm_and_undo_without_reading(self):
+        from PySide6.QtWidgets import QMessageBox
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        keys = ('direction', 'support')
+        view.set_owner_mailboxes({'mailboxes': [
+            dict(key=k, address=k+'@example.org') for k in keys]})
+        view.set_local_mode()
+        view.show()
+        app.processEvents()
+        rows = [dict(id=f'00000000-0000-0000-0000-{i:012d}', mailbox=k,
+                     subject='Example', unread=True, folder_key='inbox')
+                for i, k in enumerate(keys, 1)]
+        batches, reads = [], []
+        view.batchMoveRequested.connect(batches.append)
+        view.threadRequested.connect(lambda *args: reads.append(args))
+        view.show_threads('all', rows, folder='inbox')
+        view.select_batch.click()
+        view.batch_all.click()
+        self.assertFalse(view.show_threads('all', [], preserve_reader=True))
+        for folder in ('trash', 'spam'):
+            view.batch_folder.setCurrentIndex(view.batch_folder.findData(folder))
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as ask:
+                view.batch_apply.click()
+                ask.assert_called_once()
+        self.assertEqual(batches, [])
+        view.batch_folder.setCurrentIndex(view.batch_folder.findData('archive'))
+        view.batch_apply.click()
+        self.assertEqual(reads, [])
+        self.assertCountEqual(batches[0], [dict(mailbox=r['mailbox'], thread_id=r['id'],
+                              source='inbox', folder='archive') for r in rows])
+        undo = [dict(m, source='archive', folder='inbox', version='42') for m in batches[0]]
+        view.finish_batch(batches[0], dict(moved=True, count=2, undo=undo))
+        view.show_threads('all', [], folder='inbox')
+        view.set_inbox_status('Sync paused')
+        self.assertEqual(view.empty_explanation.text(), 'Sync paused')
+        view.undo_batch.click()
+        self.assertEqual(batches[1], undo)
+        view.finish_batch(batches[1], dict(moved=True, count=2, undo=batches[0]))
+        self.assertTrue(view.undo_batch.isHidden())
