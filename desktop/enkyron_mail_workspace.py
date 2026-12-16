@@ -51,11 +51,16 @@ def _sender_badge(sender):
 class ConversationDelegate(QStyledItemDelegate):
     """Paint compact rows without changing searchable text, selection or drag data."""
     role = Qt.ItemDataRole.UserRole + 10
+    preview_lines = 1
+    show_initials = True
+
+    def rows(self, index):
+        return 3 + (self.preview_lines if index.data(self.role + 4) else 0)
 
     def sizeHint(self, option, index):
         if not index.data(self.role):
             return super().sizeHint(option, index)
-        return QSize(100, max(78, 3 * (option.fontMetrics.height() + 2) + 18))
+        return QSize(100, max(78, self.rows(index) * (option.fontMetrics.height() + 2) + 18))
 
     def paint(self, painter, option, index):
         fields = index.data(self.role)
@@ -81,7 +86,8 @@ class ConversationDelegate(QStyledItemDelegate):
                 painter.setPen(QColor("#579aa9"))
                 painter.drawRect(r.adjusted(0, 0, -1, -1))
             x, end = r.left()+12, r.right()-10
-            line = (r.height()-16)//3
+            lines = self.rows(index)
+            line = (r.height()-16)//lines
             y = r.top()+8
             def draw(text, left, right, top, color, bold=False, small=False, center=False):
                 font = QFont(option.font)
@@ -95,7 +101,7 @@ class ConversationDelegate(QStyledItemDelegate):
                 painter.drawText(QRect(left, top, width, line),
                                  Qt.AlignmentFlag.AlignCenter if center else Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                                  value)
-            if r.width() >= 285:
+            if self.show_initials and r.width() >= 285:
                 initials, bg, fg = _sender_badge(sender)
                 center = y + line
                 painter.setBrush(QColor(bg))
@@ -113,14 +119,42 @@ class ConversationDelegate(QStyledItemDelegate):
             right = r.right()-10
             draw(sender, x, end, y, "#142f46", True)
             draw(subject, x, right, y+line, "#175ca1" if unread else "#274257", unread)
+            if lines > 3:
+                preview = index.data(self.role + 4)
+                if lines == 5:
+                    from PySide6.QtGui import QTextLayout, QTextOption
+                    font = QFont(option.font)
+                    font.setBold(False)
+                    font.setPixelSize(max(11, option.fontMetrics.height()-5))
+                    layout = QTextLayout(preview, font)
+                    wrap = QTextOption()
+                    wrap.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+                    layout.setTextOption(wrap)
+                    layout.beginLayout()
+                    first = layout.createLine()
+                    first.setLineWidth(max(1, right-x))
+                    cut = first.textLength()
+                    layout.endLayout()
+                    # Qt counts UTF-16 units, including both halves of an emoji.
+                    raw = preview.encode("utf-16-le")
+                    draw(raw[:2*cut].decode("utf-16-le"), x, right, y+2*line, "#506678", small=True)
+                    preview = raw[2*cut:].decode("utf-16-le")
+                draw(preview, x, right, y+(lines-2)*line, "#506678", small=True)
+            foot = y+(lines-1)*line
             icon = index.data(Qt.ItemDataRole.DecorationRole)
             if isinstance(icon, QIcon) and not icon.isNull():
-                icon.paint(painter, QRect(x, y+2*line+(line-12)//2, 12, 12))
+                icon.paint(painter, QRect(x, foot+(line-12)//2, 12, 12))
                 x += 17
             tone = index.data(self.role + 3) or "#4b6577"
-            draw("  ·  ".join(t for t in (tags, detail) if t), x, right, y+2*line, tone, small=True)
+            draw("  ·  ".join(t for t in (tags, detail) if t), x, right, foot, tone, small=True)
         finally:
             painter.restore()
+
+
+def _conversation_preview(entry, record):
+    text = record.get("preview")
+    if isinstance(text, str):
+        entry.setData(ConversationDelegate.role + 4, " ".join(text[:240].split()))
 
 
 def _conversation_fields(entry, sender, subject, date, detail, tags=""):
@@ -1691,7 +1725,8 @@ class MailInboxView(QWidget):
         self.thread_list.setAccessibleName("Conversations in selected mailbox")
         self.thread_list.setWordWrap(True)
         self.thread_list.setMouseTracking(True)
-        self.thread_list.setItemDelegate(ConversationDelegate(self.thread_list))
+        self.conversation_delegate = ConversationDelegate(self.thread_list)
+        self.thread_list.setItemDelegate(self.conversation_delegate)
         self.thread_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.thread_list.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -2123,6 +2158,17 @@ class MailInboxView(QWidget):
         self.reading_position.addItems(["Right", "Bottom"])
         self.reading_position.currentIndexChanged.connect(self._position_reader)
         view.addWidget(self.reading_position)
+        self.show_initials = QCheckBox("Initials")
+        self.show_initials.setChecked(True)
+        self.show_initials.toggled.connect(self._conversation_layout)
+        view.addWidget(self.show_initials)
+        self.preview_lines = QComboBox()
+        self.preview_lines.setAccessibleName("Message preview lines")
+        self.preview_lines.addItems(["No preview", "1 line", "2 lines"])
+        self.preview_lines.setCurrentIndex(1)
+        self.preview_lines.currentIndexChanged.connect(self._conversation_layout)
+        view.addWidget(QLabel("Preview"))
+        view.addWidget(self.preview_lines)
         action(view, "Reset layout", self._reset_layout)
         view.addStretch()
         self.ribbon_tabs.currentChanged.connect(self._ribbon_page)
@@ -2209,10 +2255,18 @@ class MailInboxView(QWidget):
         self.reading_split.setOrientation(Qt.Orientation.Vertical if index else Qt.Orientation.Horizontal)
         self.reading_split.setSizes([220, 420] if index else [380, 700])
 
+    def _conversation_layout(self, *_):
+        self.conversation_delegate.preview_lines = self.preview_lines.currentIndex()
+        self.conversation_delegate.show_initials = self.show_initials.isChecked()
+        self.thread_list.doItemsLayout()
+        self.thread_list.viewport().update()
+
     def _reset_layout(self):
         self._restore_panes()
         self.collapse.setChecked(False)
         self.show_folders.setChecked(True)
+        self.show_initials.setChecked(True)
+        self.preview_lines.setCurrentIndex(1)
         self.reading_position.setCurrentIndex(0)
         self._position_reader(0)
         self.splitter.setSizes([195, 1080])
@@ -2353,6 +2407,10 @@ class MailInboxView(QWidget):
 
     def _restore_layout(self):
         prefs = self.preferences
+        self.show_initials.setChecked(prefs.value("initials", True, type=bool))
+        self.preview_lines.setCurrentIndex(max(0, min(2, prefs.value("previewLines", 1, type=int))))
+        self.show_initials.toggled.connect(lambda v: prefs.setValue("initials", v))
+        self.preview_lines.currentIndexChanged.connect(lambda i: prefs.setValue("previewLines", i))
         self.show_folders.setChecked(prefs.value("folders", True, type=bool))
         self.reading_position.setCurrentIndex(int(prefs.value("bottom", False, type=bool)))
         self.collapse.setChecked(prefs.value("collapsed", False, type=bool))
@@ -3766,6 +3824,7 @@ class MailInboxView(QWidget):
                 account = source.title() if mailbox == "all" else str(self._mailboxes[source])
                 if self._local_search_query:
                     account += " · " + str(item.get("folder_key") or folder)
+                _conversation_preview(entry, item)
                 entry.setData(ConversationDelegate.role + 1, unread)
                 entry.setData(ConversationDelegate.role + 2, item.get("flagged") is True)
                 _conversation_fields(entry, _safe_sender_label(full_sender) or "Unknown sender",
@@ -3845,6 +3904,7 @@ class MailInboxView(QWidget):
             if date:
                 label += " · " + date
             item = QListWidgetItem(label)
+            _conversation_preview(item, record)
             _conversation_fields(item, recipient, subject, date, state)
             if kind == "sent":
                 item.setData(ConversationDelegate.role + 3, self._sent_status(record)[1])
@@ -3869,6 +3929,7 @@ class MailInboxView(QWidget):
                 if date:
                     label += " · " + date
                 item = QListWidgetItem(label)
+                _conversation_preview(item, record)
                 _conversation_fields(item, sender or "Unknown sender", subject, date, "Awaiting reply")
                 item.setData(Qt.ItemDataRole.UserRole, (account, thread))
                 item.setData(Qt.ItemDataRole.UserRole + 1, "sent")

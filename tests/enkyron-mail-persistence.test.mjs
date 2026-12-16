@@ -135,6 +135,30 @@ test('Mail survives sync and reopening with its filing and read status', async t
     INSERT INTO enkyron_local_mail_access VALUES
     ('local:demo','direction','organization_owner_l5',true),
     ('local:demo','support','organization_owner_l5',true);`);
+  {
+    const listing = await call('localMailList',{folder:filed});
+    const snippets = (who=actor) => mail.withMailExcerpts(pool,who,'mail-local-list',listing);
+    assert.equal((await snippets()).items[0].preview,'New reply');
+    assert.equal((await snippets('other')).items[0].preview,undefined);
+    assert.equal((await call('localMailList',{folder:filed})).items[0].unread,true);
+    await db.exec('CREATE TABLE enkyron_crm_mail_drafts(workspace_key text,mailbox_key text,id uuid,body_text text)');
+    const draft = randomUUID();
+    await db.query("INSERT INTO enkyron_crm_mail_drafts VALUES ('local:demo','support',$1,$2)",
+      [draft,'Hello\n\nthere '+ 'x'.repeat(400)]);
+    const sentList = {items:[{mailbox_key:'support',draft_id:draft}],conversations:listing.items};
+    const sentResult = await mail.withMailExcerpts(pool,actor,'mail-sent',sentList);
+    assert.match(sentResult.items[0].preview,/^Hello there x/);
+    assert.ok(sentResult.items[0].preview.length<=240);
+    assert.equal(sentResult.conversations[0].preview,'New reply');
+    const drafts = {items:[{id:draft,mailbox_key:'support'},{id:draft,mailbox_key:'direction'}]};
+    const result = await mail.withMailExcerpts(pool,actor,'mail-unsent-drafts',drafts);
+    assert.equal(result.items[0].preview,sentResult.items[0].preview);
+    assert.equal(result.items[1].preview,undefined);
+    await db.exec("UPDATE enkyron_local_mail_access SET can_read=false WHERE mailbox_key='support'");
+    assert.equal((await snippets()).items[0].preview,undefined);
+    await db.exec("UPDATE enkyron_local_mail_access SET can_read=true WHERE mailbox_key='support'");
+    await db.exec('DROP TABLE enkyron_crm_mail_drafts');
+  }
   const first=randomUUID(), second=randomUUID();
   await db.query(`INSERT INTO enkyron_mail_local_threads
       (workspace_key,mailbox_key,thread_id,folder_key,subject,unread) VALUES

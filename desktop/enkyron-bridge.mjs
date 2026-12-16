@@ -48,7 +48,7 @@ import {readPersonalProfile,recordPersonalProfile,validatePersonalProfile} from 
 import {ownerMailAccessCard} from './enkyron-owner-mail-access.mjs';
 import {explainLocalError} from './enkyron-db-errors.mjs';
 import {explainMailOperationError} from './enkyron-mail-errors.mjs';
-import {runInboxRule,ruleHistory,localMailFolders,createLocalMailFolder,renameLocalMailFolder,deleteEmptyLocalMailFolder,localMailList,syncMailHeaders,
+import {withMailExcerpts,runInboxRule,ruleHistory,localMailFolders,createLocalMailFolder,renameLocalMailFolder,deleteEmptyLocalMailFolder,localMailList,syncMailHeaders,
   localMailMessages,fetchAndCacheThread,syncLocalMailBodies,moveLocalThread,localMailLabels,
   createLocalLabel,labelLocalThread,flagLocalThread,setLocalThreadRead,
   localMailCompanyLink,linkLocalMailCompany} from './enkyron-mail-local.mjs';
@@ -716,6 +716,9 @@ async function main() {
       command === 'ticket-triage-save' ? await recordTicketTriage(pool, payload, os.userInfo().username) :
       command === 'ticket-action-save' ? await recordTicketAction(pool, payload, os.userInfo().username) :
       await saveNote(pool, payload);
+    if (["mail-local-list","mail-sent","mail-unsent-drafts"].includes(command)) {
+      result = await withMailExcerpts(pool,os.userInfo().username,command,result);
+    }
     if (["mail-thread-conversation","mail-local-messages","mail-local-fetch"].includes(command)) {
       result = await prepareMailReader(pool,os.userInfo().username,result,
         command === 'mail-local-messages' && payload?.include_images === true);

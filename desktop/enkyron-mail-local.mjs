@@ -127,6 +127,50 @@ export async function deleteEmptyLocalMailFolder(pool,actor,input){
   });
 }
 
+// Bounded, local, plain-text only. No read-state changes or provider requests.
+export async function withMailExcerpts(pool, actor, command, result) {
+  const key = scope(actor);
+  async function add(rows, kind) {
+    if (!Array.isArray(rows) || !rows.length) return rows;
+    const threads = kind === 'threads';
+    const box = row => threads ? row.mailbox : row.mailbox_key;
+    const id = row => kind === 'sent' ? row.draft_id : row.id;
+    const selected = rows.slice(0,200).filter(r => r && MAILBOXES.includes(box(r)) && UUID.test(id(r)));
+    if (!selected.length) return rows;
+    const lookup = threads
+      ? 'SELECT CASE WHEN NOT m.html_only THEN left(m.body_text,240) END AS excerpt '+
+        'FROM enkyron_mail_local_messages m WHERE m.workspace_key=$1 AND m.mailbox_key=k.box AND m.thread_id=k.id '+
+        'ORDER BY m.created_at DESC NULLS LAST, m.message_id DESC LIMIT 1'
+      : 'SELECT left(d.body_text,240) AS excerpt FROM enkyron_crm_mail_drafts d '+
+        'WHERE d.workspace_key=$1 AND d.mailbox_key=k.box AND d.id=k.id';
+    try {
+      const found = await pool.query(
+        'SELECT k.box,k.id,p.excerpt FROM unnest($2::text[], $3::uuid[]) AS k(box,id) '+
+        'CROSS JOIN LATERAL ('+lookup+') p WHERE EXISTS (SELECT 1 FROM enkyron_local_mail_access a '+
+        'WHERE a.workspace_key=$1 AND a.mailbox_key=k.box '+
+        "AND a.role='organization_owner_l5' AND a.can_read IS TRUE)",
+        [key,selected.map(box),selected.map(id)]);
+      const snippets = new Map(found.rows.map(r => [r.box + ':' + r.id,
+        String(r.excerpt || '').replaceAll('\uFFFC','[Image]')
+          .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/gu,' ').trim()]));
+      return rows.map(row => {
+        const preview = row && snippets.get(box(row)+':'+id(row));
+        return preview ? {...row,preview} : row;
+      });
+    } catch (error) {
+      if (['42P01','42703','42501'].includes(error.code)) return rows;
+      throw error;
+    }
+  }
+  if (!result?.items) return result;
+  const kind = {'mail-local-list':'threads','mail-sent':'sent','mail-unsent-drafts':'drafts'}[command];
+  if (!kind) return result;
+  const items = await add(result.items,kind);
+  if (kind === 'sent' && result.conversations)
+    return {...result,items,conversations:await add(result.conversations,'threads')};
+  return {...result,items};
+}
+
 export async function localMailList(pool,actor,input={}){
   const key=scope(actor),folder=requireFolderKey(input.folder||'inbox');
   const mailbox=input.mailbox||'all';
