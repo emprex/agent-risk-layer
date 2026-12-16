@@ -4001,8 +4001,10 @@ class EnkyronWindow(QMainWindow):
 
         reload_files = None
         if destination_kind == "ticket" and (self.current_ticket or {}).get("id") == destination_id:
+            header.hide()
+            dialog.setWindowTitle("ENKYRON · Ticket documents")
             reload_files = ticket_files.file_panel(self, dialog, layout, self.current_ticket)
-            dialog.resize(800, 620)
+            dialog.resize(800, 480)
         documents = QPlainTextEdit(dialog)
         documents.setReadOnly(True)
         documents.setPlainText("Loading document references…")
@@ -4021,6 +4023,7 @@ class EnkyronWindow(QMainWindow):
 
         def refresh_documents():
             if reload_files:
+                documents.setMaximumHeight(16777215)
                 reload_files()
             state["sequence"] += 1
             sequence = state["sequence"]
@@ -4063,6 +4066,8 @@ class EnkyronWindow(QMainWindow):
                     return
 
                 if not items:
+                    if reload_files:
+                        documents.setMaximumHeight(96)
                     documents.setPlainText(
                         "No documents linked from Mail yet.\n\n"
                         "Use Save to dossier… from Mail to create "
@@ -23333,6 +23338,7 @@ class EnkyronWindow(QMainWindow):
             self.batch_review_detached_window.close()
         self.ticket_views.setCurrentIndex(1)
         self.current_id = ticket_id
+        self.ticket_documents_button.setText("Documents…")
         self.current_ticket = None
         self.assessment_guide.reset()
         self.ticket_related_mail.setEnabled(True)
@@ -23425,6 +23431,7 @@ class EnkyronWindow(QMainWindow):
                 return
             ticket = data["ticket"]
             self.current_ticket = ticket
+            ticket_files.refresh_count(self, ticket_id)
             self.ticket_local_operator = data.get("local_operator")
             linked_assessment = (
                 ticket.get("target_kind") == "git"
