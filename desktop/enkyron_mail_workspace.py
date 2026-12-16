@@ -48,21 +48,68 @@ def _sender_badge(sender):
     return initials[:2], *palette[sum(map(ord, name.casefold())) % len(palette)]
 
 
+_SECTION = Qt.ItemDataRole.UserRole + 20
+_MAIL_TIME = _SECTION + 1
+_LIST_ORDER = _SECTION + 2
+
+
+def _date_section(stamp, today):
+    """Local calendar days, Monday-based weeks, independent of DST."""
+    if stamp is None:
+        return "No date"
+    day = datetime.fromtimestamp(stamp).date()
+    age = (today - day).days
+    if age < 0:
+        return "Future"
+    if age == 0:
+        return "Today"
+    if age == 1:
+        return "Yesterday"
+    if age <= today.weekday():
+        return "This week"
+    if age <= today.weekday() + 7:
+        return "Last week"
+    return "Older"
+
+
 class ConversationDelegate(QStyledItemDelegate):
     """Paint compact rows without changing searchable text, selection or drag data."""
     role = Qt.ItemDataRole.UserRole + 10
     preview_lines = 1
     show_initials = True
+    compact = False
 
     def rows(self, index):
+        if self.compact:
+            return 3
         return 3 + (self.preview_lines if index.data(self.role + 4) else 0)
 
     def sizeHint(self, option, index):
+        if index.data(_SECTION):
+            return QSize(100, max(30, option.fontMetrics.height() + 12))
+        if self.compact and index.data(self.role):
+            return QSize(100, 3 * option.fontMetrics.height() + 16)
         if not index.data(self.role):
             return super().sizeHint(option, index)
         return QSize(100, max(78, self.rows(index) * (option.fontMetrics.height() + 2) + 18))
 
     def paint(self, painter, option, index):
+        if index.data(_SECTION):
+            painter.save()
+            try:
+                r = option.rect
+                painter.fillRect(r, QColor("#e5f1f4"))
+                painter.setPen(QColor("#145b6d"))
+                font = QFont(option.font)
+                font.setBold(True)
+                painter.setFont(font)
+                title, count = index.data().split("\t")
+                painter.drawText(r.adjusted(10, 0, -40, 0), Qt.AlignmentFlag.AlignVCenter, title)
+                painter.drawText(r.adjusted(0, 0, -12, 0),
+                                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, count)
+            finally:
+                painter.restore()
+            return
         fields = index.data(self.role)
         if not fields:
             return super().paint(painter, option, index)
@@ -362,8 +409,28 @@ class MailThreadList(QListWidget):
 
     selectionGesture = Signal(bool)
     selectPage = Signal()
+    sectionClicked = Signal(str)
+
+    def section_at(self, event):
+        return self.indexAt(event.position().toPoint()).data(_SECTION)
+
+    def mouseDoubleClickEvent(self, event):
+        if not self.section_at(event):
+            super().mouseDoubleClickEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        pressed = getattr(self, "_pressed_section", None)
+        self._pressed_section = None
+        if pressed:
+            if event.button() == Qt.MouseButton.LeftButton and self.section_at(event) == pressed:
+                self.sectionClicked.emit(pressed)
+            return
+        super().mouseReleaseEvent(event)
 
     def mousePressEvent(self, event):
+        self._pressed_section = self.section_at(event)
+        if self._pressed_section:
+            return
         if (self.selectionMode() == self.SelectionMode.ExtendedSelection
                 and event.button() == Qt.MouseButton.LeftButton):
             self.selectionGesture.emit(bool(event.modifiers() & (
@@ -1939,6 +2006,32 @@ class MailInboxView(QWidget):
         order_tools = QHBoxLayout()
         order_tools.addWidget(self.mail_sort, 1)
         self.order_tools = order_tools
+        self.list_layout = QToolButton()
+        self.list_layout.setText("Layout")
+        self.list_layout.setStyleSheet("QToolButton {padding:3px 14px 3px 7px; background:white;"
+                                       "border:1px solid #cbd9e2; border-radius:4px; color:#19465b;}"
+                                       "QToolButton:hover {background:#e5f1f4;}"
+                                       "QToolButton::menu-indicator {subcontrol-position:right center;right:3px;}")
+        self.list_layout.setAccessibleName("Conversation list layout")
+        self.list_layout.setToolTip("Group this page by date or switch to compact view")
+        self.list_layout.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        layout_menu = QMenu(self.list_layout)
+        self.list_layout.setMenu(layout_menu)
+        self.by_date = layout_menu.addAction("Group by date")
+        self.by_date.setCheckable(True)
+        self.by_date.toggled.connect(self._change_sections)
+        self.compact_list = layout_menu.addAction("Compact view")
+        self.compact_list.setCheckable(True)
+        self.compact_list.setToolTip("Hide previews and reduce row height")
+        self.compact_list.toggled.connect(self._conversation_layout)
+        layout_menu.addSeparator()
+        self.expand_dates = layout_menu.addAction("Expand all dates")
+        self.expand_dates.setEnabled(False)
+        self.expand_dates.triggered.connect(self._expand_dates)
+        self._folded_dates = set()
+        self._section_day = datetime.now().date()
+        self.list_layout.hide()
+        order_tools.addWidget(self.list_layout)
         self._grouping = False
         self.undo_batch = QToolButton()
         self.undo_batch.setText("Undo")
@@ -1971,6 +2064,7 @@ class MailInboxView(QWidget):
             "QListWidget::item:hover { background: #f0f6fa; }"
         )
         self.thread_list.currentItemChanged.connect(self._selected)
+        self.thread_list.sectionClicked.connect(self._toggle_section)
         self.thread_list.selectionGesture.connect(self._batch_mode)
         self.thread_list.selectPage.connect(self._select_visible)
         self.thread_list.itemSelectionChanged.connect(self._batch_count)
@@ -2522,6 +2616,9 @@ class MailInboxView(QWidget):
         self.reading_split.setSizes([220, 420] if index else [380, 700])
 
     def _conversation_layout(self, *_):
+        self.hover_actions.hide()
+        self.conversation_delegate.compact = self.compact_list.isChecked()
+        self.preview_lines.setEnabled(not self.conversation_delegate.compact)
         self.conversation_delegate.preview_lines = self.preview_lines.currentIndex()
         self.conversation_delegate.show_initials = self.show_initials.isChecked()
         self.thread_list.doItemsLayout()
@@ -2531,6 +2628,8 @@ class MailInboxView(QWidget):
         self._restore_panes()
         self.collapse.setChecked(False)
         self.show_folders.setChecked(True)
+        self.by_date.setChecked(False)
+        self.compact_list.setChecked(False)
         self.show_initials.setChecked(True)
         self.preview_lines.setCurrentIndex(1)
         self.reading_position.setCurrentIndex(0)
@@ -2589,6 +2688,7 @@ class MailInboxView(QWidget):
         self.search.setPlaceholderText("Search all saved mail · press Enter")
         self.search.setAccessibleName("Search saved mail in NEMORYTH; press Enter")
         self.mail_sort.show()
+        self.list_layout.show()
         self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.quick_filter.show()
         self.search_scope.show()
@@ -2682,6 +2782,10 @@ class MailInboxView(QWidget):
 
     def _restore_layout(self):
         prefs = self.preferences
+        self.by_date.setChecked(prefs.value("groupByDate", False, type=bool))
+        self.compact_list.setChecked(prefs.value("compactList", False, type=bool))
+        self.by_date.toggled.connect(lambda v: prefs.setValue("groupByDate", v))
+        self.compact_list.toggled.connect(lambda v: prefs.setValue("compactList", v))
         self.show_initials.setChecked(prefs.value("initials", True, type=bool))
         self.preview_lines.setCurrentIndex(max(0, min(2, prefs.value("previewLines", 1, type=int))))
         self.show_initials.toggled.connect(lambda v: prefs.setValue("initials", v))
@@ -3777,6 +3881,7 @@ class MailInboxView(QWidget):
             return
         self.hover_actions.hide()
         self._grouping = active
+        self.list_layout.setEnabled(not active)
         self.selection_count.clear()
         if active:
             self._selected(None, self.thread_list.currentItem())
@@ -4129,6 +4234,8 @@ class MailInboxView(QWidget):
                 font = QFont(entry.font())
                 font.setBold(True)
                 entry.setFont(font)
+            entry.setData(_MAIL_TIME, self._mail_time({"sort_at": item.get("sort_at"),
+                                                        "last_message_at": item.get("last_message_at")})[0])
             self.thread_list.addItem(entry)
         if live and selected_ref:
             for i in range(self.thread_list.count()):
@@ -4153,7 +4260,7 @@ class MailInboxView(QWidget):
         return True
 
     @staticmethod
-    def _sent_time(record):
+    def _mail_time(record):
         # A reply may have been accepted before the next thread sync.
         for key in ("recorded_at", "completed_at", "sort_at", "last_message_at",
                     "updated_at", "created_at"):
@@ -4171,7 +4278,7 @@ class MailInboxView(QWidget):
         record = self.items[index]
         recipient = str(record.get("recipient_email") or "Recipient not set")[:120]
         subject = str(record.get("subject") or "(No subject)")[:300]
-        date = _display_date(self._sent_time(record)[1])
+        date = _display_date(self._mail_time(record)[1])
         state, ink, _ = self._sent_status(record)
         detail = state + " · Reply"
         item.setText(recipient + "\n" + subject + "\n" + detail + (" · " + date if date else ""))
@@ -4212,7 +4319,7 @@ class MailInboxView(QWidget):
                 continue
             if kind == "sent":
                 key = (record.get("mailbox_key"), record.get("reply_thread_id"))
-                stamp, iso = self._sent_time(record)
+                stamp, iso = self._mail_time(record)
                 if key in visible_threads:
                     # History arrives newest first. Retain that order on ties.
                     previous = replies.get(key)
@@ -4245,6 +4352,7 @@ class MailInboxView(QWidget):
             if kind == "sent":
                 pending.append((stamp, item))
             else:
+                item.setData(_MAIL_TIME, self._mail_time(record)[0])
                 self.thread_list.addItem(item)
         if kind == "sent" and isinstance(conversations, list):
             for record in conversations[:200]:
@@ -4259,7 +4367,7 @@ class MailInboxView(QWidget):
                 self.items.append(record)
                 subject = str(record.get("subject") or "(No subject)")[:300]
                 sender = _safe_sender_label(str(record.get("sender") or ""))
-                stamp, iso = self._sent_time(record)
+                stamp, iso = self._mail_time(record)
                 date = _display_date(iso)
                 label = (sender + "\n" if sender else "") + subject + "\nAwaiting reply"
                 if date:
@@ -4282,7 +4390,8 @@ class MailInboxView(QWidget):
         # delivery callbacks, CRM linking and the saved-message reader.
         direction = 1 if self.mail_sort.currentData() == "oldest" else -1
         pending.sort(key=lambda pair: (pair[0] is None, direction * (pair[0] or 0)))
-        for _, item in pending:
+        for timestamp, item in pending:
+            item.setData(_MAIL_TIME, timestamp)
             self.thread_list.addItem(item)
         self.thread_list.blockSignals(False)
         self.count.setText("{} conversation(s) / sent records".format(self.thread_list.count()))
@@ -4313,12 +4422,16 @@ class MailInboxView(QWidget):
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, ("filed-record", index))
             item.setToolTip("Right-click to move or restore this saved record")
+            item.setData(_MAIL_TIME, self._mail_time(record)[0])
             if self._grouping:
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
             self.thread_list.addItem(item)
         self.thread_list.blockSignals(False)
-        self.count.setText("{} conversation(s) / filed record(s)".format(
-            self.thread_list.count()))
+        if self.by_date.isChecked() and not self._grouping:
+            self._filter(self.search.text())
+        else:
+            self.count.setText("{} conversation(s) / filed record(s)".format(
+                self.thread_list.count()))
         return True
 
     @staticmethod
@@ -4363,7 +4476,7 @@ class MailInboxView(QWidget):
                 continue
             recipient = str(record.get("recipient_email") or "Recipient not set")[:120]
             subject = str(record.get("subject") or "(No subject)")[:300]
-            date = _display_date(self._sent_time(record)[1])
+            date = _display_date(self._mail_time(record)[1])
             detail, ink, _ = self._sent_status(record)
             _conversation_fields(item, recipient, subject, date, detail)
             item.setData(ConversationDelegate.role + 3, ink)
@@ -4522,21 +4635,111 @@ class MailInboxView(QWidget):
             self.hide_reply_editor()
             self.localSearchRequested.emit(self.search.text().strip())
 
+    def _change_sections(self, active):
+        self._folded_dates.clear()
+        self.expand_dates.setEnabled(active)
+        if self.thread_list.count():
+            self._filter(self.search.text())
+
+    def _expand_dates(self):
+        self._folded_dates.clear()
+        if self.thread_list.count():
+            self._filter(self.search.text())
+
+    def _toggle_section(self, name):
+        if not self.by_date.isChecked() or self._grouping or self._batch_pending:
+            return
+        today = datetime.now().date()
+        key = (self.selected_mailbox, self.selected_folder, today, bool(self.search.text().strip()), name)
+        row = self.thread_list.currentItem()
+        if key in self._folded_dates:
+            self._folded_dates.remove(key)
+        else:
+            if row is not None and _date_section(row.data(_MAIL_TIME), today) == name:
+                if not self.reply_editor.isHidden():
+                    self.focus_reply()
+                    return
+                self.thread_list.setCurrentRow(-1)
+            self._folded_dates.add(key)
+        self._filter(self.search.text())
+
+    def _date_layout(self, query):
+        """Change the visual order only. Never re-index records or open a reader."""
+        listing = self.thread_list
+        current = listing.currentItem()
+        scroll = listing.verticalScrollBar().value()
+        today = datetime.now().date()
+        if self._section_day != today:
+            self._folded_dates.clear()
+            self._section_day = today
+        scope = (self.selected_mailbox, self.selected_folder, today, bool(query))
+        server_match = self.local_mode and self._local_search_query and query == self._local_search_query
+        explicit = self.local_mode and self.search_scope.currentData() != "all"
+        grouped = self.by_date.isChecked()
+        with QSignalBlocker(listing):
+            rows = []
+            headers = []
+            for i in range(listing.count()):
+                item = listing.item(i)
+                if item.data(_SECTION):
+                    headers.append(i)
+                    continue
+                rows.append(item)
+            # A straight list needs no model changes during ordinary searches.
+            rebuild = grouped or bool(headers) or bool(rows and rows[0].data(_LIST_ORDER) is not None)
+            if rebuild:
+                for i in reversed(headers):
+                    listing.takeItem(i)
+                for i in range(len(rows) - 1, -1, -1):
+                    row = listing.takeItem(i)
+                    if row.data(_LIST_ORDER) is None:
+                        row.setData(_LIST_ORDER, i)
+                rows.sort(key=lambda row: row.data(_LIST_ORDER))
+                if not grouped:
+                    for row in rows:
+                        row.setData(_LIST_ORDER, None)
+            groups = {}
+            visible = 0
+            if grouped:
+                direction = 1 if self.mail_sort.currentData() == "oldest" else -1
+                def order(row):
+                    stamp = row.data(_MAIL_TIME)
+                    return stamp is None, direction * (stamp or 0)
+                rows.sort(key=order)
+            for item in rows:
+                match = bool(server_match or explicit or query in item.text().casefold())
+                name = _date_section(item.data(_MAIL_TIME), today) if grouped else None
+                groups.setdefault(name, []).append((item, match))
+                visible += match
+            for name, members in groups.items():
+                count = sum(match for _, match in members)
+                folded = (*scope, name) in self._folded_dates
+                if folded and current is not None and not self.reply_editor.isHidden() and any(
+                        item is current for item, _ in members):
+                    self._folded_dates.discard((*scope, name))
+                    folded = False
+                if name and count:
+                    title = ("▸  " if folded else "▾  ") + name
+                    header = QListWidgetItem(f"{title}\t{count}")
+                    header.setData(_SECTION, name)
+                    header.setFlags(Qt.ItemFlag.NoItemFlags)
+                    header.setToolTip("Expand date group" if folded else "Collapse date group")
+                    listing.addItem(header)
+                for item, match in members:
+                    if rebuild:
+                        listing.addItem(item)
+                    item.setHidden(not match or folded)
+            if rebuild and current is not None:
+                listing.setCurrentItem(current)
+            if rebuild:
+                listing.doItemsLayout()
+                listing.verticalScrollBar().setValue(scroll)
+        return visible, len(rows)
+
     def _filter(self, value):
         self.hover_actions.hide()
         query = value.strip().casefold()
-        visible = 0
-        for index in range(self.thread_list.count()):
-            item = self.thread_list.item(index)
-            # Database search can match cached bodies, recipients and labels,
-            # none of which need to appear in the row's visible title.
-            server_match = (self.local_mode and self._local_search_query
-                            and query == self._local_search_query)
-            explicit = self.local_mode and self.search_scope.currentData() != "all"
-            hidden = False if server_match or explicit else query not in item.text().casefold()
-            item.setHidden(hidden)
-            visible += not hidden
-        total = self.thread_list.count()
+        visible, total = self._date_layout(query)
         summary = (
             "{} of {} conversations".format(visible, total)
             if query else "{} conversation(s)".format(total)

@@ -20,6 +20,105 @@ def choose_menu_item(index):
 
 
 class ArchivedReader(unittest.TestCase):
+    def test_local_calendar_sections(self):
+        from datetime import datetime, timedelta
+        from desktop.enkyron_mail_workspace import _date_section
+        today = datetime(2026, 1, 7, 12)
+        def name(age):
+            return _date_section((today - timedelta(days=age)).timestamp(), today.date())
+        self.assertEqual([name(n) for n in (-1, 0, 1, 2, 3, 9, 10)],
+                         ['Future', 'Today', 'Yesterday', 'This week', 'Last week', 'Last week', 'Older'])
+        self.assertEqual(_date_section(None, today.date()), 'No date')
+        monday = datetime(2026, 1, 5)
+        self.assertEqual(_date_section((monday - timedelta(minutes=5)).timestamp(), monday.date()), 'Yesterday')
+
+    def test_date_sections_collapse_filter_and_batch(self):
+        from datetime import datetime, timedelta
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        view, rows = self._hover_view()
+        listing = view.thread_list
+        today = datetime.now().replace(hour=12)
+        rows[0].update(sort_at=today.isoformat(), subject='One')
+        rows[1].update(sort_at=(today-timedelta(days=1)).isoformat(), subject='Two')
+        view.show_threads('all', rows)
+        view.by_date.setChecked(True)
+        self.app.processEvents()
+        self.assertEqual(listing.count(), 4)
+        self.assertIn('2 conversation', view.count.text())
+        header = listing.item(2)
+        self.assertIn('Yesterday', header.text())
+        self.assertFalse(header.flags() & Qt.ItemFlag.ItemIsSelectable)
+        QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton,
+                         pos=listing.visualItemRect(header).center())
+        self.assertTrue(listing.item(3).isHidden())
+        self.assertIsNone(view.current_thread_id)
+        view.search.setText('Two')
+        self.assertIn('1 of 2', view.count.text())
+        self.assertEqual([listing.item(i).text() for i in range(listing.count())
+                          if not listing.item(i).isHidden()][0], '▾  Yesterday\t1')
+        view.search.clear()
+        view._select_visible()
+        self.assertEqual(len(listing.selectedItems()), 1)
+        self.assertEqual(listing.selectedItems()[0].data(Qt.ItemDataRole.UserRole)[1], rows[0]['id'])
+        view._batch_mode(False)
+        view.expand_dates.trigger()
+        self.assertFalse(listing.item(3).isHidden())
+
+    def test_date_sections_compact_keep_reply_and_preferences(self):
+        view, rows = self._hover_view()
+        self.addCleanup(view.hide_reply_editor)
+        listing = view.thread_list
+        view.show_threads('all', [dict(row, preview='Summary') for row in rows])
+        listing.setCurrentRow(1)
+        self.assertTrue(view.show_reply_editor('support', rows[1]['id'], 'a@example.org'))
+        view.reply_body.setPlainText('Unsent')
+        before = listing.sizeHintForRow(1)
+        view.by_date.setChecked(True)
+        view.compact_list.setChecked(True)
+        self.app.processEvents()
+        self.assertIn('No date', listing.item(0).text())
+        self.assertLess(listing.sizeHintForRow(2), before)
+        view._toggle_section('No date')
+        self.assertFalse(listing.currentItem().isHidden())
+        self.assertTrue(view.show_threads('all', rows[::-1], preserve_reader=True))
+        self.assertEqual(view.current_thread_id, rows[1]['id'])
+        self.assertEqual(view.reply_body.toPlainText(), 'Unsent')
+        other = MailInboxView()
+        self.addCleanup(other.close)
+        other.set_local_mode()
+        self.assertTrue(other.by_date.isChecked())
+        self.assertTrue(other.compact_list.isChecked())
+        view._reset_layout()
+        self.assertEqual(listing.count(), 2)
+        self.assertEqual(listing.currentRow(), 0)
+        self.assertEqual(view.reply_body.toPlainText(), 'Unsent')
+
+    def test_date_sections_use_sent_submission_time_and_draft_indices(self):
+        from datetime import datetime, timedelta
+        from PySide6.QtCore import Qt
+        view, rows = self._hover_view()
+        listing = view.thread_list
+        view.by_date.setChecked(True)
+        now = datetime.now()
+        old = (now - timedelta(days=30)).isoformat()
+        view.activate_local_folder('sent')
+        thread = rows[1]['id']
+        latest = dict(mailbox_key='support', recipient_email='person@example.org', outcome='accepted',
+                      reply_thread_id=thread, recorded_at=now.isoformat())
+        view.show_local_records('sent', [latest], conversations=[dict(rows[1], last_message_at=old)])
+        self.assertIn('Today', listing.item(0).text())
+        self.assertEqual(listing.item(1).data(Qt.ItemDataRole.UserRole), ('support', thread))
+        latest['_delivery_event'] = 'delivered'
+        self.assertTrue(view.update_local_sent_delivery(0, 'Delivered'))
+        self.assertIn('Delivered', listing.item(1).text())
+        view.activate_local_folder('drafts')
+        view.show_local_records('drafts', [dict(mailbox_key='support', updated_at=value)
+                                           for value in (old, now.isoformat())])
+        self.assertEqual(listing.item(1).data(Qt.ItemDataRole.UserRole), ('local-drafts', 1))
+        view.by_date.setChecked(False)
+        self.assertEqual(listing.item(0).data(Qt.ItemDataRole.UserRole), ('local-drafts', 0))
+
     def test_sent_reply_order_and_delivery_use_original_submission(self):
         from desktop.enkyron_mail_workspace import ConversationDelegate, Qt, _display_date
         view, rows = self._hover_view()
