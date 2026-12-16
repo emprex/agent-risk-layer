@@ -1042,3 +1042,19 @@ class ArchivedReader(unittest.TestCase):
         view.reply_body.add_picture(True)
         self.assertTrue(view.reply_body.complete())
         self.assertEqual(view.reply_body.runs()[0][2], 'png')
+
+    def test_compose_toolbar_wrap_and_expand(self):
+        from desktop.enkyron_mail_workspace import MailComposer, QToolButton
+        app = QApplication.instance() or QApplication([])
+        editor = MailComposer()
+        bar = editor.bar
+        self.addCleanup(bar.close)
+        bar.show()
+        for width in (1000, 430, 1000):
+            bar.resize(width, 180)
+            app.processEvents()
+            self.assertEqual(bar.width(), width)
+            self.assertEqual(max(bar.arrangement) == 0, width == 1000)
+            for button in bar.findChildren(QToolButton):
+                self.assertGreaterEqual(button.width(), button.sizeHint().width())
+                self.assertLessEqual(button.mapTo(bar, button.rect().topRight()).x(), width)

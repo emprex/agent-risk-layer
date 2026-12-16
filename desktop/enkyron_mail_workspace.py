@@ -492,6 +492,62 @@ class MailFilters(QTabBar):
 
 
 
+class ComposeToolbar(QWidget):
+    """Keep related tools together and wrap them before Qt elides their labels."""
+    def __init__(self):
+        super().__init__()
+        self.stack = QVBoxLayout(self)
+        self.stack.setContentsMargins(0, 0, 0, 0)
+        self.stack.setSpacing(4)
+        self.groups = []
+        self.rows = []
+        self.arrangement = ()
+        self.setMinimumWidth(1)
+
+    def group(self):
+        panel = QWidget(self)
+        line = QHBoxLayout(panel)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(4)
+        self.groups.append(panel)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(panel)
+        row.addStretch()
+        self.stack.addLayout(row)
+        self.rows.append(row)
+        return line
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.arrange()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.arrange()
+
+    def arrange(self):
+        widths = [group.sizeHint().width() for group in self.groups]
+        self.setMinimumWidth(max(widths, default=1))
+        targets = []
+        used = index = 0
+        for width in widths:
+            if used and used + width > self.width():
+                index += 1
+                used = 0
+            targets.append(index)
+            used += width + 6
+        if targets == self.arrangement:
+            return
+        self.arrangement = targets
+        for line in self.rows:
+            while line.count() > 1:
+                line.takeAt(0)
+        for group, target in zip(self.groups, targets):
+            line = self.rows[target]
+            line.insertWidget(line.count()-1, group)
+
+
 class MailComposer(QTextEdit):
     """Native text editor. Only enumerated formatting travels to the bridge."""
     fonts = ("Default", "Arial", "Georgia", "Verdana", "Courier New")
@@ -505,10 +561,8 @@ class MailComposer(QTextEdit):
         self.setAcceptRichText(False)
         self.setStyleSheet("QTextEdit { background:white; color:#173042; padding:9px; border:1px solid #bccdd6; border-radius:5px; } QTextEdit:focus { border:1px solid #137782; }")
         self.setAccessibleName("Message body")
-        self.bar = QWidget()
-        row = QHBoxLayout(self.bar)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(4)
+        self.bar = ComposeToolbar()
+        row = self.bar.group()
         self.controls = []
         for title, labels, field in (
             ("Font", self.fonts, 1),
@@ -536,6 +590,8 @@ class MailComposer(QTextEdit):
             ("Link", "Insert HTTPS address", self.link),
             ("Clear", "Clear formatting", self.clear_style),
         ):
+            if label in ("B", "• List", "Image…"):
+                row = self.bar.group()
             b = QToolButton()
             b.setText(label)
             b.setToolTip(title)
@@ -556,7 +612,7 @@ class MailComposer(QTextEdit):
                 key.setContext(Qt.ShortcutContext.WidgetShortcut)
                 key.activated.connect(action)
             row.addWidget(b)
-        row.addStretch()
+        self.insert_tools = row
         self.currentCharFormatChanged.connect(self.reflect)
 
     def setReadOnly(self, value):
@@ -869,7 +925,7 @@ class MailSignatures:
     def configure(cls, parent, mailbox, kind="new"):
         dialog = QDialog(parent)
         dialog.setWindowTitle("Email signatures")
-        dialog.resize(650, 480)
+        dialog.resize(740, 540)
         root = QVBoxLayout(dialog)
         account = QComboBox()
         for key, address in cls.accounts.items():
@@ -888,18 +944,28 @@ class MailSignatures:
         logo.setText("ARL logo")
         logo.setToolTip("Insert the AgentRiskLayer logo at the cursor")
         logo.clicked.connect(lambda: editor.add_picture(True))
-        editor.bar.layout().insertWidget(editor.bar.layout().count()-1, logo)
+        editor.insert_tools.addWidget(logo)
         root.addWidget(editor.bar)
         editor.setAccessibleName("Signature text")
         editor.setPlaceholderText("Name and position\nCompany\nEmail · Phone\nWebsite or LinkedIn URL")
         root.addWidget(editor, 1)
         auto = QCheckBox("Insert automatically for this account and message type")
         root.addWidget(auto)
-        root.addWidget(QLabel("Plain-text fallback · Images appear in the formatted version"))
+        toggle = QToolButton()
+        toggle.setText("Plain-text preview")
+        toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        toggle.setCheckable(True)
+        toggle.setArrowType(Qt.ArrowType.RightArrow)
+        root.addWidget(toggle, 0, Qt.AlignmentFlag.AlignLeft)
         preview = QPlainTextEdit()
         preview.setReadOnly(True)
         preview.setStyleSheet("background:#f2f7fa; color:#274459; padding:6px;")
-        root.addWidget(preview, 1)
+        preview.setMaximumHeight(115)
+        preview.hide()
+        toggle.toggled.connect(preview.setVisible)
+        toggle.toggled.connect(lambda opened: toggle.setArrowType(
+            Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow))
+        root.addWidget(preview)
         buttons = QHBoxLayout()
         root.addLayout(buttons)
         count = QLabel()
