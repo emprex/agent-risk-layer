@@ -2770,7 +2770,8 @@ class EnkyronWindow(QMainWindow):
                                "{} new, {} updated conversation(s).").format(
                                    checked, new, updated)
                 reopened = bool(isinstance(result, dict) and result.get("reopened_threads"))
-                complete(warning, refresh=changed or reopened, reopened=reopened)
+                newly_unread = bool(isinstance(result, dict) and result.get("newly_unread_threads"))
+                complete(warning, refresh=changed or reopened or newly_unread, reopened=reopened)
                 if not failure and isinstance(result, dict):
                     self.archive_mail_batch()
             self.bridge.call("mail-local-sync-bodies",

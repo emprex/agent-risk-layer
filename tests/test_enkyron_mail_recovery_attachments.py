@@ -25,5 +25,34 @@ class RecoveryAttachments(unittest.TestCase):
             with self.assertRaises(ValueError):
                 copy_outgoing(source,'new-'+'b'*32)
 
+    def test_missing_manifest_blocks_recovery_without_changing_original(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {'XDG_DATA_HOME': tmp}):
+            source = '01234567-0123-0123-0123-0123456789ab'
+            target = 'new-' + 'b'*32
+            file = Path(tmp)/'brief.pdf'
+            file.write_bytes(b'brief')
+            record = add_outgoing(source, [str(file)])[0]
+            folder = _m05_outgoing_folder(source)
+            (folder/'manifest.json').unlink()
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                copy_outgoing(source, target)
+            self.assertFalse(_m05_outgoing_folder(target).exists())
+            self.assertEqual((folder/(record['id']+'.blob')).read_bytes(), b'brief')
+
+    def test_plain_message_needs_no_attachment_folder(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {'XDG_DATA_HOME': tmp}):
+            target = 'new-' + 'b'*32
+            copy_outgoing('01234567-0123-0123-0123-0123456789ab', target)
+            self.assertFalse(_m05_outgoing_folder(target).exists())
+
+    def test_oversized_manifest_blocks_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ', {'XDG_DATA_HOME': tmp}):
+            source = '01234567-0123-0123-0123-0123456789ab'
+            folder = _m05_outgoing_folder(source)
+            folder.mkdir(parents=True)
+            (folder/'manifest.json').write_bytes(b'{"files":[]}' + b' '*8192)
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                copy_outgoing(source, 'new-' + 'b'*32)
+
 if __name__=='__main__':
     unittest.main()

@@ -3,7 +3,7 @@
 import {randomUUID} from 'node:crypto';
 import {mailThreads,mailMessages} from './enkyron-mail-service.mjs';
 import {OWNER_MAILBOXES} from './enkyron-owner-mail-access.mjs';
-import {lockLocalThread,manuallyWaitForReply,reopenWaitingThread} from './enkyron-mail-reply-filing.mjs';
+import {lockLocalThread,manuallyWaitForReply,reopenWaitingThread,waitingMarker,newerInbound} from './enkyron-mail-reply-filing.mjs';
 const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const MAILBOXES=['direction','support'],PROVIDER=['inbox','archive','spam','trash'];
 const SYSTEM=['inbox','sent','drafts','archive','spam','trash'];
@@ -481,7 +481,7 @@ export async function syncLocalMailBodies(pool,actor,input={},{
     'ORDER BY t.last_message_at DESC LIMIT $3',
     [key,selected,9]
   )).rows;
-  let cached=0,failed=0,html=0,unfinishedPages=0,reopened=0;
+  let cached=0,failed=0,html=0,unfinishedPages=0,reopened=0,newlyUnread=0;
   // Max two concurrent reads, eight threads per check. This keeps normal
   // operation beneath the Qt bridge timeout even if provider GETs are slow.
   const selectedRows=candidates.slice(0,8);
@@ -493,7 +493,8 @@ export async function syncLocalMailBodies(pool,actor,input={},{
         },{listMessages});
         return {saved:page.items.length>0,
           html:page.items.some(m=>m.html_only===true),
-          incomplete:page.has_more===true,failed:false,reopened:page.reopened===true};
+          incomplete:page.has_more===true,failed:false,reopened:page.reopened===true,
+          newlyUnread:page.newly_unread===true};
       }catch{return {saved:false,html:false,incomplete:false,failed:true};}
     }));
     for(const attempt of attempts){
@@ -501,12 +502,13 @@ export async function syncLocalMailBodies(pool,actor,input={},{
       if(attempt.html)html++;
       if(attempt.incomplete)unfinishedPages++;
       if(attempt.reopened)reopened++;
+      if(attempt.newlyUnread)newlyUnread++;
       if(attempt.failed)failed++;
     }
   }
   return {cached_threads:cached,failed_threads:failed,
     requires_safe_html_viewer:html,
-    reopened_threads:reopened,
+    reopened_threads:reopened,newly_unread_threads:newlyUnread,
     more_pending:candidates.length>8||unfinishedPages>0,
     note:recent
       ?'Automatic Inbox poll checks 8 recent conversations; run Send / Receive for full history.'
@@ -585,9 +587,10 @@ export async function fetchAndCacheThread(pool,actor,input,{
   const archiveReady=(await pool.query(
     "SELECT to_regclass('enkyron_mail_full_messages') IS NOT NULL AS ready"
   )).rows[0]?.ready===true;
-  const reopened=await withTransaction(pool,async client=>{
+  const changes=await withTransaction(pool,async client=>{
     const threadRow=await lockLocalThread(client,key,mailbox,thread);
     if(!threadRow)throw Error("Mail thread no longer indexed locally");
+    const added=[];
     for(const item of items){
       const id=requireUuid(item.id);
       const original=String(item.text||'');
@@ -596,7 +599,7 @@ export async function fetchAndCacheThread(pool,actor,input,{
       const body=original.length>20000
         ?'[Full message exceeds preview limit; archival verification pending]'
         :original;
-      await client.query(
+      const inserted=await client.query(
         'INSERT INTO enkyron_mail_local_messages '+
         '(workspace_key,mailbox_key,thread_id,message_id,sender,recipients,'+
         'subject,body_text,html_only,created_at) '+
@@ -607,13 +610,37 @@ export async function fetchAndCacheThread(pool,actor,input,{
           String(item.subject||'').slice(0,400),body,
           item.html_only===true,String(item.created_at||'').slice(0,64)]
       );
+      if(inserted.rowCount===1)added.push(item);
     }
-    return reopenWaitingThread(client,key,actor,mailbox,thread,threadRow,items);
+    // Sent has its own waiting-for-reply rules. Never undo local filing.
+    if(threadRow.folder_key==='sent'){
+      return await reopenWaitingThread(client,key,actor,mailbox,thread,threadRow,items)
+        ? {reopened:true} : {};
+    }
+    if((threadRow.folder_key==='inbox'||threadRow.folder_key.startsWith('user_')) &&
+        added.some(m=>m.direction==='inbound' && String(m.from||'').trim())){
+      // Compare only against the history before this page. Avoid extra reads
+      // on duplicate polls and never treat initial cache fill as a new reply.
+      const previous=await client.query(
+        'SELECT message_id,sender,created_at FROM enkyron_mail_local_messages '+
+        'WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3 '+
+        'AND message_id<>ALL($4::uuid[]) LIMIT 501',
+        [key,mailbox,thread,added.map(m=>m.id)]);
+      const marker=waitingMarker(previous.rows);
+      if(marker && added.some(m=>String(m.from||'').trim() && newerInbound(marker,m))){
+        const changed=await client.query(
+          'UPDATE enkyron_mail_local_threads SET unread=TRUE '+
+          'WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3 AND unread=FALSE',
+          [key,mailbox,thread]);
+        if(changed.rowCount===1)return {newly_unread:true};
+      }
+    }
+    return {};
   });
   const local=await localMailMessages(pool,actor,{mailbox,thread_id:thread});
   return {...local,has_more:response.has_more===true,
     next_after:response.has_more===true?last:null,
-    cached_page_messages:items.length,...(reopened?{reopened:true}:{})};
+    cached_page_messages:items.length,...changes};
 }
 export async function moveLocalThread(pool,actor,input){
   const key=scope(actor),{mailbox,thread}=checkTarget(input);

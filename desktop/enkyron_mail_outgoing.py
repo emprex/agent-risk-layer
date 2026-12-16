@@ -19,7 +19,10 @@ def list_outgoing(key):
     if not manifest.exists(): return []
     if folder.is_symlink() or manifest.is_symlink():
         raise ValueError('Unsafe attachment storage')
-    data = json.loads(manifest.read_text(encoding='utf-8'))
+    return _manifest_items(manifest.read_text(encoding='utf-8'))
+
+def _manifest_items(raw):
+    data = json.loads(raw)
     items = data.get('files') if isinstance(data,dict) else None
     if not isinstance(items,list) or len(items)>8:
         raise ValueError('Invalid attachment manifest')
@@ -127,7 +130,24 @@ def copy_outgoing(source_key, new_key):
     dest = _m05_outgoing_folder(new_key)
     if dest.exists() or dest.is_symlink():
         raise ValueError('Attachment destination already exists')
-    items = list_outgoing(source_key)
+    # Match the sender: only an absent directory means no attachments.
+    try:
+        directory = source.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(directory.st_mode):
+        raise ValueError('Unsafe attachment folder')
+    try:
+        fd = os.open(source/'manifest.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ValueError('Invalid attachment manifest')
+            raw = handle.read(8193)
+        if len(raw) > 8192:
+            raise ValueError('Attachment manifest exceeds 8192 bytes')
+        items = _manifest_items(raw.decode('utf-8'))
+    except OSError as error:
+        raise ValueError('Attachment manifest missing or unreadable. Check the original files.') from error
     if not items:
         return
     total = 0

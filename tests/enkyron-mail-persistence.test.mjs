@@ -1,0 +1,106 @@
+// Optional integration test with a disposable, reduced PostgreSQL schema.
+// No application database connection, credentials or network calls.
+import test from 'node:test';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {rmSync} from 'node:fs';
+import * as mail from '../desktop/enkyron-mail-local.mjs';
+import {randomUUID} from 'node:crypto';
+import assert from 'node:assert/strict';
+import {mkdtempSync} from 'node:fs';
+test('Mail survives sync and reopening with its filing and read status', async t=>{
+  let PGlite;
+  try {
+    ({PGlite}=await import('@electric-sql/pglite'));
+  } catch (error) {
+    if (error.code !== 'ERR_MODULE_NOT_FOUND' || !error.message.includes("Cannot find package '@electric-sql/pglite'")) throw error;
+    return t.skip('Optional @electric-sql/pglite is not installed');
+  }
+  const path=mkdtempSync(join(tmpdir(),'enk06-mail-'));
+  let db=new PGlite(path);
+  t.after(async()=>{
+    try { if (!db.closed) await db.close(); }
+    finally { rmSync(path,{recursive:true,force:true}); }
+  });
+  const pool={async query(sql,params){const r=await db.query(sql,params);return {...r,rowCount:r.affectedRows}},async connect(){return this},release(){}};
+  await db.exec(`
+  create table enkyron_mail_local_folders(workspace_key text,folder_key text,name text,primary key(workspace_key,folder_key));
+  create table enkyron_mail_local_threads(workspace_key text,mailbox_key text,thread_id uuid,provider_folder text,folder_key text,subject text,last_message_at text,unread boolean,flagged boolean default false,last_synced timestamptz,primary key(workspace_key,mailbox_key,thread_id));
+  create table enkyron_mail_local_messages(workspace_key text,mailbox_key text,thread_id uuid,message_id uuid,sender text,recipients jsonb,subject text,body_text text,html_only boolean,created_at text,primary key(workspace_key,mailbox_key,message_id));
+  create table enkyron_mail_local_events(id uuid primary key,workspace_key text,mailbox_key text,thread_id uuid,event_kind text,actor_local text,occurred_at timestamptz default now(),detail jsonb);
+  create table enkyron_mail_thread_labels(workspace_key text,mailbox_key text,thread_id uuid,label_id uuid);
+  create table enkyron_mail_local_labels(workspace_key text,label_id uuid,name text);`);
+  const actor='demo', mailbox='support', thread_id=randomUUID(), sel={mailbox,thread_id};
+  const call=(fn,...args)=>mail[fn](pool,actor,...args);
+  const date='2026-12-16T09:00:00Z',subject='Project review';
+  const sync=()=>call('syncMailHeaders',{mailbox,inbox_only:true},{listThreads:async()=>({items:[{id:thread_id,subject,unread:true,last_message_at:date}],has_more:false})});
+  assert.equal((await sync()).new_threads,1);
+  const msg={from:'demo@example.invalid',to:['support@example.invalid'],id:randomUUID(),subject,text:'Planning London',created_at:date};
+  await call('fetchAndCacheThread',sel,{listMessages:async()=>({items:[msg],has_more:false})});
+  assert.equal((await call('localMailList')).items[0].unread,true);
+  await call('setLocalThreadRead',{...sel,unread:false});
+  await call('flagLocalThread',{...sel,flagged:true});
+  const {key:folder}=await call('createLocalMailFolder',{name:'Projects'});
+  await call('moveLocalThread',{...sel,folder});
+  await call('renameLocalMailFolder',{folder,name:'Clients'});
+  await assert.rejects(call('deleteEmptyLocalMailFolder',{folder}),/Move saved messages/);
+  await assert.rejects(call('deleteEmptyLocalMailFolder',{folder:'inbox'}),/System/);
+  assert.equal((await sync()).new_threads,0);
+  await db.close();
+  db=new PGlite(path);
+  const found=(await call('localMailList',{folder:'all',search:'planning'})).items;
+  assert.equal(found.length,1);
+  assert.equal(found[0].flagged,true);
+  assert.equal(found[0].unread,false);
+  assert.equal(found[0].folder_key,folder);
+  assert.equal((await call('localMailFolders')).folders.find(f=>f.key===folder).name,'Clients');
+  assert.equal((await call('localMailMessages',sel)).items[0].text,msg.text);
+  assert.equal((await mail.localMailList(pool,'other',{folder})).items.length,0);
+  await call('moveLocalThread',{...sel,folder:'inbox'});
+  await call('deleteEmptyLocalMailFolder',{folder});
+  assert.equal((await call('localMailFolders')).folders.some(f=>f.key===folder),false);
+  assert.equal((await call('localMailList')).items[0].id,thread_id);
+
+  const poll=items=>call('syncLocalMailBodies',{mailbox,recent:true},{
+    listMessages:async()=>({items,has_more:false})
+  });
+  const unreadCount=async()=>(await call('localMailFolders')).folders.find(f=>f.key==='inbox').unread_count;
+  const incoming={...msg,id:randomUUID(),direction:'inbound',created_at:'2026-12-16T10:00:00Z',text:'New reply'};
+  const old={...incoming,id:randomUUID(),created_at:'2026-12-15T12:00:00Z'};
+  const sent={...incoming,id:randomUUID(),direction:'outbound',created_at:'2026-12-16T09:10:00Z'};
+  assert.equal((await poll([sent,old,msg])).failed_threads,0);
+  assert.equal(await unreadCount(),0);
+  const result=await poll([incoming,sent,old,msg]);
+  assert.equal(result.failed_threads,0);
+  assert.equal(await unreadCount(),1);
+  assert.equal(result.newly_unread_threads,1);
+  await db.close();
+  db=new PGlite(path);
+  assert.equal(await unreadCount(),1);
+  assert.equal((await call('localMailMessages',sel)).items.at(-1).text,'New reply');
+  assert.equal((await call('localMailList')).items[0].flagged,true);
+  await call('setLocalThreadRead',{...sel,unread:false});
+  assert.equal((await poll([incoming])).newly_unread_threads,0);
+  assert.equal(await unreadCount(),0);
+  const tied={...incoming,id:randomUUID()};
+  assert.equal((await poll([tied])).newly_unread_threads,1);
+  assert.equal(await unreadCount(),1);
+  assert.equal((await call('localMailMessages',sel)).items.length,5);
+
+  // A conversation waiting in Sent returns to Inbox only on a new reply.
+  await call('moveLocalThread',{...sel,folder:'sent'});
+  assert.equal((await poll([tied])).reopened_threads,0);
+  assert.equal((await call('localMailList')).items.length,0);
+  const reply={...incoming,id:randomUUID(),created_at:'2026-12-16T11:00:00Z'};
+  assert.equal((await poll([reply])).reopened_threads,1);
+  assert.equal(await unreadCount(),1);
+  const filed=(await call('createLocalMailFolder',{name:'Filed'})).key;
+  await call('moveLocalThread',{...sel,folder:filed});
+  await call('setLocalThreadRead',{...sel,unread:false});
+  assert.equal((await poll([{...reply,id:randomUUID(),created_at:'2026-12-16T12:00:00Z'}])).newly_unread_threads,1);
+  assert.equal(await unreadCount(),0);
+  const row=(await call('localMailList',{folder:filed})).items[0];
+  assert.equal(row.unread,true);
+  assert.equal(row.flagged,true);
+  assert.equal(row.id,thread_id);
+});
