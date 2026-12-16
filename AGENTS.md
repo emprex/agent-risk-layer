@@ -132,3 +132,12 @@ Do not restore historical pricing, subscriptions, checkout flows, hosted operato
 ## Stop rule
 
 If work starts drifting into unrelated products, training labs, unrelated website redesign or speculative feature development, stop and re-identify the active scope.
+
+## ENKYRON desktop windows — permanent operator requirement
+
+- Every new or changed work view must open as an independent, movable, resizable, non-modal top-level window. Support minimise, maximise, restore and movement between monitors. Keep the main workspace and other open views usable.
+- Reuse `make_workspace_window` and `show()`. Retain the window until closed and close sensitive views on workstation exit. A preview must stay usable after its source window closes.
+- Bind each view to the original record ID. Switching tickets or companies must never redirect an edit, attachment or late callback to another record.
+- Reserve blocking dialogs for short choices such as file selection, confirmation and authorisation. Never use `QDialog.open()` or a nested `exec()` for work views.
+- Test concurrent use, focus, movement, resize, record isolation and closure before delivery. Include the Debian desktop check when validating the release.
+- Develop changes on the active GitHub branch and deliver via fast-forward pull. Keep private documents and workstation data out of Git.

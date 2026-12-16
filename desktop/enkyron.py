@@ -3971,6 +3971,15 @@ class EnkyronWindow(QMainWindow):
             callback=documents_loaded
         )
 
+    def independent_work_window(self, title, size, minimum):
+        """Keep each work view alive independently until it closes."""
+        window = make_workspace_window(title, size=size, minimum=minimum)
+        registry = self.__dict__.setdefault("_independent_work_windows", {})
+        token = id(window)
+        registry[token] = window
+        window.finished.connect(lambda _result: registry.pop(token, None))
+        return window
+
     def open_dossier_linked_documents(
             self, destination_kind, destination_id):
         """Read existing NEMORYTH document associations, without mutation."""
@@ -3979,15 +3988,8 @@ class EnkyronWindow(QMainWindow):
         if not isinstance(destination_id, str) or not destination_id:
             return
 
-        parent = self
-        if destination_kind == "company":
-            window = getattr(self, "crm_dossier_dialog", None)
-            if window is not None and window.isVisible():
-                parent = window
-
-        dialog = QDialog(parent)
-        dialog.setWindowTitle("ENKYRON · Linked documents")
-        dialog.resize(780, 530)
+        dialog = self.independent_work_window(
+            "ENKYRON · Linked documents", (780, 530), (500, 340))
         layout = QVBoxLayout(dialog)
 
         header = QLabel(
@@ -4002,7 +4004,7 @@ class EnkyronWindow(QMainWindow):
         reload_files = None
         if destination_kind == "ticket" and (self.current_ticket or {}).get("id") == destination_id:
             header.hide()
-            dialog.setWindowTitle("ENKYRON · Ticket documents")
+            dialog.setWindowTitle("ENKYRON · Documents · " + self.current_ticket["ticket_number"])
             reload_files = ticket_files.file_panel(self, dialog, layout, self.current_ticket)
             dialog.resize(800, 480)
         documents = QPlainTextEdit(dialog)
@@ -4126,7 +4128,7 @@ class EnkyronWindow(QMainWindow):
             )
 
         refresh.clicked.connect(refresh_documents)
-        dialog.open()
+        dialog.show()
         dialog.raise_()
         dialog.activateWindow()
         refresh_documents()
@@ -4154,9 +4156,8 @@ class EnkyronWindow(QMainWindow):
                     mailbox, thread_id, items[0])
                 return
 
-            dialog=QDialog(self)
-            dialog.setWindowTitle("ENKYRON · Received attachments")
-            dialog.resize(750,380)
+            dialog = self.independent_work_window(
+                "ENKYRON · Received attachments · " + mailbox, (750, 380), (480, 300))
             layout=QVBoxLayout(dialog)
             label=QLabel(
                 "Retrieve a selected file into NEMORYTH quarantine. "
@@ -4206,6 +4207,10 @@ class EnkyronWindow(QMainWindow):
 
             def retrieve():
                 rec=selected()
+                if (mailbox != self.mail_inbox.current_thread_mailbox
+                        or thread_id != self.mail_inbox.current_thread_id):
+                    status.setText("Select the original conversation before retrieving this file.")
+                    return
                 if (busy["value"] or not isinstance(rec,dict)
                         or rec.get("state")!="metadata_only"
                         or mailbox!=self.mail_inbox.current_thread_mailbox
@@ -4236,7 +4241,9 @@ class EnkyronWindow(QMainWindow):
                         refresh()
                         return
                     dialog.accept()
-                    self.read_mail_thread(mailbox,thread_id)
+                    if (mailbox == self.mail_inbox.current_thread_mailbox
+                            and thread_id == self.mail_inbox.current_thread_id):
+                        self.read_mail_thread(mailbox,thread_id)
                     QMessageBox.information(
                         self,"Quarantine confirmed",
                         "Attachment bytes saved with SHA-256. "
@@ -4251,7 +4258,7 @@ class EnkyronWindow(QMainWindow):
                 },callback=done)
 
             save.clicked.connect(retrieve)
-            dialog.exec()
+            dialog.show()
 
         self.bridge.call("mail-attachment-options",payload={
             "mailbox":mailbox,"thread_id":thread_id
@@ -4263,12 +4270,12 @@ class EnkyronWindow(QMainWindow):
                 or thread_id != self.mail_inbox.current_thread_id):
             return
 
-        dialog = QDialog(self)
-        dialog.setWindowTitle("ENKYRON · Attachment")
-        dialog.resize(920, 650)
+        dialog = self.independent_work_window(
+            "ENKYRON · Attachment · " + mailbox, (920, 650), (480, 300))
         layout = QVBoxLayout(dialog)
 
         title = QLabel(str(record.get("filename") or "Attachment")[:180])
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setWordWrap(True)
         layout.addWidget(title)
 
@@ -4309,7 +4316,7 @@ class EnkyronWindow(QMainWindow):
             },
             callback=received
         )
-        dialog.exec()
+        dialog.show()
 
     def open_mail_ticket_link(self, mailbox, thread_id):
         """Review and link one existing exact ticket; no automatic identity matching."""
@@ -6853,6 +6860,8 @@ class EnkyronWindow(QMainWindow):
         if not self.bridge.shutdown():
             event.ignore()
             return
+        for window in tuple(getattr(self, "_independent_work_windows", {}).values()):
+            window.close()
         # Scope review is now an unparented, movable operator window.
         # Close it with ENKYRON to avoid an orphaned sensitive review form.
         if self.scope_review_dialog is not None:
@@ -22212,9 +22221,8 @@ class EnkyronWindow(QMainWindow):
             self.new_ticket_dialog.raise_()
             self.new_ticket_dialog.activateWindow()
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("ENKYRON · Open customer ticket")
-        dialog.setMinimumWidth(620)
+        dialog = self.independent_work_window(
+            "ENKYRON · Open customer ticket", (740, 630), (620, 470))
         layout = QVBoxLayout(dialog)
         layout.addWidget(section_title("NEW CUSTOMER REQUEST"))
         hint = QLabel(
@@ -22281,7 +22289,7 @@ class EnkyronWindow(QMainWindow):
         dialog.finished.connect(
             lambda _result: setattr(self, "new_ticket_company_context", None)
         )
-        dialog.open()
+        dialog.show()
 
     def create_ticket(self):
         dialog = self.new_ticket_dialog

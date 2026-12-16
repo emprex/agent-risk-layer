@@ -7,7 +7,7 @@ import re
 import stat
 from pathlib import Path
 from PySide6.QtCore import Qt, QSaveFile, QIODevice
-from PySide6.QtWidgets import (QDialog, QLineEdit, QPlainTextEdit, QVBoxLayout, QFileDialog, QHBoxLayout, QLabel, QListWidget,
+from PySide6.QtWidgets import (QLineEdit, QPlainTextEdit, QVBoxLayout, QFileDialog, QHBoxLayout, QLabel, QListWidget,
                                QMessageBox, QPushButton)
 
 LIMIT = 10 * 1024 * 1024
@@ -76,13 +76,13 @@ def intake_files(dialog, form):
 
 
 def attach(owner, ticket, parent, refresh=None):
-    if not ticket or ticket.get("id") != owner.current_id:
+    if not ticket or (refresh is None and ticket.get("id") != owner.current_id):
         return
     if ticket.get("archived_at") or ticket.get("status") == "closed":
         QMessageBox.information(parent, "Read only", "Reopen this ticket before attaching files.")
         return
     files = choose(parent)
-    if not files or owner.current_id != ticket["id"]:
+    if not files or (refresh is None and owner.current_id != ticket["id"]):
         return
     def done(result, error):
         rows = (result or {}).get("items", [])
@@ -138,11 +138,10 @@ def readable(raw, suffix):
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def preview(parent, name, raw):
+def preview(owner, name, raw):
     text = readable(raw, Path(name).suffix.lower())
-    window = QDialog(parent)
-    window.setWindowTitle(name + " · Text preview")
-    window.resize(940, 700)
+    window = owner.independent_work_window(
+        name + " · Text preview", (940, 700), (540, 320))
     layout = QVBoxLayout(window)
     tools = QHBoxLayout()
     search = QLineEdit()
@@ -200,7 +199,7 @@ def preview(parent, name, raw):
     search.returnPressed.connect(next_match)
     find.clicked.connect(next_match)
     show(0)
-    window.exec()
+    window.show()
 
 
 def refresh_count(owner, key):
@@ -281,7 +280,7 @@ def file_panel(owner, dialog, layout, ticket):
                 if len(raw) != f["size"] or hashlib.sha256(raw).hexdigest() != f["sha256"]:
                     raise ValueError()
                 if preview_mode:
-                    preview(dialog, f["filename"], raw)
+                    preview(owner, ticket["ticket_number"] + " · " + f["filename"], raw)
                     return
                 out = QSaveFile(path)
                 if not out.open(QIODevice.OpenModeFlag.WriteOnly) or out.write(raw) != len(raw) or not out.commit():
