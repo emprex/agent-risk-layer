@@ -27,5 +27,9 @@ class OutreachContactTests(unittest.TestCase):
         self.assertIn("general_email", result["conflicts"])
 
 
+    def test_founders_preferred_to_support_but_not_sales(self):
+        self.assertEqual(recommend_outreach_contact([mailbox("support"), mailbox("founders")]), mailbox("founders"))
+        self.assertEqual(recommend_outreach_contact([mailbox("founders"), mailbox("sales")]), mailbox("sales"))
+
 if __name__ == "__main__":
     unittest.main()

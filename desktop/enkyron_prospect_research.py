@@ -16,7 +16,9 @@ MAX_BYTES = 2 * 1024 * 1024
 MAX_PAGES = 6
 MAX_SITEMAPS = 3
 MAX_SITEMAP_URLS = 24
-GENERIC = re.compile(r"(?:info|hello|contact|sales|enquiries|inquiries|business|support|api|partnerships)@([a-z0-9.-]+\.[a-z]{2,})", re.I)
+GENERIC_ROLES = r"info|hello|contact|sales|enquiries|inquiries|business|support|api|partnerships|founders|founder"
+GENERIC = re.compile(r"(?:" + GENERIC_ROLES + r")@([a-z0-9.-]+\.[a-z]{2,})", re.I)
+PUBLISHED_MAILBOX = re.compile(r"(?<![\w.+-])(?:" + GENERIC_ROLES + r")@[a-z0-9.-]+\.[a-z]{2,63}(?![\w.-])", re.I)
 ORG_TYPES = {"Organization", "Corporation", "LocalBusiness", "SoftwareCompany"}
 PAGE_SLUGS = {
     "legal": {"legal", "legal-notice", "legal-notices", "mentions-legales", "imprint", "impressum"},
@@ -344,7 +346,7 @@ def text_candidates(html, kind, site=None):
                     results.append(("legal_name", value, 160))
         if kind in ("legal", "terms", "privacy") or (kind == "contact" and re.match(r"^contact\s+", block, re.I)):
             # Legal prose or explicit contact instructions only; preserve strict contact-card rules.
-            for match in re.finditer(r"(?<![\w.+-])(?:info|hello|contact|sales|enquiries|inquiries|business|support|api|partnerships)@[a-z0-9.-]+\.[a-z]{2,63}(?![\w.-])", block, re.I):
+            for match in PUBLISHED_MAILBOX.finditer(block):
                 email = match.group(0)
                 mailbox = GENERIC.fullmatch(email)
                 if mailbox and (site is None or site_key(mailbox.group(1).lower()) == site):
@@ -418,7 +420,7 @@ def recommend_outreach_contact(options):
     """Prefer published business mailboxes; ties require human choice."""
     priority = {"partnerships": 0, "business": 0, "sales": 1,
                 "hello": 2, "contact": 2, "enquiries": 2, "inquiries": 2,
-                "info": 3}
+                "info": 3, "founders": 4, "founder": 4}
     ranked = [(priority[item["role_hint"]], item) for item in options
               if item["role_hint"] in priority]
     if not ranked:
@@ -531,8 +533,15 @@ def research(raw, fetch=fetch_html, discover=None):
             if page_kind(target) and target not in seen and target not in pending:
                 pending.append(target)
         pending = sorted(set(pending), key=lambda target: (rank(target), target))[:24]
-    # A product homepage is more useful than API documentation metadata.
-    if home_descriptions:
+    # Preserve the imported product context, except for documentation and
+    # identity pages whose metadata does not describe the actual offering.
+    path_parts = urlsplit(first).path.lower().strip("/").split("/")
+    is_product_page = (first != root and not page_kind(first)
+                       and not any(part in {"docs", "documentation", "api", "reference",
+                                            "help", "support", "blog"} for part in path_parts))
+    if is_product_page and fallback_descriptions:
+        values["description"] = fallback_descriptions
+    elif home_descriptions:
         values["description"] = home_descriptions
     elif "description" not in values and fallback_descriptions:
         values["description"] = fallback_descriptions

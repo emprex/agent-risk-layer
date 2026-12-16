@@ -32,5 +32,16 @@ class PublishedContactTests(unittest.TestCase):
         self.assertIn("general_email", result["conflicts"])
 
 
+    def test_founders_mailbox_in_legal_prose(self):
+        root = "https://example.com/"
+        def fetch(url, site):
+            if url == root:
+                return url, '<a href="/terms">Terms</a>'
+            return url, '<p>Contact founders@example.com or founders@other.example.</p><p hidden>founder@example.com</p><p>jane@example.com</p>'
+        result = research(root, fetch)
+        self.assertEqual(result["candidates"]["general_email"]["value"], "founders@example.com")
+        self.assertEqual(result["candidates"]["general_email"]["source"], root + "terms")
+        self.assertEqual(len(result["contact_options"]), 1)
+
 if __name__ == "__main__":
     unittest.main()

@@ -122,4 +122,15 @@ class ResearchTests(unittest.TestCase):
         self.assertTrue(any('account management' in x['text'] for x in out['activity_evidence']))
         self.assertTrue(all('@' not in x['text'] and 'Hidden' not in x['text'] for x in out['activity_evidence']))
 
+    def test_imported_product_description_takes_priority(self):
+        root = "https://example.com/"
+        def fetch(url, site):
+            if url == root + "code":
+                return url, '<meta name="description" content="MCP tools for coding agents">'
+            return url, '<meta name="description" content="Academic search software">'
+        out = research(root + "code", fetch)
+        self.assertEqual(out["candidates"]["description"]["value"], "MCP tools for coding agents")
+        self.assertEqual(out["candidates"]["description"]["source"], root + "code")
+        self.assertTrue(any(x["source"] == root for x in out["activity_evidence"]))
+
 if __name__ == '__main__': unittest.main()
