@@ -49,7 +49,7 @@ export async function reviewProfessionalSendDraft(pool,actor,input){
       [scope,draftId]
     )).rows[0];
     if(reported)throw new Error('CRM draft has an external send record');
-    const payload=prepareProfessionalMailPayload(row);
+    const payload=prepareProfessionalMailPayload(row,input.styles);
     if(payload.from!==MAILBOXES.get(row.mailbox_key))
       throw new Error('CRM sender identity mismatch');
     const confirmation_sha256=professionalPayloadFingerprint(payload);

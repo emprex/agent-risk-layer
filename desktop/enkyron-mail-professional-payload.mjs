@@ -12,7 +12,7 @@ const SENDERS=Object.freeze({
   support:'support@agentrisklayer.com'
 });
 
-export function prepareProfessionalMailPayload(draft){
+export function prepareProfessionalMailPayload(draft, styles){
   if(!draft||typeof draft!=='object'||Array.isArray(draft))
     throw Error('M03 invalid draft');
 
@@ -47,7 +47,8 @@ export function prepareProfessionalMailPayload(draft){
     cc:recipients.cc,
     bcc:recipients.bcc,
     subject,
-    text:body
+    text:body,
+    ...(styles === undefined ? {} : {html:formatMailText(body,styles)})
   };
 }
 
@@ -63,7 +64,48 @@ export function professionalPayloadFingerprint(payload){
     body_text:payload?.text
   });
 
+  if (payload.html !== undefined) normalized.html = payload.html;
   return createHash('sha256')
     .update(JSON.stringify(normalized))
     .digest('hex');
+}
+
+// Positions are UTF-16 offsets into the saved text, matching QTextCursor.
+// The editor cannot supply markup, arbitrary CSS or a hidden link target.
+export function formatMailText(text, runs) {
+  if (!Array.isArray(runs) || !runs.length || runs.length > 300)
+    throw Error('Invalid email formatting');
+  const fonts = ['', 'Arial', 'Georgia', 'Verdana', 'Courier New'];
+  const sizes = [0, 10, 11, 12, 14, 16, 18, 24];
+  const colors = ['', '#1565c0', '#00796b', '#873ea8', '#b32636', '#934700', '#475569'];
+  const escape = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;')
+    .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+  const plain = s => escape(s).replace(/\r?\n/g,'<br>');
+  let end = 0, html = '<div style="white-space:pre-wrap">';
+  for (const run of runs) {
+    if (!Array.isArray(run) || run.length !== 6 || !run.every(Number.isSafeInteger))
+      throw Error('Invalid email style');
+    const [a,b,bits,font,size,color] = run;
+    if (a < end || b <= a || b > text.length || bits < 0 || bits > 7 ||
+        !Object.hasOwn(fonts,font) || !Object.hasOwn(sizes,size) || !Object.hasOwn(colors,color) ||
+        [a,b].some(p => /[\uDC00-\uDFFF]/.test(text.charAt(p))))
+      throw Error('Invalid email style range');
+    const css = [];
+    if (bits & 1) css.push('font-weight:bold');
+    if (bits & 2) css.push('font-style:italic');
+    if (bits & 4) css.push('text-decoration:underline');
+    if (font) css.push('font-family:' + fonts[font]);
+    if (size) css.push('font-size:' + sizes[size] + 'pt');
+    if (color) css.push('color:' + colors[color]);
+    const value = text.slice(a,b);
+    let body = plain(value);
+    if ((bits & 4) && /^https:\/\/[^\s<>"\\]+$/.test(value)) {
+      const url = new URL(value);
+      if (url.username || url.password) throw Error('Invalid link');
+      body = '<a href="' + escape(value) + '">' + body + '</a>';
+    }
+    html += plain(text.slice(end,a)) + '<span style="' + css.join(';') + '">' + body + '</span>';
+    end = b;
+  }
+  return html + plain(text.slice(end)) + '</div>';
 }

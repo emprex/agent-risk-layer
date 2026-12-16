@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QFileDialog,
     QInputDialog,
-    QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QSpinBox, QDateEdit, QTabWidget,
+    QTextEdit, QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QSpinBox, QDateEdit, QTabWidget,
     QTableWidget, QTableWidgetItem, QAbstractItemView, QHeaderView, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -44,7 +44,7 @@ if __package__:
     from .enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from .enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from .enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from .enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton
+    from .enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer
     from .enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from .enkyron_mission_board import MissionBoardView
     from .enkyron_pilot_lab import PilotLabPanel
@@ -60,7 +60,7 @@ else:
     from enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton
+    from enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer
     from enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from enkyron_mission_board import MissionBoardView
     from enkyron_pilot_lab import PilotLabPanel
@@ -19859,6 +19859,7 @@ class EnkyronWindow(QMainWindow):
             or self.crm_mail_cc.text().strip() != ctx.get("loaded_cc", "")
             or self.crm_mail_bcc.text().strip() != ctx.get("loaded_bcc", "")
             or self.crm_mail_subject.text().strip() != ctx.get("loaded_subject", "")
+            or self.crm_mail_body.runs() != self.crm_mail_body.saved_runs
             or (self.crm_mail_body.toPlainText().strip() != ctx.get("loaded_body", "")
                 and not (not ctx.get("id") and not ctx.get("loaded_body")
                          and self.crm_mail_body.toPlainText().strip() == self.crm_signature.block))
@@ -20024,11 +20025,14 @@ class EnkyronWindow(QMainWindow):
         self.crm_mail_subject.setReadOnly(read_only)
         form.addRow("Subject", self.crm_mail_subject)
         layout.addLayout(form)
-        self.crm_mail_body = QPlainTextEdit()
+        self.crm_mail_body = MailComposer()
+        layout.addWidget(self.crm_mail_body.bar)
+        self.crm_mail_body.bar.setVisible(not read_only)
         self.crm_mail_body.setPlaceholderText(
             "Write your message here."
         )
         self.crm_mail_body.setPlainText(draft.get("body_text") or "")
+        self.crm_mail_body.restore(draft)
         self.crm_mail_body.setReadOnly(read_only)
         layout.addWidget(self.crm_mail_body, 1)
         import uuid
@@ -20052,6 +20056,7 @@ class EnkyronWindow(QMainWindow):
                 automatic=not existing and not draft.get("_recovery_files_key")
                 and (not draft.get("body_text") or bool(draft.get("_mail_forward"))))
             self.crm_mail_from.currentIndexChanged.connect(self.crm_signature.switch)
+        self.crm_mail_body.saved_runs = self.crm_mail_body.runs()
         files_toolbar.addWidget(self.crm_signature)
         files_toolbar.addStretch()
         layout.addLayout(files_toolbar)
@@ -20699,7 +20704,12 @@ class EnkyronWindow(QMainWindow):
                 dialog, "Invalid recipient list", str(error)
             )
             return
-        professional = self._m03_professional_editor(groups)
+        styles = self.crm_mail_body.runs()
+        if len(styles) > 300:
+            self.crm_mail_send.setEnabled(True)
+            QMessageBox.warning(dialog, "Formatting limit", "Select some text and use Clear to reduce formatting.")
+            return
+        professional = self._m03_professional_editor(groups) or (send_after and bool(styles))
         if professional and not groups["to_recipients"]:
             QMessageBox.warning(
                 dialog, "Recipient missing",
@@ -20759,6 +20769,19 @@ class EnkyronWindow(QMainWindow):
                     self.crm_mail_send.setEnabled(True)
                 QMessageBox.warning(dialog, "Draft not saved",
                                     error or "The local draft could not be saved.")
+                return
+            context.update({"id": data["id"], "revision": data["revision"]})
+            if not self.crm_mail_body.persist(data["id"], data["revision"], body, styles):
+                self.crm_mail_save.setEnabled(True)
+                self.crm_mail_send.setEnabled(True)
+                QMessageBox.warning(dialog, "Formatting not saved",
+                    "Text saved. Could not save local formatting. No email sent.")
+                return
+            self.crm_mail_body.saved_runs = styles
+            if body != self.crm_mail_body.toPlainText().strip() or styles != self.crm_mail_body.runs():
+                self.crm_mail_save.setEnabled(True)
+                self.crm_mail_send.setEnabled(True)
+                QMessageBox.information(dialog, "Draft changed", "Save your latest edits before continuing.")
                 return
             try:
                 dialog.m05_files_key=self._m05_outgoing_bind(dialog.m05_files_key,data['id'])
@@ -20858,7 +20881,25 @@ class EnkyronWindow(QMainWindow):
                 "Subject: " + payload["subject"] + "\n\n" +
                 "BODY — exact saved text\n" + payload["text"]
             )
-            layout.addWidget(rendered)
+            if self.crm_mail_body.saved_runs:
+                if not isinstance(payload.get("html"), str) or payload["text"] != self.crm_mail_body.toPlainText().strip():
+                    lock_editor(False)
+                    QMessageBox.warning(dialog, "Review unavailable", "Formatted email could not be verified.")
+                    return
+                tabs = QTabWidget()
+                preview = QTextEdit()
+                preview.setReadOnly(True)
+                preview.setHtml(payload["html"])
+                rendered.setMaximumHeight(160)
+                layout.addWidget(rendered)
+                tabs.addTab(preview, "Formatted message")
+                plain = QPlainTextEdit()
+                plain.setReadOnly(True)
+                plain.setPlainText(payload["text"])
+                tabs.addTab(plain, "Plain text")
+                layout.addWidget(tabs, 1)
+            else:
+                layout.addWidget(rendered)
             layout.addWidget(QLabel(
                 "Resend acceptance is not proof of delivery. No automatic retry."
             ))
@@ -20879,6 +20920,7 @@ class EnkyronWindow(QMainWindow):
             self.submit_mail_send(draft_id, revision, confirmation_sha256=sha)
 
         self.bridge.call("mail-professional-review", payload={
+            **({"styles": self.crm_mail_body.saved_runs} if self.crm_mail_body.saved_runs else {}),
             "draft_id": draft_id, "expected_revision": revision,
         }, callback=received)
 
@@ -20956,7 +20998,7 @@ class EnkyronWindow(QMainWindow):
                 dialog, "Invalid recipient list", str(error)
             )
             return
-        if self._m03_professional_editor(groups):
+        if self._m03_professional_editor(groups) or self.crm_mail_body.runs():
             if ctx.get("m03_reply_copy_only"):
                 QMessageBox.information(
                     dialog, "Thread sending unavailable",
@@ -21037,6 +21079,8 @@ class EnkyronWindow(QMainWindow):
         }
         if confirmation_sha256 is not None:
             payload["confirmation_sha256"] = confirmation_sha256
+            if self.crm_mail_body.saved_runs:
+                payload["styles"] = self.crm_mail_body.saved_runs
         self.bridge.call("mail-send-draft", payload=payload,
             callback=lambda result,error:self.mail_send_completed(dialog,result,error,draft_id))
 

@@ -13,10 +13,10 @@ else:
     from enkyron_mail_html import archive_text, safe_mail_html, _mail_image_url
 
 from PySide6.QtCore import QTimer, QSettings, QSignalBlocker, Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
-from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
+from PySide6.QtGui import QTextCharFormat, QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
-    QDialog, QFormLayout, QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QTextEdit, QDialog, QFormLayout, QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSplitter,
     QStackedWidget, QVBoxLayout, QWidget, QTreeWidget, QTreeWidgetItem, QInputDialog,
     QTextBrowser, QMessageBox, QScrollArea, QCheckBox, QToolButton,
@@ -492,8 +492,228 @@ class MailFilters(QTabBar):
 
 
 
+class MailComposer(QTextEdit):
+    """Native text editor. Only enumerated formatting travels to the bridge."""
+    fonts = ("Default", "Arial", "Georgia", "Verdana", "Courier New")
+    sizes = (0, 10, 11, 12, 14, 16, 18, 24)
+    colors = ("", "#1565c0", "#00796b", "#873ea8", "#b32636", "#934700", "#475569")
+
+    def __init__(self):
+        super().__init__()
+        self.setAcceptRichText(False)
+        self.setAccessibleName("Message body")
+        self.bar = QWidget()
+        row = QHBoxLayout(self.bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        self.controls = []
+        for title, labels, field in (
+            ("Font", self.fonts, 1),
+            ("Size", ["Size"] + [str(s) for s in self.sizes[1:]], 2),
+            ("Text color", ["Color", "Blue", "Teal", "Purple", "Red", "Brown", "Grey"], 3)
+        ):
+            combo = QComboBox()
+            combo.addItems(labels)
+            combo.setAccessibleName(title)
+            combo.setToolTip(title)
+            if field == 3:
+                for i, color in enumerate(self.colors[1:], 1):
+                    combo.setItemData(i, QColor(color), Qt.ItemDataRole.ForegroundRole)
+            combo.activated.connect(lambda i, n=field: self.apply(n, i))
+            self.controls.append(combo)
+            row.addWidget(combo)
+        self.toggles = []
+        for label, title, action in (
+            ("B", "Bold", lambda: self.toggle(1)),
+            ("I", "Italic", lambda: self.toggle(2)),
+            ("U", "Underline", lambda: self.toggle(4)),
+            ("• List", "Bullet selected lines", lambda: self.list_lines(False)),
+            ("1. List", "Number selected lines", lambda: self.list_lines(True)),
+            ("Link", "Insert HTTPS address", self.link),
+            ("Clear", "Clear formatting", self.clear_style),
+        ):
+            b = QToolButton()
+            b.setText(label)
+            b.setToolTip(title)
+            b.setAccessibleName(title)
+            b.setMinimumWidth(32)
+            b.setMinimumHeight(30)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(action)
+            if len(label) == 1:
+                b.setCheckable(True)
+                font = b.font()
+                font.setBold(label == "B")
+                font.setItalic(label == "I")
+                font.setUnderline(label == "U")
+                b.setFont(font)
+                self.toggles.append(b)
+                key = QShortcut(QKeySequence("Ctrl+" + label), self)
+                key.setContext(Qt.ShortcutContext.WidgetShortcut)
+                key.activated.connect(action)
+            row.addWidget(b)
+        row.addStretch()
+        self.currentCharFormatChanged.connect(self.reflect)
+
+    def setReadOnly(self, value):
+        super().setReadOnly(value)
+        self.bar.setDisabled(value)
+
+    @classmethod
+    def describe(cls, fmt):
+        bits = int(fmt.fontWeight() >= QFont.Weight.Bold) + 2 * fmt.fontItalic() + 4 * fmt.fontUnderline()
+        family = (fmt.fontFamilies() or [""])[0]
+        size = fmt.fontPointSize()
+        color = fmt.foreground().color().name()
+        return [bits, cls.fonts.index(family) if family in cls.fonts else 0,
+                cls.sizes.index(size) if size in cls.sizes else 0,
+                cls.colors.index(color) if color in cls.colors else 0]
+
+    def reflect(self, fmt):
+        flags, *values = self.describe(fmt)
+        for i, b in enumerate(self.toggles):
+            b.setChecked(bool(flags & (1 << i)))
+        for combo, value in zip(self.controls, values):
+            combo.setCurrentIndex(value)
+
+    def toggle(self, bit):
+        if self.isReadOnly():
+            return
+        fmt = QTextCharFormat()
+        on = not (self.describe(self.currentCharFormat())[0] & bit)
+        if bit == 1:
+            fmt.setFontWeight(QFont.Weight.Bold if on else QFont.Weight.Normal)
+        elif bit == 2:
+            fmt.setFontItalic(on)
+        else:
+            fmt.setFontUnderline(on)
+        self.mergeCurrentCharFormat(fmt)
+        self.setFocus()
+
+    def apply(self, field, index):
+        if self.isReadOnly():
+            return
+        fmt = QTextCharFormat()
+        if field == 1:
+            fmt.setFontFamilies([self.fonts[index] if index else self.font().family()])
+        elif field == 2:
+            fmt.setFontPointSize(self.sizes[index] or self.font().pointSizeF() or 11)
+        else:
+            fmt.setForeground(QColor(self.colors[index]) if index else self.palette().text())
+        self.mergeCurrentCharFormat(fmt)
+        self.setFocus()
+
+    def clear_style(self):
+        if not self.isReadOnly():
+            self.setCurrentCharFormat(QTextCharFormat())
+            self.setFocus()
+
+    def list_lines(self, numbered):
+        if self.isReadOnly():
+            return
+        c = self.textCursor()
+        block = self.document().findBlock(c.selectionStart())
+        stop = max(c.selectionStart(), c.selectionEnd() - 1)
+        starts = []
+        while block.isValid() and block.position() <= stop:
+            starts.append(block.position())
+            block = block.next()
+        c.beginEditBlock()
+        for i, start in reversed(list(enumerate(starts, 1))):
+            c.setPosition(start)
+            c.insertText(f"{i}. " if numbered else "• ")
+        c.endEditBlock()
+        self.setFocus()
+
+    def link(self):
+        if self.isReadOnly():
+            return
+        address, ok = QInputDialog.getText(self, "Insert link", "HTTPS address",
+                                           text=self.textCursor().selectedText() or "https://")
+        if not ok:
+            return
+        url = QUrl(address)
+        if (not url.isValid() or not url.host() or url.userInfo()
+                or not re.fullmatch(r'https://[^\s<>"\\]+', address)):
+            QMessageBox.warning(self, "Link", "Enter a full HTTPS address without credentials.")
+            return
+        c = self.textCursor()
+        fmt = QTextCharFormat()
+        fmt.setFontUnderline(True)
+        fmt.setForeground(QColor(self.colors[1]))
+        c.insertText(address, fmt)
+        self.setTextCursor(c)
+        self.setCurrentCharFormat(QTextCharFormat())
+        self.setFocus()
+
+    def runs(self):
+        raw = self.toPlainText()
+        start = len(raw[:len(raw)-len(raw.lstrip())].encode("utf-16-le")) // 2
+        length = len(raw.strip().encode("utf-16-le")) // 2
+        block = self.document().begin()
+        result = []
+        while block.isValid():
+            it = block.begin()
+            while not it.atEnd():
+                frag = it.fragment()
+                style = self.describe(frag.charFormat())
+                a = frag.position() - start
+                b = min(length, a + frag.length())
+                if any(style) and b > max(0, a):
+                    result.append([max(0, a), b, *style])
+                it += 1
+            block = block.next()
+        return result
+
+    def persist(self, key, revision, text, runs):
+        import hashlib
+        prefs = QSettings("AgentRiskLayer", "ENKYRON")
+        name = f"Mail/Styles/{key}"
+        if runs:
+            prefs.setValue(name, json.dumps([revision, hashlib.sha256(text.encode()).hexdigest(), runs]))
+        else:
+            prefs.remove(name)
+        prefs.sync()
+        return prefs.status() == QSettings.Status.NoError
+
+    def restore(self, draft):
+        import hashlib
+        if not draft.get("id"):
+            return
+        prefs = QSettings("AgentRiskLayer", "ENKYRON")
+        try:
+            revision, digest, runs = json.loads(prefs.value("Mail/Styles/" + str(draft["id"]), "null"))
+            text = self.toPlainText().strip()
+            if revision != draft.get("revision") or digest != hashlib.sha256(text.encode()).hexdigest():
+                return
+            self.setUndoRedoEnabled(False)
+            self.apply_runs(runs)
+        except (ValueError, TypeError, IndexError, OverflowError):
+            return
+        finally:
+            self.setUndoRedoEnabled(True)
+
+    def apply_runs(self, runs, offset=0):
+        c = self.textCursor()
+        for a, b, flags, family, size, color in runs:
+            fmt = QTextCharFormat()
+            if flags & 1:
+                fmt.setFontWeight(QFont.Weight.Bold)
+            fmt.setFontItalic(bool(flags & 2))
+            fmt.setFontUnderline(bool(flags & 4))
+            if family:
+                fmt.setFontFamilies([self.fonts[family]])
+            if size:
+                fmt.setFontPointSize(self.sizes[size])
+            if color:
+                fmt.setForeground(QColor(self.colors[color]))
+            c.setPosition(offset + a)
+            c.setPosition(offset + b, c.MoveMode.KeepAnchor)
+            c.setCharFormat(fmt)
+
+
 class MailSignatures:
-    """Local plain-text signatures. No content is added after send review."""
+    """Local signatures with a plain-text fallback. No content is added after send review."""
     accounts = {"direction": "guillaume.strohecker@agentrisklayer.com",
                 "support": "support@agentrisklayer.com"}
     kinds = {"new": "New messages", "reply": "Replies and forwards"}
@@ -508,6 +728,20 @@ class MailSignatures:
         key = f"Mail/Signatures/{box}/{kind}/"
         text = prefs.value(key + "text", "", type=str).strip()
         return text, prefs.value(key + "auto", False, type=bool)
+
+    @staticmethod
+    def styles(box, kind):
+        prefs = QSettings("AgentRiskLayer", "ENKYRON")
+        try:
+            rows = json.loads(prefs.value(f"Mail/Signatures/{box}/{kind}/styles", "[]"))
+            if isinstance(rows, list) and all(
+                    isinstance(row, list) and len(row) == 6 and
+                    all(type(n) is int and 0 <= n <= limit for n, limit in
+                        zip(row, (2000, 2000, 7, 4, 7, 6))) for row in rows):
+                return rows
+        except (ValueError, TypeError):
+            pass
+        return []
 
     @classmethod
     def configure(cls, parent, mailbox, kind="new"):
@@ -527,13 +761,14 @@ class MailSignatures:
             tabs.setTabData(tabs.addTab(name), key)
         tabs.setCurrentIndex(1 if kind == "reply" else 0)
         root.addWidget(tabs)
-        editor = QPlainTextEdit()
+        editor = MailComposer()
+        root.addWidget(editor.bar)
         editor.setAccessibleName("Signature text")
         editor.setPlaceholderText("Name and position\nCompany\nEmail · Phone\nWebsite or LinkedIn URL")
         root.addWidget(editor, 1)
         auto = QCheckBox("Insert automatically for this account and message type")
         root.addWidget(auto)
-        root.addWidget(QLabel("Plain-text preview · Saved on this computer"))
+        root.addWidget(QLabel("Plain-text fallback · Inline replies use this version"))
         preview = QPlainTextEdit()
         preview.setReadOnly(True)
         preview.setStyleSheet("background:#f2f7fa; color:#274459; padding:6px;")
@@ -548,12 +783,15 @@ class MailSignatures:
         cancel.clicked.connect(dialog.reject)
         values = {(box, mode): cls.profile(box, mode) for box in cls.accounts for mode in cls.kinds}
 
+        styles = {key: cls.styles(*key) for key in values}
+
         def current():
             return account.currentData(), tabs.tabData(tabs.currentIndex())
 
         def changed(*_):
             value = editor.toPlainText()
             values[current()] = (value, auto.isChecked())
+            styles[current()] = editor.runs()
             preview.setPlainText(cls.divider + value.strip() if value.strip() else "")
             valid = all(len(text.strip()) <= 1000 and not re.search(r"[\x00-\x08\x0b-\x1f\x7f]", text)
                         for text, _ in values.values())
@@ -563,8 +801,11 @@ class MailSignatures:
         def load(*_):
             text, enabled = values[current()]
             with QSignalBlocker(editor), QSignalBlocker(auto):
-                editor.setPlainText(text)
+                editor.setPlainText(text.strip())
+                editor.apply_runs(styles[current()])
+                editor.document().clearUndoRedoStacks()
                 auto.setChecked(enabled)
+            editor.reflect(editor.currentCharFormat())
             changed()
 
         def commit():
@@ -572,6 +813,7 @@ class MailSignatures:
             for (box, mode), (value, enabled) in values.items():
                 key = f"Mail/Signatures/{box}/{mode}/"
                 prefs.setValue(key + "text", value.strip())
+                prefs.setValue(key + "styles", json.dumps(styles[box, mode]))
                 prefs.setValue(key + "auto", bool(value.strip() and enabled))
             prefs.sync()
             if prefs.status() != QSettings.Status.NoError:
@@ -647,7 +889,12 @@ class SignatureButton(QToolButton):
         old = cursor.position()
         cursor.setPosition(pos(start))
         cursor.setPosition(pos(end), cursor.MoveMode.KeepAnchor)
-        cursor.insertText(value)
+        cursor.beginEditBlock()
+        cursor.insertText(value, QTextCharFormat())
+        if block and isinstance(self.editor, MailComposer):
+            offset = pos(start) + len(value) - len(block) + len(MailSignatures.divider)
+            self.editor.apply_runs(MailSignatures.styles(self.box, self.kind), offset)
+        cursor.endEditBlock()
         cursor.setPosition(min(old, pos(start)))
         self.editor.setTextCursor(cursor)
         self.block = block

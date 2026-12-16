@@ -352,6 +352,8 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
   credentialsLoader=loadPrivateResendConfig}={}){
   const {draftId,revision,confirmationSha256}=
     validateMailSendRequest(input);
+  if(input.styles!==undefined && !confirmationSha256)
+    throw new Error('CRM formatted email requires review');
   const scope=workspace(actor),client=await pool.connect();
   let prepared;
   try{
@@ -421,7 +423,7 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
       request=prepareProfessionalMailPayload({
         ...draft,
         ...stored
-      });
+      },input.styles);
 
       if(request.from!==from ||
          professionalPayloadFingerprint(request)!==confirmationSha256)
