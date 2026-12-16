@@ -540,6 +540,7 @@ class EnkyronWindow(QMainWindow):
         self.crm_company_id = None
         self.crm_pending_company_id = None
         self.crm_company_dialog = None
+        self.crm_direct_opportunity_dialog = None
         self.crm_record_edit_dialog = None
         self.crm_record_history_dialog = None
         self.crm_contact_dialog = None
@@ -6800,6 +6801,8 @@ class EnkyronWindow(QMainWindow):
         for window in list(self.mail_thread_windows.values()):
             window.close()
         self.mail_thread_windows.clear()
+        if self.crm_direct_opportunity_dialog is not None:
+            self.crm_direct_opportunity_dialog.reject()
         # Independent CRM opportunity editors belong to this workstation.
         # No orphaned window remains when the application closes.
         if (self.crm_followup_dialog is not None
@@ -12984,11 +12987,18 @@ class EnkyronWindow(QMainWindow):
             if active else False
         )
 
-    def prompt_direct_opportunity(self, parent, name):
-        """Collect the next action and optional date without writing any record."""
-        dialog = QDialog(parent)
-        dialog.setWindowTitle("ENKYRON · New company opportunity")
-        dialog.setMinimumWidth(520)
+    def prompt_direct_opportunity(self, parent, name, completed):
+        """Open one independent editor; deliver reviewed input without a write."""
+        existing = self.crm_direct_opportunity_dialog
+        if existing is not None:
+            existing.raise_()
+            existing.activateWindow()
+            return
+        dialog = make_workspace_window(
+            "ENKYRON · New company opportunity",
+            size=(600, 300), minimum=(520, 260)
+        )
+        self.crm_direct_opportunity_dialog = dialog
         layout = QVBoxLayout(dialog)
         company_label = QLabel(name)
         company_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -13029,10 +13039,20 @@ class EnkyronWindow(QMainWindow):
         buttons.addStretch()
         buttons.addWidget(submit)
         layout.addLayout(buttons)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return None
-        return (action.toPlainText().strip(),
-                due.date().toString("yyyy-MM-dd") if schedule.isChecked() else None)
+        def finished(result):
+            if self.crm_direct_opportunity_dialog is not dialog:
+                return
+            self.crm_direct_opportunity_dialog = None
+            details = None
+            if result == QDialog.DialogCode.Accepted:
+                details = (action.toPlainText().strip(),
+                           due.date().toString("yyyy-MM-dd") if schedule.isChecked() else None)
+            dialog.deleteLater()
+            if details is not None:
+                completed(details)
+
+        dialog.finished.connect(finished)
+        dialog.show()
 
     def open_dossier_direct_opportunity(self, company_id):
         """Create one company-only opportunity without leaving the 360 dossier."""
@@ -13081,77 +13101,89 @@ class EnkyronWindow(QMainWindow):
                 "Refresh the company dossier before creating an opportunity."
             )
             return
-        details = self.prompt_direct_opportunity(dialog, name)
-        if details is None:
-            return
-        action, due_date = details
-        if QMessageBox.question(
-            dialog, "Confirm commercial opportunity",
-            ("Create one internal CRM opportunity for {}?\n\n"
-             "No service ticket, email, contract, testing authorisation "
-             "or assessment is created.").format(name),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
-        ) != QMessageBox.StandardButton.Yes:
-            return
-        # Modal dialogs can process asynchronous callbacks while open.
-        # Never submit an action for a dossier that has changed underneath us.
-        if (dialog is not self.crm_dossier_dialog or not dialog.isVisible()
-                or company_id != self.crm_dossier_company_id
-                or (self.crm_dossier_company_snapshot or {}).get("id") != company_id
-                or (self.crm_dossier_company_snapshot or {}).get("name") != name
-                or self.crm_dossier_opportunity_saving):
-            return
-        self.crm_dossier_opportunity_saving = True
-        button = dialog.findChild(QPushButton, "crmDossierNewOpportunity")
-        if button is not None:
-            button.setEnabled(False)
-        payload = {
-            "company_id": company_id,
-            "company_name_at_review": name,
-            "next_action": action,
-            "due_date": due_date,
-            "confirmed": True
-        }
-
-        def received(result, error):
-            if (dialog is not self.crm_dossier_dialog
+        def completed(details):
+            if (dialog is not self.crm_dossier_dialog or not dialog.isVisible()
                     or company_id != self.crm_dossier_company_id
-                    or not dialog.isVisible()):
+                    or (self.crm_dossier_company_snapshot or {}).get("id") != company_id
+                    or (self.crm_dossier_company_snapshot or {}).get("name") != name
+                    or self.crm_dossier_opportunity_saving
+                    or self.crm_dossier_opportunity_uncertain
+                    or self.crm_dossier_opportunity_check_id is not None
+                    or any(self.company_dossier_pending_or_unsaved())):
                 return
-            self.crm_dossier_opportunity_saving = False
-            if (error or not isinstance(result, dict)
-                    or not result.get("id")
-                    or result.get("company_id") != company_id
-                    or result.get("source_ticket_id") is not None):
-                # The server might have committed before the transport failed.
-                # No second create from this open dossier until manual review.
-                self.crm_dossier_opportunity_uncertain = True
-                if button is not None:
-                    button.setEnabled(False)
-                self.status.setText(
-                    "Opportunity save outcome uncertain; inspect the company "
-                    "record before another attempt. No retry performed."
-                )
-                QMessageBox.warning(
-                    dialog, "Opportunity save not confirmed",
-                    "The outcome may be uncertain. Inspect the company "
-                    "opportunities and history before trying again; close and "
-                    "reopen the dossier only after that review. "
-                    + str(error or "")
-                )
+            action, due_date = details
+            if QMessageBox.question(
+                dialog, "Confirm commercial opportunity",
+                ("Create one internal CRM opportunity for {}?\n\n"
+                 "No service ticket, email, contract, testing authorisation "
+                 "or assessment is created.").format(name),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No
+            ) != QMessageBox.StandardButton.Yes:
                 return
-            self.crm_dossier_opportunity_check_id = result["id"]
-            self.status.setText(
-                "Opportunity write acknowledged; checking the company dossier…"
-            )
-            # Success is reported only after an exact-ID canonical readback.
-            self.refresh_company_dossier()
+            # Modal dialogs can process asynchronous callbacks while open.
+            # Never submit an action for a dossier that has changed underneath us.
+            if (dialog is not self.crm_dossier_dialog or not dialog.isVisible()
+                    or company_id != self.crm_dossier_company_id
+                    or (self.crm_dossier_company_snapshot or {}).get("id") != company_id
+                    or (self.crm_dossier_company_snapshot or {}).get("name") != name
+                    or self.crm_dossier_opportunity_saving
+                    or self.crm_dossier_opportunity_uncertain
+                    or self.crm_dossier_opportunity_check_id is not None
+                    or any(self.company_dossier_pending_or_unsaved())):
+                return
+            self.crm_dossier_opportunity_saving = True
+            button = dialog.findChild(QPushButton, "crmDossierNewOpportunity")
+            if button is not None:
+                button.setEnabled(False)
+            payload = {
+                "company_id": company_id,
+                "company_name_at_review": name,
+                "next_action": action,
+                "due_date": due_date,
+                "confirmed": True
+            }
 
-        self.bridge.call(
-            "crm-company-direct-opportunity-create",
-            payload=payload, callback=received
-        )
+            def received(result, error):
+                if (dialog is not self.crm_dossier_dialog
+                        or company_id != self.crm_dossier_company_id
+                        or not dialog.isVisible()):
+                    return
+                self.crm_dossier_opportunity_saving = False
+                if (error or not isinstance(result, dict)
+                        or not result.get("id")
+                        or result.get("company_id") != company_id
+                        or result.get("source_ticket_id") is not None):
+                    # The server might have committed before the transport failed.
+                    # No second create from this open dossier until manual review.
+                    self.crm_dossier_opportunity_uncertain = True
+                    if button is not None:
+                        button.setEnabled(False)
+                    self.status.setText(
+                        "Opportunity save outcome uncertain; inspect the company "
+                        "record before another attempt. No retry performed."
+                    )
+                    QMessageBox.warning(
+                        dialog, "Opportunity save not confirmed",
+                        "The outcome may be uncertain. Inspect the company "
+                        "opportunities and history before trying again; close and "
+                        "reopen the dossier only after that review. "
+                        + str(error or "")
+                    )
+                    return
+                self.crm_dossier_opportunity_check_id = result["id"]
+                self.status.setText(
+                    "Opportunity write acknowledged; checking the company dossier…"
+                )
+                # Success is reported only after an exact-ID canonical readback.
+                self.refresh_company_dossier()
+
+            self.bridge.call(
+                "crm-company-direct-opportunity-create",
+                payload=payload, callback=received
+            )
+
+        self.prompt_direct_opportunity(dialog, name, completed)
 
     def open_company_direct_opportunity(self):
         """Create an internal CRM lead from a reviewed company, without a service ticket."""
@@ -13163,50 +13195,55 @@ class EnkyronWindow(QMainWindow):
         if not company:
             return
         name = company.get("name") or ""
-        details = self.prompt_direct_opportunity(self, name)
-        if details is None:
-            return
-        action, due_date = details
-        if QMessageBox.question(
-            self, "Confirm commercial opportunity",
-            ("Create a CRM-only opportunity for {}?\\n\\n"
-             "No service ticket, customer acceptance, email, contract, "
-             "testing authorisation or assessment is created.").format(name),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
-        ) != QMessageBox.StandardButton.Yes:
-            return
-        if (company_id != self.crm_company_id
-                or not self.crm_company_opportunity_add.isEnabled()
-                or not any(c.get("id") == company_id and c.get("name") == name
-                           for c in self.crm_company_items)):
-            return
-        self.crm_company_opportunity_add.setEnabled(False)
-        payload = {
-            "company_id": company_id,
-            "company_name_at_review": name,
-            "next_action": action,
-            "due_date": due_date,
-            "confirmed": True
-        }
-
-        def received(data, error):
-            self.crm_company_opportunity_add.setEnabled(
-                self.crm_company_id is not None
-            )
-            if error or not isinstance(data, dict) or not data.get("id"):
-                QMessageBox.warning(self, "Opportunity not saved",
-                    error or "CRM record unavailable.")
+        def completed(details):
+            if (company_id != self.crm_company_id
+                    or not self.crm_company_opportunity_add.isEnabled()
+                    or not any(c.get("id") == company_id and c.get("name") == name
+                               for c in self.crm_company_items)):
                 return
-            self.status.setText("CRM-only opportunity saved. No ticket created.")
-            self.crm_tabs.setCurrentIndex(4)
-            self.load_followups()
-            self.load_pipeline()
+            action, due_date = details
+            if QMessageBox.question(
+                self, "Confirm commercial opportunity",
+                ("Create a CRM-only opportunity for {}?\\n\\n"
+                 "No service ticket, customer acceptance, email, contract, "
+                 "testing authorisation or assessment is created.").format(name),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No
+            ) != QMessageBox.StandardButton.Yes:
+                return
+            if (company_id != self.crm_company_id
+                    or not self.crm_company_opportunity_add.isEnabled()
+                    or not any(c.get("id") == company_id and c.get("name") == name
+                               for c in self.crm_company_items)):
+                return
+            self.crm_company_opportunity_add.setEnabled(False)
+            payload = {
+                "company_id": company_id,
+                "company_name_at_review": name,
+                "next_action": action,
+                "due_date": due_date,
+                "confirmed": True
+            }
 
-        self.bridge.call(
-            "crm-company-direct-opportunity-create",
-            payload=payload, callback=received
-        )
+            def received(data, error):
+                self.crm_company_opportunity_add.setEnabled(
+                    self.crm_company_id is not None
+                )
+                if error or not isinstance(data, dict) or not data.get("id"):
+                    QMessageBox.warning(self, "Opportunity not saved",
+                        error or "CRM record unavailable.")
+                    return
+                self.status.setText("CRM-only opportunity saved. No ticket created.")
+                self.crm_tabs.setCurrentIndex(4)
+                self.load_followups()
+                self.load_pipeline()
+
+            self.bridge.call(
+                "crm-company-direct-opportunity-create",
+                payload=payload, callback=received
+            )
+
+        self.prompt_direct_opportunity(self, name, completed)
 
     def open_company_ticket_opportunity(self):
         row = self.crm_company_tickets_table.currentRow()

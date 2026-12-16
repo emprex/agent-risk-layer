@@ -34,6 +34,44 @@ class DossierOpportunitySmoke(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_independent_opportunity_editor(self):
+        from PySide6.QtCore import Qt, QDate
+        from PySide6.QtWidgets import QCheckBox, QDateEdit
+        window = EnkyronWindow()
+        received = []
+        try:
+            window.prompt_direct_opportunity(window, "Synthetic company", received.append)
+            dialog = window.crm_direct_opportunity_dialog
+            self.assertTrue(dialog.isVisible())
+            self.assertIsNone(dialog.parent())
+            self.assertFalse(dialog.isModal())
+            self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
+            window.prompt_direct_opportunity(window, "Other company", received.append)
+            self.assertIs(window.crm_direct_opportunity_dialog, dialog)
+            schedule = dialog.findChild(QCheckBox)
+            due = dialog.findChild(QDateEdit)
+            self.assertFalse(due.isEnabled())
+            schedule.setChecked(True)
+            self.assertTrue(due.isEnabled())
+            due.setDate(QDate(2026, 12, 18))
+            next(b for b in dialog.findChildren(QPushButton)
+                 if b.text() == "Continue").click()
+            self.assertEqual(received, [(
+                "Prepare a written introduction and record replies in the CRM.",
+                "2026-12-18")])
+            self.assertIsNone(window.crm_direct_opportunity_dialog)
+            window.prompt_direct_opportunity(window, "Synthetic company", received.append)
+            window.crm_direct_opportunity_dialog.reject()
+            self.assertEqual(len(received), 1)
+            self.assertIsNone(window.crm_direct_opportunity_dialog)
+        finally:
+            if window.crm_direct_opportunity_dialog is not None:
+                window.crm_direct_opportunity_dialog.reject()
+            window.close()
+            window.deleteLater()
+            QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.app.processEvents()
+
     def test_company_only_creation_requires_confirmation_and_reloads_same_dossier(self):
         previous = DesktopBridge.call
         calls = []
@@ -80,11 +118,11 @@ class DossierOpportunitySmoke(unittest.TestCase):
 
             # Cancelling input or refusing human confirmation must never write.
             with patch.object(window, "prompt_direct_opportunity",
-                       return_value=None):
+                       side_effect=lambda parent, name, done: None):
                 button.click()
             self.assertEqual(count("crm-company-direct-opportunity-create"), 0)
             with patch.object(window, "prompt_direct_opportunity",
-                       return_value=("Prepare a scoped introduction", "2026-12-18")), \
+                       side_effect=lambda parent, name, done: done(("Prepare a scoped introduction", "2026-12-18"))), \
                  patch("desktop.enkyron.QMessageBox.question",
                        return_value=QMessageBox.StandardButton.No):
                 button.click()
@@ -92,7 +130,7 @@ class DossierOpportunitySmoke(unittest.TestCase):
 
             # An explicit review invokes the existing company-only domain route.
             with patch.object(window, "prompt_direct_opportunity",
-                       return_value=("Prepare a scoped introduction", "2026-12-18")), \
+                       side_effect=lambda parent, name, done: done(("Prepare a scoped introduction", "2026-12-18"))), \
                  patch("desktop.enkyron.QMessageBox.question",
                        return_value=QMessageBox.StandardButton.Yes):
                 button.click()
@@ -217,7 +255,7 @@ class DossierOpportunitySmoke(unittest.TestCase):
             new = dialog.findChild(QPushButton, "crmDossierNewOpportunity")
             self.assertTrue(new.isEnabled())
             with patch.object(window, "prompt_direct_opportunity",
-                       return_value=("Review synthetic follow-up", None)), \
+                       side_effect=lambda parent, name, done: done(("Review synthetic follow-up", None))), \
                  patch("desktop.enkyron.QMessageBox.question",
                        return_value=QMessageBox.StandardButton.Yes):
                 new.click()
@@ -300,7 +338,7 @@ class DossierOpportunitySmoke(unittest.TestCase):
                 QPushButton, "crmDossierNewOpportunity"
             )
             with patch.object(window, "prompt_direct_opportunity",
-                       return_value=("Review the scoped introduction", None)), \
+                       side_effect=lambda parent, name, done: done(("Review the scoped introduction", None))), \
                  patch("desktop.enkyron.QMessageBox.question",
                        return_value=QMessageBox.StandardButton.Yes):
                 button.click()
