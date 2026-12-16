@@ -4152,6 +4152,35 @@ class MailInboxView(QWidget):
             self.thread_list.verticalScrollBar().setValue(scroll)
         return True
 
+    @staticmethod
+    def _sent_time(record):
+        # A reply may have been accepted before the next thread sync.
+        for key in ("recorded_at", "completed_at", "sort_at", "last_message_at",
+                    "updated_at", "created_at"):
+            value = record.get(key)
+            if isinstance(value, str) and value:
+                try:
+                    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp(), value
+                except (ValueError, OverflowError, OSError):
+                    continue
+        return None, ""
+
+    def _sent_reply_line(self, item, index):
+        # Keep native thread navigation, but show the latest actual outbound
+        # recipient, timestamp and independent delivery result.
+        record = self.items[index]
+        recipient = str(record.get("recipient_email") or "Recipient not set")[:120]
+        subject = str(record.get("subject") or "(No subject)")[:300]
+        date = _display_date(self._sent_time(record)[1])
+        state, ink, _ = self._sent_status(record)
+        detail = state + " · Reply"
+        item.setText(recipient + "\n" + subject + "\n" + detail + (" · " + date if date else ""))
+        item.setToolTip(item.text())
+        _conversation_fields(item, recipient, subject, date, detail)
+        _conversation_preview(item, record)
+        item.setData(ConversationDelegate.role + 3, ink)
+        item.setData(Qt.ItemDataRole.UserRole + 3, index)
+
     def show_local_records(self, kind, records, more=False, conversations=None):
         """Show Sent and Drafts in the same three-pane workspace as Inbox."""
         if not self.local_mode or kind not in ("sent", "drafts") or self._folder != kind:
@@ -4167,6 +4196,8 @@ class MailInboxView(QWidget):
         # Suppress a submission only if its exact replacement conversation
         # is actually present in this folder and mailbox projection.
         visible_threads = set()
+        replies = {}
+        pending = []
         if kind == "sent" and isinstance(conversations, list):
             for record in conversations[:200]:
                 if not isinstance(record, dict):
@@ -4179,15 +4210,25 @@ class MailInboxView(QWidget):
         for index, record in enumerate(self.items):
             if not isinstance(record, dict):
                 continue
-            if kind == "sent" and (record.get("mailbox_key"), record.get("reply_thread_id")) in visible_threads:
-                continue
+            if kind == "sent":
+                key = (record.get("mailbox_key"), record.get("reply_thread_id"))
+                stamp, iso = self._sent_time(record)
+                if key in visible_threads:
+                    # History arrives newest first. Retain that order on ties.
+                    previous = replies.get(key)
+                    if previous is None or (stamp is not None and
+                            (previous[0] is None or stamp > previous[0])):
+                        replies[key] = (stamp, index)
+                    continue
             account = record.get("mailbox_key")
             # Do not attribute a draft with missing account metadata to an account.
             if self.selected_mailbox != "all" and account != self.selected_mailbox:
                 continue
             subject = str(record.get("subject") or "(No subject)")[:300]
             recipient = str(record.get("recipient_email") or "Recipient not set")[:120]
-            date = _display_date(record.get("updated_at") or record.get("created_at") or record.get("recorded_at") or record.get("completed_at"))
+            date = _display_date(iso if kind == "sent" else
+                                 record.get("updated_at") or record.get("created_at") or
+                                 record.get("recorded_at") or record.get("completed_at"))
             state = (str(record.get("mail_state") or "draft").replace("_", " ")
                      if kind == "drafts" else
                      self._sent_status(record)[0])
@@ -4201,7 +4242,10 @@ class MailInboxView(QWidget):
                 item.setData(ConversationDelegate.role + 3, self._sent_status(record)[1])
             item.setData(Qt.ItemDataRole.UserRole, ("local-" + kind, index))
             item.setToolTip(subject)
-            self.thread_list.addItem(item)
+            if kind == "sent":
+                pending.append((stamp, item))
+            else:
+                self.thread_list.addItem(item)
         if kind == "sent" and isinstance(conversations, list):
             for record in conversations[:200]:
                 if not isinstance(record, dict):
@@ -4215,7 +4259,8 @@ class MailInboxView(QWidget):
                 self.items.append(record)
                 subject = str(record.get("subject") or "(No subject)")[:300]
                 sender = _safe_sender_label(str(record.get("sender") or ""))
-                date = _display_date(record.get("last_message_at"))
+                stamp, iso = self._sent_time(record)
+                date = _display_date(iso)
                 label = (sender + "\n" if sender else "") + subject + "\nAwaiting reply"
                 if date:
                     label += " · " + date
@@ -4226,7 +4271,19 @@ class MailInboxView(QWidget):
                 item.setData(Qt.ItemDataRole.UserRole + 1, "sent")
                 item.setData(Qt.ItemDataRole.UserRole + 2, index)
                 item.setToolTip(subject)
-                self.thread_list.addItem(item)
+                linked = replies.get((account, thread))
+                if linked is not None:
+                    reply_time, submission = linked
+                    if reply_time is not None:
+                        stamp = reply_time
+                    self._sent_reply_line(item, submission)
+                pending.append((stamp, item))
+        # Sort display rows only. The original history indices are used by
+        # delivery callbacks, CRM linking and the saved-message reader.
+        direction = 1 if self.mail_sort.currentData() == "oldest" else -1
+        pending.sort(key=lambda pair: (pair[0] is None, direction * (pair[0] or 0)))
+        for _, item in pending:
+            self.thread_list.addItem(item)
         self.thread_list.blockSignals(False)
         self.count.setText("{} conversation(s) / sent records".format(self.thread_list.count()))
         self._filter(self.search.text())
@@ -4297,11 +4354,16 @@ class MailInboxView(QWidget):
             return False
         for row in range(self.thread_list.count()):
             item = self.thread_list.item(row)
+            if (item.data(Qt.ItemDataRole.UserRole + 3) == index
+                    and item.data(Qt.ItemDataRole.UserRole) ==
+                    (record.get("mailbox_key"), record.get("reply_thread_id"))):
+                self._sent_reply_line(item, index)
+                return True
             if item.data(Qt.ItemDataRole.UserRole) != ("local-sent", index):
                 continue
             recipient = str(record.get("recipient_email") or "Recipient not set")[:120]
             subject = str(record.get("subject") or "(No subject)")[:300]
-            date = _display_date(record.get("updated_at") or record.get("created_at") or record.get("recorded_at") or record.get("completed_at"))
+            date = _display_date(self._sent_time(record)[1])
             detail, ink, _ = self._sent_status(record)
             _conversation_fields(item, recipient, subject, date, detail)
             item.setData(ConversationDelegate.role + 3, ink)

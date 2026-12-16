@@ -20,6 +20,62 @@ def choose_menu_item(index):
 
 
 class ArchivedReader(unittest.TestCase):
+    def test_sent_reply_order_and_delivery_use_original_submission(self):
+        from desktop.enkyron_mail_workspace import ConversationDelegate, Qt, _display_date
+        view, rows = self._hover_view()
+        view.activate_local_folder('sent')
+        thread = rows[1]['id']
+        conversation = dict(rows[1], folder_key='sent', sender='Original <info@example.org>',
+                            last_message_at='2026-01-02T09:00:00Z')
+        latest = dict(mailbox_key='support', recipient_email='team@example.net',
+                      subject='Re: Planning', reply_thread_id=thread, outcome='accepted',
+                      recorded_at='2026-01-02T22:05:00Z', preview='Our response')
+        others = [dict(mailbox_key='direction', recipient_email='other@example.org',
+                       subject='Earlier '+str(i), outcome='accepted',
+                       recorded_at='2026-01-02T15:26:00Z') for i in range(84)]
+        history = [latest, *others]
+        listing = view.thread_list
+        role = Qt.ItemDataRole.UserRole
+        view.show_local_records('sent', history, conversations=[conversation])
+        self.assertEqual(listing.count(), 85)
+        item = listing.item(0)
+        self.assertEqual(item.data(role), ('support', thread))
+        self.assertIn('team@example.net', item.text())
+        self.assertIn(_display_date(latest["recorded_at"]), item.text())
+        self.assertEqual(item.data(ConversationDelegate.role+4), 'Our response')
+        self.assertEqual(listing.item(1).data(role), ('local-sent', 1))
+        history.append(dict(latest, recorded_at="2026-01-02T10:00:00Z"))
+        view.show_local_records("sent", history, conversations=[conversation])
+        self.assertEqual(listing.count(), 85)
+        item = listing.item(0)
+        self.assertFalse(view.update_local_sent_delivery(85, "× Failed"))
+        latest['_delivery_event'] = 'delivered'
+        self.assertTrue(view.update_local_sent_delivery(0, '✓ Delivered'))
+        self.assertIn('Delivered', item.data(ConversationDelegate.role)[3])
+        self.assertEqual(item.data(role), ('support', thread))
+        listing.setCurrentRow(0)
+        self.assertEqual(view.current_thread_id, thread)
+        view.mail_sort.setCurrentIndex(view.mail_sort.findData('oldest'))
+        view.show_local_records('sent', history, conversations=[conversation])
+        self.assertEqual(listing.item(84).data(role), ('support', thread))
+        self.assertEqual(listing.item(0).data(role), ('local-sent', 1))
+
+    def test_sent_fallback_missing_dates_and_same_id_other_account(self):
+        from PySide6.QtCore import Qt
+        view, rows = self._hover_view()
+        view.activate_local_folder('sent')
+        thread = rows[0]['id']
+        records = [dict(mailbox_key='support', subject='No date', recorded_at='invalid',
+                        reply_thread_id=thread), dict(mailbox_key='direction', subject='Earlier',
+                        recorded_at='2026-01-02T11:00:00+02:00')]
+        other = dict(rows[0], folder_key='sent', sort_at='2026-01-02T10:00:00Z')
+        view.show_local_records('sent', records, conversations=[other])
+        listing = view.thread_list
+        self.assertEqual([listing.item(i).data(Qt.ItemDataRole.UserRole) for i in range(listing.count())],
+                         [('direction', thread), ('local-sent', 1), ('local-sent', 0)])
+        view.show_local_records('sent', records, conversations=None)
+        self.assertEqual(listing.count(), 2)
+
     def test_saved_logo_signature_in_support_reply_keeps_sender(self):
         from desktop.enkyron_mail_workspace import MailComposer, MailSignatures, QSettings
         import json
