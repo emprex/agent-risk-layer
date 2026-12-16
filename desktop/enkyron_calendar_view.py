@@ -7,7 +7,7 @@ import re
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from PySide6.QtCore import QDate, Qt, QTime, Signal, QTimer, QMimeData
+from PySide6.QtCore import QSettings, QDate, Qt, QTime, Signal, QTimer, QMimeData
 from PySide6.QtWidgets import (
     QCalendarWidget, QCheckBox, QComboBox, QDateEdit, QDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QTabWidget, QTableWidget,
@@ -220,6 +220,193 @@ class CalendarEntryDialog(QDialog):
                 "notes": self.notes_input.toPlainText()[:4000]}
 
 
+class CalendarReminders(QDialog):
+    """One non-modal reminder list. No calendar writes or external notifications."""
+
+    def __init__(self, calendar, bridge, settings=None):
+        super().__init__(calendar)
+        self.calendar_view = calendar
+        self.bridge = bridge
+        self.settings = settings if settings is not None else QSettings("AgentRiskLayer", "ENKYRON")
+        self.settings.beginGroup("Calendar/Reminders")
+        self.sequence = 0
+        self.active = {}
+        self.stopped = False
+        self.setWindowTitle("ENKYRON · Reminders")
+        self.resize(550, 325)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        layout = QVBoxLayout(self)
+        self.status = QLabel("Checking reminders…")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.listing = QListWidget()
+        self.listing.setAccessibleName("Due tasks and upcoming appointments")
+        self.listing.setStyleSheet(
+            "QListWidget {background:white; border:1px solid #d3e1e8; border-radius:6px;}"
+            "QListWidget::item {padding:9px 7px; border-bottom:1px solid #e5edf1;}"
+            "QListWidget::item:selected {background:#deeff7; color:#173d55; border-left:3px solid #176c7b;}")
+        self.listing.itemDoubleClicked.connect(lambda *_: self.open_item())
+        layout.addWidget(self.listing)
+        actions = QHBoxLayout()
+        layout.addLayout(actions)
+        self.open_button = QPushButton("Open")
+        self.open_button.clicked.connect(self.open_item)
+        actions.addWidget(self.open_button)
+        actions.addStretch()
+        self.delay = QComboBox()
+        self.delay.setAccessibleName("Snooze duration")
+        for name, minutes in (("5 minutes", 5), ("10 minutes", 10), ("15 minutes", 15),
+                              ("30 minutes", 30), ("1 hour", 60), ("1 day", 1440)):
+            self.delay.addItem(name, minutes)
+        self.delay.setCurrentIndex(1)
+        actions.addWidget(self.delay)
+        self.snooze = QPushButton("Snooze")
+        self.snooze.clicked.connect(lambda: self.resolve(self.delay.currentData()))
+        actions.addWidget(self.snooze)
+        self.dismiss = QPushButton("Dismiss")
+        self.dismiss.setToolTip("Stop this reminder without completing the task")
+        self.dismiss.clicked.connect(lambda: self.resolve(0))
+        actions.addWidget(self.dismiss)
+        for button in (self.open_button, self.dismiss, self.snooze):
+            button.setAutoDefault(False)
+        self.popups = QCheckBox("Show reminders automatically while ENKYRON is running")
+        self.popups.setChecked(self.settings.value("popups", True, type=bool))
+        self.popups.toggled.connect(lambda value: self.settings.setValue("popups", value))
+        layout.addWidget(self.popups)
+        calendar.reminder_button.clicked.connect(self.reveal)
+        calendar.reminder_button.show()
+        self.timer = QTimer(self)
+        self.timer.setInterval(60000)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start()
+        self.startup = QTimer(self)
+        self.startup.setSingleShot(True)
+        self.startup.timeout.connect(self.refresh)
+        self.startup.start(2000)
+        self.render()
+
+    def reveal(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.refresh()
+
+    def stop(self):
+        self.stopped = True
+        self.sequence += 1
+        self.timer.stop()
+        self.startup.stop()
+        self.close()
+
+    def refresh(self):
+        if self.stopped:
+            return
+        self.startup.stop()
+        self.sequence += 1
+        sequence = self.sequence
+        today = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+        def received(data, error):
+            if self.stopped or sequence != self.sequence:
+                return
+            if (error or not isinstance(data, dict) or
+                    not all(isinstance(data.get(k), list) for k in ("events", "tasks"))):
+                self.status.setText("Calendar unavailable · Showing last known reminders. Retrying in one minute.")
+                self.calendar_view.reminder_button.setText("Reminders · !")
+                return
+            self.update_items(data, datetime.now(TZ))
+        self.bridge.call("calendar-list", payload={
+            "start": (today - timedelta(days=7)).isoformat(),
+            "end": (today + timedelta(days=2)).isoformat()}, callback=received)
+
+    def update_items(self, data, now):
+        import hashlib
+        epoch = now.timestamp()
+        cutoff = (now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=7)).timestamp()
+        for key in self.settings.childKeys():
+            if key.startswith("item-") and self.settings.value(key, 0.0, type=float) < cutoff:
+                self.settings.remove(key)
+        items = {}
+        for group, kind, field in (("tasks", "Task", "due_at"), ("events", "Appointment", "starts_at")):
+            for row in data[group]:
+                if not isinstance(row, dict) or not row.get("id") or row.get("completed_at"):
+                    continue
+                stamp = self.calendar_view._local_stamp(row.get(field))
+                if not stamp or stamp.timestamp() < cutoff:
+                    continue
+                due = stamp.timestamp()
+                if kind == "Appointment":
+                    end = self.calendar_view._local_stamp(row.get("ends_at"))
+                    if not end or end.timestamp() <= epoch or due > epoch + 900:
+                        continue
+                elif due > epoch:
+                    continue
+                token = f"{kind}/{row['id']}/{due}"
+                key = "item-" + hashlib.sha256(token.encode()).hexdigest()
+                if self.settings.value(key, 0.0, type=float) > epoch:
+                    continue
+                items[key] = (stamp, kind, row)
+        new = items.keys() - self.active.keys()
+        self.active = items
+        self.render()
+        if len(data["tasks"]) >= 300 or len(data["events"]) >= 500:
+            self.status.setText("Calendar result limit reached. Check individual days for additional items.")
+        if new and self.popups.isChecked() and not self.isVisible():
+            self.show()
+
+    def render(self):
+        selected = self.current_key()
+        scroll = self.listing.verticalScrollBar()
+        position = scroll.value()
+        self.listing.clear()
+        for key, (stamp, kind, row) in sorted(self.active.items(), key=lambda pair: pair[1][0].timestamp()):
+            title = " ".join(str(row.get("title") or "Untitled").split())[:200]
+            item = QListWidgetItem(f"{stamp:%a %d %b · %H:%M}   {kind}   {title}")
+            item.setToolTip(item.text())
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            self.listing.addItem(item)
+            if key == selected:
+                self.listing.setCurrentItem(item)
+        if self.active and self.listing.currentRow() < 0:
+            self.listing.setCurrentRow(0)
+        scroll.setValue(position)
+        for control in (self.delay, self.snooze, self.dismiss, self.open_button):
+            control.setEnabled(bool(self.active))
+        self.calendar_view.reminder_button.setText(
+            f"Reminders ({len(self.active)})" if self.active else "Reminders")
+        self.status.setText(("No reminders due. " if not self.active else "") +
+                            "Tasks due since last week · Appointments 15 minutes before start · London time")
+
+    def current_key(self):
+        item = self.listing.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def open_item(self):
+        item = self.active.get(self.current_key())
+        if item:
+            self.calendar_view._show_item_details(item[1], item[2])
+
+    def resolve(self, minutes):
+        key = self.current_key()
+        if key not in self.active:
+            return
+        now = datetime.now(TZ).timestamp()
+        # A dismissal outlives the seven-day lookback. A reschedule gets a new key.
+        until = now + (minutes * 60 if minutes else 9 * 86400)
+        stamp, kind, record = self.active[key]
+        if minutes:
+            limit = (self.calendar_view._local_stamp(record["ends_at"]) if kind == "Appointment"
+                     else stamp.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=8))
+            if until >= limit.timestamp():
+                self.status.setText("That delay is beyond the reminder period. Choose a shorter time or dismiss.")
+                return
+        self.settings.setValue(key, until)
+        self.settings.sync()
+        del self.active[key]
+        self.render()
+        if not self.active:
+            self.hide()
+
+
 class MailCalendarView(QWidget):
     detachRequested = Signal()
     rangeRequested = Signal(dict)
@@ -283,7 +470,12 @@ class MailCalendarView(QWidget):
         root.addLayout(top)
         self.status = QLabel("Your appointments and tasks are stored locally.")
         self.status.setStyleSheet("color: #5f7182;")
-        root.addWidget(self.status)
+        status_line = QHBoxLayout()
+        status_line.addWidget(self.status, 1)
+        self.reminder_button = QPushButton("Reminders")
+        self.reminder_button.hide()
+        status_line.addWidget(self.reminder_button)
+        root.addLayout(status_line)
         self.period_label = QLabel()
         self.period_label.setObjectName("enkyronCalendarVisiblePeriod")
         self.period_label.setStyleSheet("font-weight: 600; color: #20354a;")

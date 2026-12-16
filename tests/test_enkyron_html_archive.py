@@ -591,3 +591,90 @@ class ArchivedReader(unittest.TestCase):
         self.assertEqual(view.inbox_rules(), [dict(mailbox='support', contains='Project', folder=key)])
         view.set_owner_mailboxes({})
         self.assertEqual(view.inbox_rules(), [])
+
+    def reminder_fixture(self):
+        from unittest.mock import Mock
+        from desktop.enkyron_calendar_view import CalendarReminders, MailCalendarView
+        from PySide6.QtCore import QSettings
+        import tempfile
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        def create():
+            calendar = MailCalendarView()
+            self.addCleanup(calendar.close)
+            self.addCleanup(calendar.close_editors)
+            settings = QSettings(directory.name + '/reminders.ini', QSettings.Format.IniFormat)
+            dialog = CalendarReminders(calendar, Mock(), settings)
+            self.addCleanup(dialog.stop)
+            return dialog
+        return create
+
+    def test_reminder_snooze_dismiss_restart_reschedule(self):
+        from desktop.enkyron_calendar_view import datetime, timedelta, TZ
+        app = QApplication.instance() or QApplication([])
+        create = self.reminder_fixture()
+        now = datetime.now(TZ).replace(microsecond=0)
+        task = dict(id='one', title='Review proposal', due_at=(now-timedelta(hours=1)).isoformat())
+        data = dict(events=[], tasks=[task, dict(task, id='two', completed_at=now.isoformat()),
+                                     dict(task, id='three', due_at=None),
+                                     dict(task, id='four', due_at=(now+timedelta(hours=3)).isoformat())])
+        dialog = create()
+        dialog.update_items(data, now)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(dialog.listing.count(), 1)
+        dialog.snooze.click()
+        dialog.stop()
+        dialog = create()
+        dialog.update_items(data, now + timedelta(minutes=8))
+        self.assertFalse(dialog.active)
+        dialog.update_items(data, now + timedelta(minutes=11))
+        self.assertEqual(dialog.listing.count(), 1)
+        dialog.dismiss.click()
+        dialog.stop()
+        dialog = create()
+        dialog.update_items(data, now + timedelta(minutes=12))
+        self.assertFalse(dialog.active)
+        self.assertNotIn("completed_at", task)
+        task['due_at'] = now.isoformat()
+        dialog.update_items(data, now + timedelta(minutes=13))
+        self.assertEqual(dialog.listing.count(), 1)
+        dialog.open_button.click()
+        self.assertTrue(dialog.calendar_view._dialogs[-1].isVisible())
+        task['completed_at'] = now.isoformat()
+        dialog.update_items(data, now + timedelta(minutes=14))
+        self.assertFalse(dialog.active)
+        dialog.bridge.call.assert_not_called()
+
+    def test_reminder_window_and_late_callbacks(self):
+        from desktop.enkyron_calendar_view import datetime, timedelta, TZ
+        app = QApplication.instance() or QApplication([])
+        dialog = self.reminder_fixture()()
+        now = datetime.now(TZ)
+        event = dict(id='call', title='Call', starts_at=(now+timedelta(minutes=14)).isoformat(),
+                     ends_at=(now+timedelta(minutes=30)).isoformat())
+        data = dict(tasks=[], events=[event, dict(event, id='later',
+                    starts_at=(now+timedelta(minutes=18)).isoformat()),
+                    dict(event, id='ended', ends_at=now.isoformat())])
+        dialog.popups.setChecked(False)
+        dialog.refresh()
+        first = dialog.bridge.call.call_args.kwargs['callback']
+        dialog.refresh()
+        second = dialog.bridge.call.call_args.kwargs['callback']
+        second(data, None)
+        first(dict(tasks=[], events=[]), None)
+        self.assertEqual(dialog.listing.count(), 1)
+        self.assertFalse(dialog.isVisible())
+        dialog.calendar_view.reminder_button.click()
+        self.assertTrue(dialog.isVisible())
+        dialog.resolve(60)
+        self.assertEqual(dialog.listing.count(), 1)
+        callback = dialog.bridge.call.call_args.kwargs['callback']
+        callback(None, 'offline')
+        self.assertIn('unavailable', dialog.status.text())
+        dialog.refresh()
+        callback = dialog.bridge.call.call_args.kwargs['callback']
+        dialog.stop()
+        callback(data, None)
+        self.assertFalse(dialog.isVisible())
+        self.assertFalse(dialog.timer.isActive())
+        self.assertTrue(all(c.args == ('calendar-list',) for c in dialog.bridge.call.call_args_list))

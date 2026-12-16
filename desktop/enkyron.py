@@ -45,7 +45,7 @@ if __package__:
     from .enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from .enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
     from .enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker
-    from .enkyron_calendar_view import MailCalendarView, MailDayPanel, mail_entry_prefill, parse_task_mail_source
+    from .enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from .enkyron_mission_board import MissionBoardView
     from .enkyron_pilot_lab import PilotLabPanel
     from .enkyron_control_review import ControlReviewDialog
@@ -61,7 +61,7 @@ else:
     from enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
     from enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker
-    from enkyron_calendar_view import MailCalendarView, MailDayPanel, mail_entry_prefill, parse_task_mail_source
+    from enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from enkyron_mission_board import MissionBoardView
     from enkyron_pilot_lab import PilotLabPanel
     from enkyron_control_review import ControlReviewDialog
@@ -2499,6 +2499,7 @@ class EnkyronWindow(QMainWindow):
             self.open_calendar_company_followup)
         self.mail_day = MailDayPanel(self.mail_inbox, self.calendar_view, self.bridge)
         self.mail_inbox.install_day_panel(self.mail_day)
+        self.calendar_reminders = CalendarReminders(self.calendar_view, self.bridge)
         self.pages.addWidget(self.calendar_view)
         # ENK-08: internal planning Mission Board; audited edits are schema-gated.
         self.mission_board = MissionBoardView()
@@ -6929,6 +6930,7 @@ class EnkyronWindow(QMainWindow):
         if not self.bridge.shutdown():
             event.ignore()
             return
+        self.calendar_reminders.stop()
         for window in tuple(getattr(self, "_independent_work_windows", {}).values()):
             window.close()
         # Scope review is now an unparented, movable operator window.
@@ -7097,6 +7099,7 @@ class EnkyronWindow(QMainWindow):
                 QMessageBox.warning(self, "Calendar", str(error or "Could not save appointment."))
                 return
             self.mail_day.refresh()
+            self.calendar_reminders.refresh()
             self.load_calendar()
         self.bridge.call("calendar-create", payload=data, callback=received)
 
@@ -7127,6 +7130,7 @@ class EnkyronWindow(QMainWindow):
                 QMessageBox.warning(self, "Calendar", str(error or "Could not save task."))
                 return
             self.mail_day.refresh()
+            self.calendar_reminders.refresh()
             task_id = result["id"]
             if mail_ref is None:
                 self.load_calendar()
@@ -7183,6 +7187,7 @@ class EnkyronWindow(QMainWindow):
                                         "task could not be reread."))
                     return
                 self.mail_day.refresh()
+                self.calendar_reminders.refresh()
                 self.calendar_view.finish_task_update(task_id, fresh_record=task)
                 self.calendar_view.request_range()
 
@@ -7197,6 +7202,7 @@ class EnkyronWindow(QMainWindow):
                 QMessageBox.warning(self, "Calendar", str(error or "Could not complete task."))
                 return
             self.mail_day.refresh()
+            self.calendar_reminders.refresh()
             self.load_calendar()
         self.bridge.call("calendar-task-complete", payload=data, callback=received)
 
