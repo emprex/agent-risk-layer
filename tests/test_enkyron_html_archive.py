@@ -11,7 +11,96 @@ except ModuleNotFoundError as exc:
     raise unittest.SkipTest("Requires Qt") from exc
 
 
+def choose_menu_item(index):
+    from PySide6.QtWidgets import QMenu
+    class TestMenu(QMenu):
+        def exec(self, pos):
+            return self.actions()[index]
+    return patch('desktop.enkyron_mail_workspace.QMenu', TestMenu)
+
+
 class ArchivedReader(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from PySide6.QtCore import QSettings
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        def settings(*args):
+            return QSettings(directory.name + '/mail.ini', QSettings.Format.IniFormat)
+        isolated = patch('desktop.enkyron_mail_workspace.QSettings', settings)
+        isolated.start()
+        self.addCleanup(isolated.stop)
+
+    def test_favorites_quick_move_and_layout(self):
+        app = QApplication.instance() or QApplication([])
+        def open_view():
+            view = MailInboxView()
+            self.addCleanup(view.close)
+            view.set_local_mode()
+            view.set_owner_mailboxes({'mailboxes': [
+                dict(key=k, address=k+'@example.org') for k in ('direction', 'support')]})
+            return view
+        view = open_view()
+        view.activate_local_folder('archive')
+        view.pin_folder.click()
+        view.zoom.setValue(17)
+        view.reading_position.setCurrentIndex(1)
+        view.show_folders.setChecked(False)
+        view.collapse.setChecked(True)
+        view.preferences.sync()
+        view.close()
+        view = open_view()
+        self.assertEqual(view.folder_tree.topLevelItem(0).text(0), '★  Archive')
+        self.assertTrue(view.folder_pane.isHidden())
+        self.assertTrue(view.collapse.isChecked())
+        self.assertEqual(view.zoom.value(), 17)
+        self.assertEqual(view.reading_position.currentIndex(), 1)
+        view._reset_layout()
+        self.assertEqual(view._favorites(), ['archive'])
+        thread = '00000000-0000-0000-0000-000000000001'
+        row = dict(id=thread, mailbox='direction', folder_key='inbox', subject='Review')
+        view.show_threads('all', [row], folder='inbox')
+        view.thread_list.setCurrentRow(0)
+        view.show_messages('direction', thread, [dict(row, text='Reading')])
+        moves = []
+        view.localMoveRequested.connect(lambda *args: moves.append(args))
+        with choose_menu_item(0):
+            view.quick_move.click()
+            view.show_reply_editor('direction', thread, 'user@example.org')
+            view.reply_body.setPlainText('Unsaved')
+            view.quick_move.click()
+        self.assertEqual(moves, [('direction', thread, 'archive')])
+        self.assertEqual(view.reply_body.toPlainText(), 'Unsaved')
+
+    def test_search_folders(self):
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_owner_mailboxes({'mailboxes': [
+            dict(key=k, address=k+'@example.org') for k in ('direction', 'support')]})
+        view.set_local_mode()
+        view.search_scope.setCurrentIndex(3)
+        view.quick_filter.setCurrentIndex(1)
+        view.search.setText('Review')
+        with choose_menu_item(0):
+            view.shortcuts_button.click()
+        view.search.clear()
+        view.quick_filter.setCurrentIndex(0)
+        view.search_scope.setCurrentIndex(0)
+        events = []
+        view.localSearchRequested.connect(events.append)
+        view.localPageRequested.connect(events.append)
+        with choose_menu_item(2):
+            view.shortcuts_button.click()
+        self.assertEqual(events, ['Review'])
+        self.assertEqual(view.search_scope.currentData(), 'subject')
+        self.assertEqual(view.quick_filter.currentData(), 'unread')
+        view.account_picker.setCurrentIndex(1)
+        self.assertNotIn(view.selected_mailbox, view._searches)
+        view.set_owner_mailboxes({})
+        self.assertFalse(view._searches)
+
+
     def test_full_message_selection(self):
         app = QApplication.instance() or QApplication([])
         view = MailInboxView()

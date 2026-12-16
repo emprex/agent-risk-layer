@@ -12,7 +12,7 @@ if __package__:
 else:
     from enkyron_mail_html import archive_text, safe_mail_html, _mail_image_url
 
-from PySide6.QtCore import Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
+from PySide6.QtCore import QSettings, QSignalBlocker, Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
@@ -1174,6 +1174,7 @@ class MailInboxView(QWidget):
         self.delete_folder = action(folders, "Delete empty folder…",
                                     lambda: self._edit_folder(self._folder, delete=True))
         action(folders, "New label…", self.create_label_prompt)
+        self.pin_folder = action(folders, "Add to Favorites", self._toggle_favorite)
         folders.addStretch()
         view = page()
         self.show_folders = QCheckBox("Folder pane")
@@ -1277,6 +1278,7 @@ class MailInboxView(QWidget):
 
     def _reset_layout(self):
         self._restore_panes()
+        self.collapse.setChecked(False)
         self.show_folders.setChecked(True)
         self.reading_position.setCurrentIndex(0)
         self._position_reader(0)
@@ -1363,7 +1365,20 @@ class MailInboxView(QWidget):
         self.folder_tree.itemClicked.connect(self.select_local_folder)
         self.folder_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.folder_tree.customContextMenuRequested.connect(self._folder_context_menu)
-        layout.addWidget(self.folder_tree)
+        self.preferences = QSettings("AgentRiskLayer", "ENKYRON")
+        self.preferences.beginGroup("Mail/View")
+        self._searches = {}
+        self.shortcuts_button = QToolButton()
+        self.shortcuts_button.setText("Search folders")
+        self.shortcuts_button.setToolTip("Save and reopen searches for this account during this session")
+        self.shortcuts_button.clicked.connect(self._search_menu)
+        layout.addWidget(self.shortcuts_button)
+        layout.addWidget(self.folder_tree, 1)
+        self.quick_move = QPushButton("Quick move…")
+        self.quick_move.setEnabled(False)
+        self.quick_move.setToolTip("Move the selected conversation to a favorite folder")
+        self.quick_move.clicked.connect(self._quick_move)
+        layout.addWidget(self.quick_move)
         self.folder_pane = left
         self.splitter.insertWidget(0, left)
         self.splitter.setSizes([195, 1080])
@@ -1374,9 +1389,108 @@ class MailInboxView(QWidget):
                 ("archive","Archive"), ("spam","Spam"), ("trash","Trash")
             ]
         ])
+        self._restore_layout()
         self.set_connection_state("connected")
         self._show_empty("Inbox is empty",
                          "Press Send / Receive to import from Resend.")
+
+    def _restore_layout(self):
+        prefs = self.preferences
+        self.show_folders.setChecked(prefs.value("folders", True, type=bool))
+        self.reading_position.setCurrentIndex(int(prefs.value("bottom", False, type=bool)))
+        self.collapse.setChecked(prefs.value("collapsed", False, type=bool))
+        self.zoom.setValue(prefs.value("zoom", 12, type=int))
+        self.show_folders.toggled.connect(lambda v: prefs.setValue("folders", v))
+        self.reading_position.currentIndexChanged.connect(lambda i: prefs.setValue("bottom", bool(i)))
+        self.collapse.toggled.connect(lambda v: prefs.setValue("collapsed", v))
+
+    def _account_preferences(self):
+        from hashlib import sha256
+        identity = json.dumps(sorted(self._mailboxes.items())).encode()
+        return "accounts/" + sha256(identity).hexdigest() + "/"
+
+    def _favorites(self):
+        return self.preferences.value(self._account_preferences() + "favorites", [], type=list)
+
+    def _toggle_favorite(self):
+        if not self._mailboxes or not any(f.get("key") == self._folder
+                                         for f in self.local_folders if isinstance(f, dict)):
+            return
+        keys = self._favorites()
+        if self._folder in keys:
+            keys.remove(self._folder)
+        else:
+            keys.append(self._folder)
+        self.preferences.setValue(self._account_preferences() + "favorites", keys)
+        self._local_folder_rows(self.local_folders)
+
+    def _search_menu(self):
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        account = self.selected_mailbox
+        entries = self._searches.setdefault(account, [])
+        active = (account is not None and self.connection_state == "connected"
+                  and self._folder not in ("sent", "drafts") and not self._batch_pending)
+        query = self.search.text().strip()
+        spec = (query, self.search_scope.currentIndex(), self.quick_filter.currentIndex())
+        save = menu.addAction("Save current search for this session")
+        save.setEnabled(active and bool(query) and spec not in entries and len(entries) < 20)
+        menu.addSeparator()
+        choices = {}
+        for term, scope, quick in entries:
+            label = f"{self.search_scope.itemText(scope)} · {self.quick_filter.tabText(quick)} · {term}"
+            item = menu.addAction(label.replace("&", "&&"))
+            item.setEnabled(active)
+            choices[item] = (term, scope, quick)
+        clear = menu.addAction("Clear saved searches")
+        clear.setEnabled(bool(entries))
+        chosen = menu.exec(self.shortcuts_button.mapToGlobal(self.shortcuts_button.rect().bottomLeft()))
+        if account != self.selected_mailbox:
+            return
+        if chosen == save:
+            entries.append(spec)
+        elif chosen == clear:
+            entries.clear()
+        elif chosen in choices:
+            self._open_search(choices[chosen])
+
+    def _open_search(self, spec):
+        if (self.connection_state != "connected" or self._folder in ("sent", "drafts")
+                or self._batch_pending or not self._confirm_inline_reply_discard()):
+            return
+        self.hide_reply_editor()
+        term, scope, quick = spec
+        with QSignalBlocker(self.search_scope), QSignalBlocker(self.quick_filter), QSignalBlocker(self.search):
+            self.search_scope.setCurrentIndex(scope)
+            self.quick_filter.setCurrentIndex(quick)
+            self.search.setText(term)
+        self.localSearchRequested.emit(term)
+
+    def _quick_move(self):
+        if self._grouping or self._batch_pending or not self.reply_editor.isHidden():
+            return
+        row = self._reader_selection()
+        if row is None or row.isHidden() or self.connection_state != "connected":
+            return
+        target = row.data(Qt.ItemDataRole.UserRole)
+        source = row.data(Qt.ItemDataRole.UserRole + 1)
+        if source in ("sent", "drafts", "hidden"):
+            return
+        favorites = self._favorites()
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        destinations = {}
+        for folder in self.local_folders:
+            key = folder.get("key")
+            if key in favorites and key not in (source, "hidden", "drafts", "sent"):
+                destinations[menu.addAction(folder["name"].replace("&", "&&"))] = key
+        if not destinations:
+            menu.addAction("Pin another folder via Folder → Add to Favorites").setEnabled(False)
+        chosen = menu.exec(self.quick_move.mapToGlobal(self.quick_move.rect().topRight()))
+        if (chosen in destinations and self._reader_selection() is row
+                and target == (self.current_thread_mailbox, self.current_thread_id)
+                and not self._grouping and not self._batch_pending and self.connection_state == "connected"):
+            self._reader_move(destinations[chosen])
 
     def _local_folder_rows(self, folders):
         current = self._folder
@@ -1387,7 +1501,9 @@ class MailInboxView(QWidget):
         self.folder_tree._highlight_folder(None)
         self.folder_tree.clear()
         selected = None
-        for folder in self.local_folders:
+        favorites = self._favorites()
+        self.pin_folder.setText("Remove from Favorites" if current in favorites else "Add to Favorites")
+        for folder in sorted(self.local_folders, key=lambda f: not isinstance(f, dict) or f.get("key") not in favorites):
             if not isinstance(folder, dict):
                 continue
             key = folder.get("key")
@@ -1397,7 +1513,7 @@ class MailInboxView(QWidget):
             unread = folder.get("unread_count")
             count = unread if isinstance(unread, int) and 0 <= unread <= 1000000 else 0
             display = name + ("  (" + str(count) + ")" if count else "")
-            item = QTreeWidgetItem([display])
+            item = QTreeWidgetItem([("★  " if key in favorites else "") + display])
             if count:
                 font = QFont(item.font(0))
                 font.setBold(True)
@@ -1493,6 +1609,7 @@ class MailInboxView(QWidget):
             self._restore_local_folder_selection()
             return
         self._folder = folder
+        self.pin_folder.setText("Remove from Favorites" if folder in self._favorites() else "Add to Favorites")
         self._folder_commands()
         self.quick_filter.blockSignals(True)
         self.quick_filter.setCurrentIndex(0)
@@ -1739,6 +1856,8 @@ class MailInboxView(QWidget):
             if len(address) > 254 or "@" not in address or "\n" in address:
                 continue
             validated.append((key, address))
+        if hasattr(self, "_searches") and dict(validated) != self._mailboxes:
+            self._searches.clear()
         if {key for key, _ in validated} != {"direction", "support"} or len(validated) != 2:
             self._mailboxes = {}
             self.account_picker.blockSignals(True)
@@ -1748,6 +1867,8 @@ class MailInboxView(QWidget):
             return
         previous = self.selected_mailbox
         self._mailboxes = dict(validated)
+        if hasattr(self, "preferences"):
+            self._local_folder_rows(self.local_folders)
         self.account_picker.blockSignals(True)
         self.account_picker.clear()
         self.account_picker.addItem("All mail", "all")
@@ -2354,6 +2475,8 @@ class MailInboxView(QWidget):
 
     def _reset_commands(self):
         self._restore_panes()
+        if hasattr(self, "quick_move"):
+            self.quick_move.setEnabled(False)
         self.respond_tools.setEnabled(False)
         self.filing_tools.setEnabled(False)
         self.reply_button.setText("Reply")
@@ -3276,6 +3399,8 @@ class MailInboxView(QWidget):
         size = max(9, min(22, self._reader_size + delta))
         self.body.setStyleSheet("QTextBrowser {font-size:%dpt; background:white; color:#20354a;}" % size)
         self._reader_size = size
+        if hasattr(self, "preferences"):
+            self.preferences.setValue("zoom", size)
         self.zoom.blockSignals(True)
         self.zoom.setValue(size)
         self.zoom.blockSignals(False)
@@ -3362,6 +3487,8 @@ class MailInboxView(QWidget):
             self._restore_panes()
         self._update_reader_state()
         self.filing_tools.setEnabled(bool(messages) and row is not None)
+        if hasattr(self, "quick_move"):
+            self.quick_move.setEnabled(bool(messages) and row is not None and not self._grouping)
         self.respond_tools.setEnabled(bool(messages) and row is not None
                                       and self.selected_folder not in ("sent", "drafts"))
         folder = (row.data(Qt.ItemDataRole.UserRole + 1) if row is not None else None) or self.selected_folder
