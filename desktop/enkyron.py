@@ -2729,7 +2729,7 @@ class EnkyronWindow(QMainWindow):
                 status = self.mail_inbox.connection_label.text()
                 summary = (" · NEMORYTH: {} full content archived"
                            " (attachments remain quarantined)").format(count)
-                self.mail_inbox.connection_label.setText(status + summary)
+                self.mail_inbox.connection_label.setText(status + summary if status else summary.removeprefix(" · "))
                 self.mail_inbox.connection_label.setVisible(True)
         self.bridge.call("mail-local-archive-sync",
                          payload={"mailbox":"all"},callback=received)
@@ -2748,14 +2748,20 @@ class EnkyronWindow(QMainWindow):
         self._mail_auto_running = True
         self.mail_inbox.set_sync_enabled(False)
 
-        def complete(note="", refresh=False, reopened=False):
+        def complete(note="", refresh=False, reopened=False, routine=False):
             self._mail_auto_running = False
             self.mail_inbox.set_sync_enabled(self.mail_provider_ready)
             if note:
                 self.mail_inbox.set_inbox_status(note)
             if note and self.mail_inbox.selected_folder == "inbox":
-                self.mail_inbox.connection_label.setText(note)
-                self.mail_inbox.connection_label.setVisible(True)
+                banner = self.mail_inbox.connection_label
+                if not routine:
+                    banner.setText(note)
+                    banner.setProperty("pollWarning", note)
+                    banner.show()
+                elif banner.text() == banner.property("pollWarning"):
+                    banner.clear()
+                    banner.hide()
             if refresh:
                 self.load_local_mail_metadata()
             if reopened and self.mail_inbox.selected_folder == "sent" and not self.mail_inbox.reply_editor.isVisible():
@@ -2804,15 +2810,15 @@ class EnkyronWindow(QMainWindow):
                     checked = datetime.now().astimezone().strftime("%H:%M")
                     new = int(data.get("new_threads") or 0)
                     updated = int(data.get("updated_threads") or 0)
-                    warning = ("Inbox checked automatically at {} · "
-                               "{} new, {} updated conversation(s).").format(
-                                   checked, new, updated)
+                    warning = f"Inbox {checked} · {new} new · {updated} updated"
                 reopened = bool(isinstance(result, dict) and result.get("reopened_threads"))
                 newly_unread = bool(isinstance(result, dict) and result.get("newly_unread_threads"))
                 routed = int(result.get("routed_threads", 0)) if isinstance(result, dict) else 0
                 if routed:
                     warning += f" · Filed by rules: {routed}"
-                complete(warning, refresh=changed or reopened or newly_unread or bool(routed), reopened=reopened)
+                complete(warning, refresh=changed or reopened or newly_unread or bool(routed),
+                         reopened=reopened, routine=not failure and not partial
+                         and isinstance(result, dict) and not result.get("failed_threads"))
                 if not failure and isinstance(result, dict):
                     self.archive_mail_batch()
             self.bridge.call("mail-local-sync-bodies",
@@ -5865,6 +5871,7 @@ class EnkyronWindow(QMainWindow):
         self.mail_sent_verification_queue = []
         self.mail_sent_verified_rows = set()
         self.mail_sent_verifying = False
+        self._verifying_sent_row = None
 
         def received(data, error):
             if generation != self.mail_sent_generation:
@@ -5956,6 +5963,7 @@ class EnkyronWindow(QMainWindow):
             return
         generation = self.mail_sent_generation
         self.mail_sent_verifying = True
+        self._verifying_sent_row = row
         item = self.mail_sent_table.item(row, 3)
         if item:
             item.setText("…")
@@ -5965,6 +5973,7 @@ class EnkyronWindow(QMainWindow):
             if generation != self.mail_sent_generation:
                 return
             self.mail_sent_verifying = False
+            self._verifying_sent_row = None
             self.mail_sent_verified_rows.add(row)
             event = (str(data.get("last_event") or "unknown")
                      if isinstance(data, dict) else "unknown")
@@ -6003,6 +6012,7 @@ class EnkyronWindow(QMainWindow):
                           if event in ("bounced", "failed", "suppressed", "complained")
                           else "· " + event + " (not confirmed)")
             else:
+                self.mail_sent_items[row]["_verification_unavailable"] = True
                 status = ("? Submission uncertain — no provider ID"
                           if self.mail_sent_items[row].get("outcome") == "uncertain"
                           and not self.mail_sent_items[row].get("provider_message_id")
@@ -6846,13 +6856,16 @@ class EnkyronWindow(QMainWindow):
             return
         address = str(item.get("recipient_email") or "Not set")[:254]
         if kind == "sent":
-            delivered_event = item.get("_delivery_event")
-            note = ("Delivered — confirmed by Resend" if delivered_event == "delivered"
-                    else "Resend event: " + str(delivered_event)
-                    if delivered_event in ("bounced", "failed", "suppressed", "complained")
-                    else "Submitted to Resend — delivery not confirmed"
-                    if item.get("outcome") == "accepted"
-                    else "Submission uncertain — verify before resending")
+            # Prioritize a selected older message within the existing serial verifier.
+            if (item.get("provider_message_id") and item.get("draft_id")
+                    and index not in self.mail_sent_verified_rows
+                    and index != self._verifying_sent_row):
+                if index in self.mail_sent_verification_queue:
+                    self.mail_sent_verification_queue.remove(index)
+                self.mail_sent_verification_queue.insert(0, index)
+                self._verify_next_sent_mail()
+            # The live badge is refreshed even if verification finishes after the preview.
+            note = ""
         else:
             state = item.get("mail_state") or "draft"
             note = ("External send reported by operator — not provider verified"
@@ -6861,14 +6874,20 @@ class EnkyronWindow(QMainWindow):
                     else "Provider submission recorded — delivery not confirmed")
         fallback = "Message content unavailable in the local draft record."
         draft_id = item.get("draft_id") if kind == "sent" else item.get("id")
-        meta = "To: {} · {}".format(address, note)
+        meta = "To: " + address + (" · " + note if note else "")
         if not draft_id:
             self.mail_inbox.show_local_record_preview(kind, index, fallback, meta)
             return
 
+        def still_current():
+            current = self.mail_sent_items if kind == "sent" else self.mail_unsent_items
+            return index < len(current) and current[index] is item
+
         def received(data, error):
+            if not still_current():
+                return
             draft = data.get("draft") if isinstance(data, dict) else None
-            if error or not isinstance(draft, dict):
+            if error or not isinstance(draft, dict) or str(draft.get("id")) != str(draft_id):
                 self.mail_inbox.show_local_record_preview(
                     kind, index, "Saved message could not be loaded.", meta
                 )
@@ -6876,8 +6895,8 @@ class EnkyronWindow(QMainWindow):
             displayed = self.mail_inbox.show_local_record_preview(
                 kind, index, draft.get("body_text") or "(Empty message)",
                 "From: {} · {}".format(
-                    draft.get("mailbox_key") or "Unspecified account", meta
-                )
+                    self.mail_inbox._mailboxes.get(draft.get("mailbox_key"), "Unspecified account"), meta
+                ), draft=draft
             )
             if (not displayed or kind != "sent"
                     or item.get("outcome") != "accepted"
@@ -6885,7 +6904,7 @@ class EnkyronWindow(QMainWindow):
                 return
 
             def related(result, failure):
-                if (failure or not isinstance(result, dict)
+                if (not still_current() or failure or not isinstance(result, dict)
                         or result.get("linked") is not True):
                     return
                 self.mail_inbox.show_local_sent_conversation(

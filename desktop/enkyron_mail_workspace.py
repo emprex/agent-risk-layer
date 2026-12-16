@@ -117,7 +117,8 @@ class ConversationDelegate(QStyledItemDelegate):
             if isinstance(icon, QIcon) and not icon.isNull():
                 icon.paint(painter, QRect(x, y+2*line+(line-12)//2, 12, 12))
                 x += 17
-            draw("  ·  ".join(t for t in (tags, detail) if t), x, right, y+2*line, "#4b6577", small=True)
+            tone = index.data(self.role + 3) or "#4b6577"
+            draw("  ·  ".join(t for t in (tags, detail) if t), x, right, y+2*line, tone, small=True)
         finally:
             painter.restore()
 
@@ -1474,8 +1475,8 @@ class MailInboxView(QWidget):
 
     def _build(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(10)
+        root.setContentsMargins(10, 7, 10, 6)
+        root.setSpacing(6)
 
         # Search and quick access stay visible even with the ribbon collapsed.
         toolbar = QHBoxLayout()
@@ -1537,7 +1538,7 @@ class MailInboxView(QWidget):
         self.command_bar.setStyleSheet(
             "QFrame#enkyronMailCommandBar {background:#eef4f7; border-radius:7px;}"
             "QPushButton, QToolButton {background:white; color:#183a4d; border:1px solid #d4e0e6;"
-            "border-radius:5px; padding:7px 9px;}"
+            "border-radius:5px; padding:5px 8px;}"
             "QPushButton:hover,QToolButton:hover {background:#def0f3;}"
             "QPushButton:disabled,QToolButton:disabled {background:#f7f9fa; color:#738493;}"
             "QPushButton#enkyronMailCompose {background:#146b7b;color:white;font-weight:bold;}"
@@ -1550,7 +1551,7 @@ class MailInboxView(QWidget):
         self.ribbon_tabs.setDrawBase(False)
         self.ribbon_tabs.setAccessibleName("Mail commands")
         self.ribbon_tabs.setStyleSheet(
-            "QTabBar::tab {padding:8px 14px; color:#315366; border-bottom:3px solid transparent;}"
+            "QTabBar::tab {padding:6px 12px; color:#315366; border-bottom:3px solid transparent;}"
             "QTabBar::tab:selected {color:#126778; border-color:#167380; background:white;}"
             "QTabBar::tab:hover {background:#e7f3f6;}")
         for name in ("Home", "Send / Receive", "Folder", "View"):
@@ -1570,7 +1571,7 @@ class MailInboxView(QWidget):
         self.ribbon = QStackedWidget()
         self.ribbon.addWidget(self.command_bar)
         self.command_rows = QHBoxLayout(self.command_bar)
-        self.command_rows.setContentsMargins(7, 6, 7, 6)
+        self.command_rows.setContentsMargins(6, 4, 6, 4)
         self.command_rows.setSpacing(7)
         self.primary_tools = QHBoxLayout()
         self.primary_tools.setSpacing(5)
@@ -1712,7 +1713,6 @@ class MailInboxView(QWidget):
         self.thread_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.thread_list.customContextMenuRequested.connect(self._thread_context_menu)
         left_layout.addWidget(self.thread_list, 1)
-        self.local_page_toolbar = QHBoxLayout()
         self.local_earlier_button = QPushButton("Previous")
         self.local_earlier_button.setObjectName("enkyronMailNewerPage")
         self.local_earlier_button.clicked.connect(
@@ -1723,9 +1723,14 @@ class MailInboxView(QWidget):
             lambda: self.localPageRequested.emit(self._local_page + 1))
         self.local_earlier_button.hide()
         self.local_later_button.hide()
-        self.local_page_toolbar.addWidget(self.local_earlier_button)
-        self.local_page_toolbar.addWidget(self.local_later_button)
-        left_layout.addLayout(self.local_page_toolbar)
+        for button, label, symbol in ((self.local_earlier_button, "Previous page", "‹"),
+                                      (self.local_later_button, "Next page", "›")):
+            button.setAccessibleName(label)
+            button.setToolTip(label)
+            button.setText(symbol)
+            button.setStyleSheet("QPushButton {padding:0 6px; font-size:18px; min-width:14px;}"
+                                 "QPushButton:hover {background:#deeff3;}")
+            order_tools.addWidget(button)
         self.list_pane = left
         self.reading_split = QSplitter(Qt.Orientation.Horizontal)
         self.reading_split.setChildrenCollapsible(False)
@@ -1817,9 +1822,13 @@ class MailInboxView(QWidget):
         self.meta.setObjectName("enkyronMailMeta")
         self.meta.setTextFormat(Qt.TextFormat.PlainText)
         self.meta.setWordWrap(True)
-        self.meta.setStyleSheet("color: #60768a;")
+        self.meta.setStyleSheet("color:#496479;")
         message_info = QHBoxLayout()
         message_info.addWidget(self.meta, 1)
+        self.delivery_badge = QLabel()
+        self.delivery_badge.setTextFormat(Qt.TextFormat.PlainText)
+        self.delivery_badge.hide()
+        message_info.addWidget(self.delivery_badge)
         right_layout.addLayout(message_info)
         self.find_bar = QFrame()
         find_row = QHBoxLayout(self.find_bar)
@@ -1838,7 +1847,7 @@ class MailInboxView(QWidget):
         self.find_bar.hide()
         right_layout.addWidget(self.find_bar)
         self.body = InlineMailBrowser()
-        self.body.setStyleSheet("QTextBrowser {font-size:12pt; background:white; color:#20354a;}")
+        self.body.setStyleSheet("QTextBrowser {font-size:12pt; background:white; color:#20354a; border:1px solid #d5e1e8; border-radius:6px; padding:8px;}")
         self.body.setObjectName("enkyronMailPlainTextPreview")
         self.body.setAccessibleName("Read-only conversation; external links disabled")
         self.body.setOpenExternalLinks(False)
@@ -2197,8 +2206,6 @@ class MailInboxView(QWidget):
     def _position_reader(self, index):
         self._restore_panes()
         self.list_title.setVisible(not index)
-        for button in (self.local_earlier_button, self.local_later_button):
-            (self.order_tools if index else self.local_page_toolbar).addWidget(button)
         self.reading_split.setOrientation(Qt.Orientation.Vertical if index else Qt.Orientation.Horizontal)
         self.reading_split.setSizes([220, 420] if index else [380, 700])
 
@@ -2252,8 +2259,6 @@ class MailInboxView(QWidget):
         )
         self.search.setPlaceholderText("Search all saved mail · press Enter")
         self.search.setAccessibleName("Search saved mail in NEMORYTH; press Enter")
-        self.local_earlier_button.show()
-        self.local_later_button.show()
         self.mail_sort.show()
         self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.quick_filter.show()
@@ -2266,7 +2271,8 @@ class MailInboxView(QWidget):
         left = QFrame()
         left.setObjectName("enkyronMailFolderSidebar")
         layout = QVBoxLayout(left)
-        layout.setContentsMargins(4, 2, 6, 2)
+        layout.setContentsMargins(2, 0, 5, 0)
+        layout.setSpacing(4)
         head = QHBoxLayout()
         head.addWidget(QLabel("FOLDERS"))
         head.addStretch()
@@ -2320,9 +2326,12 @@ class MailInboxView(QWidget):
         self.shortcuts_button.setText("Search folders")
         self.shortcuts_button.setToolTip("Save and reopen searches for this account during this session")
         self.shortcuts_button.clicked.connect(self._search_menu)
+        self.shortcuts_button.setStyleSheet("QToolButton {border:0; color:#165f72; padding:3px 6px;}"
+                                            "QToolButton:hover {background:#e4f2f6;}")
         layout.addWidget(self.shortcuts_button)
         layout.addWidget(self.folder_tree, 1)
         self.quick_move = QPushButton("Quick move…")
+        self.quick_move.setStyleSheet("QPushButton {padding:4px 6px;}")
         self.quick_move.setEnabled(False)
         self.quick_move.setToolTip("Move the selected conversation to a favorite folder")
         self.quick_move.clicked.connect(self._quick_move)
@@ -3569,10 +3578,11 @@ class MailInboxView(QWidget):
             self.search.clear()
             self.search.blockSignals(False)
         if self.local_mode:
-            self.local_earlier_button.setEnabled(False)
-            self.local_later_button.setEnabled(False)
+            self.local_earlier_button.hide()
+            self.local_later_button.hide()
         self.count.setText("0 conversations")
         self.subject.setText("Select a message")
+        self.delivery_badge.hide()
         self.meta.setText("")
         self.body.setPlainText(explanation)
         self.reader_stack.setCurrentIndex(0)
@@ -3712,6 +3722,8 @@ class MailInboxView(QWidget):
         )
         self._local_page = page if isinstance(page, int) and page >= 0 else 0
         if self.local_mode:
+            for button in (self.local_earlier_button, self.local_later_button):
+                button.setVisible(self._local_page > 0 or bool(has_more))
             self.local_earlier_button.setEnabled(self._local_page > 0)
             self.local_later_button.setEnabled(bool(has_more))
         self.items = list(items)
@@ -3828,13 +3840,14 @@ class MailInboxView(QWidget):
             date = _display_date(record.get("updated_at") or record.get("created_at") or record.get("recorded_at") or record.get("completed_at"))
             state = (str(record.get("mail_state") or "draft").replace("_", " ")
                      if kind == "drafts" else
-                     "Submitted to provider" if record.get("outcome") == "accepted"
-                     else "Submission uncertain")
+                     self._sent_status(record)[0])
             label = recipient + "\n" + subject + "\n" + state
             if date:
                 label += " · " + date
             item = QListWidgetItem(label)
             _conversation_fields(item, recipient, subject, date, state)
+            if kind == "sent":
+                item.setData(ConversationDelegate.role + 3, self._sent_status(record)[1])
             item.setData(Qt.ItemDataRole.UserRole, ("local-" + kind, index))
             item.setToolTip(subject)
             self.thread_list.addItem(item)
@@ -3899,6 +3912,28 @@ class MailInboxView(QWidget):
             self.thread_list.count()))
         return True
 
+    @staticmethod
+    def _sent_status(record):
+        event = record.get("_delivery_event")
+        if event == "delivered":
+            return "✓ Delivered", "#146846", "#dff5ea"
+        if event in ("failed", "bounced", "suppressed", "complained"):
+            return "× " + event.capitalize(), "#a42636", "#fce5e8"
+        if record.get("outcome") != "accepted":
+            return "Submission uncertain", "#86530b", "#fff1d6"
+        if record.get("_verification_unavailable"):
+            return "Delivery unverified", "#86530b", "#fff1d6"
+        return "Submitted to Resend", "#496479", "#edf3f7"
+
+    def _show_delivery(self, record):
+        label, ink, bg = self._sent_status(record)
+        self.delivery_badge.setText(label)
+        self.delivery_badge.setToolTip("Delivery confirmed by Resend" if record.get("_delivery_event") == "delivered"
+                                       else "Delivery not confirmed. Check the status before resending.")
+        self.delivery_badge.setStyleSheet(
+            f"color:{ink}; background:{bg}; padding:4px 8px; border-radius:5px; font-weight:600;")
+        self.delivery_badge.show()
+
     def update_local_sent_delivery(self, index, status):
         """Expose verified provider state in the same Sent message list."""
         if not self.local_mode or self._folder != "sent":
@@ -3915,6 +3950,11 @@ class MailInboxView(QWidget):
             recipient = str(record.get("recipient_email") or "Recipient not set")[:120]
             subject = str(record.get("subject") or "(No subject)")[:300]
             date = _display_date(record.get("updated_at") or record.get("created_at") or record.get("recorded_at") or record.get("completed_at"))
+            detail, ink, _ = self._sent_status(record)
+            _conversation_fields(item, recipient, subject, date, detail)
+            item.setData(ConversationDelegate.role + 3, ink)
+            if self.thread_list.currentItem() is item and not self.delivery_badge.isHidden():
+                self._show_delivery(record)
             item.setText(recipient + "\n" + subject + "\n"
                          + str(status)[:100] + (" · " + date if date else ""))
             return True
@@ -3942,6 +3982,7 @@ class MailInboxView(QWidget):
         self.body.show()
         self.body.reset_remote_images()
         self.body.setHtml(format_mail_message_cards(messages))
+        self.delivery_badge.hide()
         self.meta.setText(
             "{} messages · Sent + Inbox · Verified conversation".format(
                 len(messages[:50]))
@@ -3949,13 +3990,31 @@ class MailInboxView(QWidget):
         self.reader_stack.setCurrentIndex(1)
         return True
 
-    def show_local_record_preview(self, kind, index, body, metadata):
-        """Render fetched CRM draft content as inert plain text only."""
+    def show_local_record_preview(self, kind, index, body, metadata, draft=None):
+        """Start with inert text. Restore only local styles matching this saved revision."""
         selected = self.thread_list.currentItem()
         if (selected is None or selected.data(Qt.ItemDataRole.UserRole)
                 != ("local-" + kind, index) or kind != self._folder):
             return False
-        self.body.setPlainText(str(body or "")[:20000])
+        text = str(body or "")[:20000]
+        self.body.reset_remote_images()
+        self.body.setPlainText(text.replace("\ufffc", "[Image]"))
+        if draft and draft.get("revision") and draft.get("id"):
+            editor = MailComposer()
+            editor.setPlainText(text)
+            editor.restore(draft)
+            if editor.complete() and editor.runs() and editor.toPlainText() == text:
+                for name, content in editor.pictures.items():
+                    image = QImage.fromData(QByteArray.fromBase64(content.encode("ascii")), "PNG")
+                    self.body.document().addResource(QTextDocument.ResourceType.ImageResource, QUrl(name), image)
+                editor.selectAll()
+                cursor = self.body.textCursor()
+                cursor.select(cursor.SelectionType.Document)
+                cursor.insertFragment(editor.textCursor().selection())
+                cursor.movePosition(cursor.MoveOperation.Start)
+                self.body.setTextCursor(cursor)
+            editor.bar.deleteLater()
+            editor.deleteLater()
         self.meta.setText(str(metadata or "")[:500])
         self.reader_stack.setCurrentIndex(1)
         # For an outbound message, continuing the relationship is a new
@@ -3974,6 +4033,7 @@ class MailInboxView(QWidget):
         self.reply_all_button.setVisible(False)
         self.forward_button.setVisible(False)
         if kind == "sent":
+            self._show_delivery(record)
             self._show_sent_company_link(index)
         return True
 
@@ -4137,6 +4197,7 @@ class MailInboxView(QWidget):
         self.current_thread_mailbox = None
         self.subject.setText("Select a message")
         self.body.clear()
+        self.delivery_badge.hide()
         self.meta.setText("")
         self.reader_stack.setCurrentIndex(0)
         if not current or self.connection_state != "connected" or not self._mailboxes:
@@ -4931,7 +4992,7 @@ class MailInboxView(QWidget):
 
     def _reader_zoom(self, delta):
         size = max(9, min(22, self._reader_size + delta))
-        self.body.setStyleSheet("QTextBrowser {font-size:%dpt; background:white; color:#20354a;}" % size)
+        self.body.setStyleSheet("QTextBrowser {font-size:%dpt; background:white; color:#20354a; border:1px solid #d5e1e8; border-radius:6px; padding:8px;}" % size)
         self._reader_size = size
         if hasattr(self, "preferences"):
             self.preferences.setValue("zoom", size)

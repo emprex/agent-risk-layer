@@ -1107,3 +1107,57 @@ class ArchivedReader(unittest.TestCase):
         cards = format_mail_message_cards([{'from':'<img src="bad">','text':'<private>'}])
         self.assertNotIn('<img', cards)
         self.assertIn('&lt;private&gt;',cards)
+
+    def test_sent_badge_follows_verification_not_selection_order(self):
+        from desktop.enkyron_mail_workspace import ConversationDelegate, MailComposer
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_local_mode()
+        view.set_owner_mailboxes({'mailboxes':[dict(key=k,address=k+'@example.org') for k in ('direction','support')]})
+        view.activate_local_folder('sent')
+        records = [dict(draft_id=str(i), mailbox_key='direction', outcome='accepted',
+                        recipient_email='test@example.org', subject='Review') for i in range(2)]
+        view.show_local_records('sent',records)
+        view.thread_list.setCurrentRow(0)
+        editor = MailComposer()
+        editor.insertPlainText('<literal>')
+        editor.add_picture(True)
+        text = editor.toPlainText()
+        self.assertTrue(editor.persist('0', 1, text, editor.runs()))
+        view.show_local_record_preview('sent', 0, text, 'To: test@example.org', dict(id='0',revision=1))
+        self.assertEqual(view.body.toPlainText(), text)
+        self.assertFalse(view.body.allow_remote_images)
+        self.assertEqual(view.delivery_badge.text(),'Submitted to Resend')
+        records[1]['_delivery_event'] = 'bounced'
+        view.update_local_sent_delivery(1,'× Bounced')
+        self.assertEqual(view.delivery_badge.text(),'Submitted to Resend')
+        records[0]['_delivery_event'] = 'delivered'
+        view.update_local_sent_delivery(0,'✓ Delivered')
+        self.assertEqual(view.delivery_badge.text(),'✓ Delivered')
+        self.assertEqual(view.thread_list.item(0).data(ConversationDelegate.role)[3],'✓ Delivered')
+        view.thread_list.setCurrentRow(1)
+        self.assertTrue(view.delivery_badge.isHidden())
+        view.show_local_record_preview('sent', 1, text, 'To: test@example.org', dict(id='0',revision=2))
+        self.assertEqual(view.delivery_badge.text(),'× Bounced')
+        self.assertEqual(view.body.toPlainText(), '<literal>\n[Image]')
+
+    def test_paging_controls_only_for_multiple_pages(self):
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_local_mode()
+        view.set_owner_mailboxes({'mailboxes':[dict(key=k,address=k+'@example.org') for k in ('direction','support')]})
+        pages = []
+        view.localPageRequested.connect(pages.append)
+        view.show_threads('all', [], True)
+        self.assertFalse(view.local_later_button.isHidden())
+        self.assertFalse(view.local_earlier_button.isEnabled())
+        view.local_later_button.click()
+        view.show_threads('all', [], False, page=1)
+        self.assertFalse(view.local_earlier_button.isHidden())
+        view.local_earlier_button.click()
+        self.assertEqual(pages, [1, 0])
+        view.show_threads('all', [], False)
+        self.assertTrue(view.local_earlier_button.isHidden())
+        self.assertTrue(view.local_later_button.isHidden())
