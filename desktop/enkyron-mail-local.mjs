@@ -319,6 +319,10 @@ export async function syncMailHeaders(pool,actor,input={},{
   // its existing four-folder reconciliation. Never mutate provider folders.
   if(input?.inbox_only!==undefined&&typeof input.inbox_only!=='boolean')
     throw Error('Invalid Mail inbox poll');
+  const rules=Array.isArray(input?.rules)?input.rules.slice(0,16).filter(r=>
+    MAILBOXES.includes(r?.mailbox)&&typeof r.contains==='string'&&
+    r.contains.trim().length>=2&&r.contains.length<=80&&!/[\x00-\x1f\x7f]/.test(r.contains)&&
+    typeof r.folder==='string'&&/^user_[a-f0-9]{32}$/.test(r.folder)):[];
   const providerFolders=input?.inbox_only===true?['inbox']:PROVIDER;
   const permitted=(chosen==='all'?MAILBOXES:[chosen])
     .flatMap(mailbox=>providerFolders.map(folder=>({mailbox,folder,
@@ -361,7 +365,27 @@ export async function syncMailHeaders(pool,actor,input={},{
             [key,task.mailbox,rows.map(row=>row.id)]
           )).rows:[];
           const old=new Map(prior.map(item=>[String(item.thread_id),item.last_message_at]));
+          const applicable=task.folder==='inbox'?rules.filter(r=>r.mailbox===task.mailbox):[];
+          const allowed=new Set(applicable.length?(await client.query(
+            'SELECT folder_key FROM enkyron_mail_local_folders WHERE workspace_key=$1 '+
+            'AND folder_key=ANY($2::text[]) ORDER BY folder_key FOR SHARE',
+            [key,applicable.map(r=>r.folder)]
+          )).rows.map(r=>r.folder_key):[]);
           for(const row of rows){
+            const rule=!old.has(row.id)&&applicable.find(r=>allowed.has(r.folder)&&
+              row.subject.toLowerCase().includes(r.contains.trim().toLowerCase()));
+            if(rule){
+              const inserted=await client.query(
+                'INSERT INTO enkyron_mail_local_threads '+
+                '(workspace_key,mailbox_key,thread_id,provider_folder,folder_key,subject,last_message_at,unread) '+
+                'VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(workspace_key,mailbox_key,thread_id) '+
+                'DO NOTHING RETURNING thread_id',
+                [key,task.mailbox,row.id,task.folder,rule.folder,row.subject,row.last,row.unread]);
+              if(inserted.rows.length){
+                await audit(client,key,actor,'thread_moved',{target:rule.folder,automatic:true},task.mailbox,row.id);
+                continue;
+              }
+            }
             await client.query(
               'INSERT INTO enkyron_mail_local_threads '+
               '(workspace_key,mailbox_key,thread_id,provider_folder,folder_key,'+

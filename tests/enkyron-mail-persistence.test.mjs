@@ -163,4 +163,24 @@ test('Mail survives sync and reopening with its filing and read status', async t
   await assert.rejects(batch(batchResult.undo),/changed/);
   assert.deepEqual(await state(),[['archive',true],['archive',true]]);
   assert.equal((await db.query("SELECT count(*)::int AS n FROM enkyron_mail_local_events WHERE detail->>'batch'='true'")).rows[0].n,6);
+
+  const dest=(await call('createLocalMailFolder',{name:'Review queue'})).key;
+  const ruleId=randomUUID();
+  const route=async(box,id,folderKey=dest)=>call('syncMailHeaders',{
+    mailbox:box,inbox_only:true,rules:[
+      {mailbox:'support',contains:'REVIEW',folder:folderKey},
+      {mailbox:'support',contains:'project',folder:'trash'}]
+  },{listThreads:async()=>({items:[{id,subject:'Project review',unread:true,last_message_at:date}],has_more:false})});
+  const location=async id=>(await db.query(
+    "SELECT folder_key,provider_folder,unread FROM enkyron_mail_local_threads WHERE thread_id=$1",[id])).rows[0];
+  await route('support',ruleId);
+  assert.deepEqual(await location(ruleId),{folder_key:dest,provider_folder:'inbox',unread:true});
+  await call('moveLocalThread',{mailbox:'support',thread_id:ruleId,folder:'inbox'});
+  await route('support',ruleId);
+  assert.equal((await location(ruleId)).folder_key,'inbox');
+  const otherId=randomUUID(),missingId=randomUUID();
+  await route('direction',otherId);
+  await route('support',missingId,'user_'+'a'.repeat(32));
+  for(const id of [otherId,missingId])assert.equal((await location(id)).folder_key,'inbox');
+  assert.equal((await db.query("SELECT * FROM enkyron_mail_local_events WHERE detail->>'automatic'='true'")).rows.length,1);
 });

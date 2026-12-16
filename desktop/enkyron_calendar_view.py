@@ -136,6 +136,19 @@ class CalendarEntryDialog(QDialog):
             self.due_input = QTimeEdit(QTime(17, 0))
             self.due_input.setDisplayFormat("HH:mm")
             form.addRow("Due by", self.due_input)
+            presets = QHBoxLayout()
+            def choose_day(offset):
+                today = datetime.now(TZ).date()
+                day = today + timedelta(days=offset if offset is not None else 7 - today.weekday())
+                if self.edit_record is not None:
+                    self.has_due_date.setChecked(True)
+                self.date_input.setDate(QDate(day.year, day.month, day.day))
+            for label, offset in (("Today", 0), ("Tomorrow", 1), ("Next Monday", None)):
+                button = QPushButton(label)
+                button.setAutoDefault(False)
+                button.clicked.connect(lambda checked=False, n=offset: choose_day(n))
+                presets.addWidget(button)
+            form.addRow("", presets)
             if self.edit_record is not None:
                 self.has_due_date = QCheckBox("Task has a due date")
                 self.has_due_date.setChecked(bool(self.edit_record.get("due_at")))

@@ -44,7 +44,7 @@ if __package__:
     from .enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from .enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from .enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from .enkyron_mail_workspace import MailInboxView, format_mail_messages
+    from .enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker
     from .enkyron_calendar_view import MailCalendarView, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from .enkyron_mission_board import MissionBoardView
     from .enkyron_pilot_lab import PilotLabPanel
@@ -60,7 +60,7 @@ else:
     from enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from enkyron_mail_workspace import MailInboxView, format_mail_messages
+    from enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker
     from enkyron_calendar_view import MailCalendarView, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from enkyron_mission_board import MissionBoardView
     from enkyron_pilot_lab import PilotLabPanel
@@ -2812,7 +2812,7 @@ class EnkyronWindow(QMainWindow):
                 callback=received_bodies)
 
         self.bridge.call("mail-local-sync",
-            payload={"mailbox":"all","inbox_only":True},
+            payload={"mailbox":"all","inbox_only":True, "rules":self.mail_inbox.inbox_rules()},
             callback=received_headers)
 
     def sync_local_mail(self, mailbox=None):
@@ -2881,6 +2881,7 @@ class EnkyronWindow(QMainWindow):
                     state["stage"] = "bodies"
                     state["body"] = None
                     step()
+                payload["rules"] = self.mail_inbox.inbox_rules()
                 self.bridge.call("mail-local-sync", payload=payload, callback=received)
                 return
 
@@ -19930,7 +19931,13 @@ class EnkyronWindow(QMainWindow):
             "Show or hide CC/BCC without clearing recipients"
         )
         to_row.addWidget(self.crm_mail_more)
-        form.addRow("To", to_row)
+        def address_button(name, edit):
+            button = QPushButton(name + "…")
+            button.setEnabled(not read_only)
+            button.setToolTip("Choose " + name + " recipients from the CRM address book")
+            button.clicked.connect(lambda: self._pick_contacts(name, edit))
+            return button
+        form.addRow(address_button("To", self.crm_mail_to), to_row)
         self.crm_mail_cc = QLineEdit()
         self.crm_mail_cc.setObjectName("enkyronDraftCcRecipients")
         self.crm_mail_cc.setMaxLength(13000)
@@ -19939,7 +19946,7 @@ class EnkyronWindow(QMainWindow):
         )
         self.crm_mail_cc.setText(m03_cc_text)
         self.crm_mail_cc.setReadOnly(read_only)
-        form.addRow("CC", self.crm_mail_cc)
+        form.addRow(address_button("CC", self.crm_mail_cc), self.crm_mail_cc)
         self.crm_mail_bcc = QLineEdit()
         self.crm_mail_bcc.setObjectName("enkyronDraftBccRecipients")
         self.crm_mail_bcc.setMaxLength(13000)
@@ -19948,7 +19955,7 @@ class EnkyronWindow(QMainWindow):
         )
         self.crm_mail_bcc.setText(m03_bcc_text)
         self.crm_mail_bcc.setReadOnly(read_only)
-        form.addRow("BCC", self.crm_mail_bcc)
+        form.addRow(address_button("BCC", self.crm_mail_bcc), self.crm_mail_bcc)
         cc_label = form.labelForField(self.crm_mail_cc)
         bcc_label = form.labelForField(self.crm_mail_bcc)
 
@@ -20221,6 +20228,31 @@ class EnkyronWindow(QMainWindow):
         dialog._close_approved = True
         dialog.accept()
         self.show_mail_draft_dialog(recovered)
+
+    def _pick_contacts(self, name, edit):
+        parent = self.crm_draft_dialog
+        if edit.isReadOnly() or not parent or not parent.isVisible():
+            return
+        fields = (self.crm_mail_to, self.crm_mail_cc, self.crm_mail_bcc)
+        before = [field.text() for field in fields]
+        existing = [part.strip() for value in before for part in re.split(r"[,;]", value) if part.strip()]
+        picker = RecipientPicker(parent, self.bridge, name, existing)
+        accepted = picker.exec()
+        picker.deleteLater()
+        if (not accepted or not picker.chosen or parent is not self.crm_draft_dialog
+                or not parent.isVisible() or edit.isReadOnly() or before != [field.text() for field in fields]):
+            return
+        value = ", ".join(filter(None, [edit.text().rstrip(" ,;"), *picker.chosen.values()]))
+        if len(value) > edit.maxLength():
+            QMessageBox.warning(parent, "Address book", "The recipient list is too long.")
+            return
+        self.crm_mail_recipient_timer.stop()
+        self.crm_mail_recipient_seq += 1
+        self.crm_mail_recipient_matches = {}
+        self.crm_mail_to_completer.model().setStringList([])
+        edit.setText(value)
+        if edit is self.crm_mail_to:
+            self.mail_recipient_text_edited(value)
 
     def mail_recipient_text_edited(self, _text):
         """Typing invalidates a previously chosen contact."""

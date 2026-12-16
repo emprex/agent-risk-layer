@@ -525,3 +525,69 @@ class ArchivedReader(unittest.TestCase):
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
             view.delete_folder.click()
         self.assertEqual(writes, [('user_a', 'Sales')])
+
+    def test_address_book_stale_matches_and_duplicates(self):
+        from desktop.enkyron_mail_workspace import RecipientPicker
+        from PySide6.QtCore import Qt
+        from unittest.mock import Mock
+        app = QApplication.instance() or QApplication([])
+        bridge = Mock()
+        picker = RecipientPicker(None, bridge, 'BCC', ['FIRST@example.org'])
+        self.addCleanup(picker.close)
+        picker.show()
+        def search(term):
+            picker.query.setText(term)
+            picker.timer.stop()
+            picker._search()
+            return bridge.call.call_args.kwargs['callback']
+        first = search('first')
+        second = search('second')
+        data = dict(available=True, items=[dict(email=e+'@example.org') for e in
+                                          ['first', 'second', 'SECOND', 'a,b']])
+        first(data, None)
+        self.assertEqual(picker.results.count(), 0)
+        second(data, None)
+        self.assertEqual(picker.results.count(), 2)
+        self.assertFalse(picker.results.item(0).flags() & Qt.ItemFlag.ItemIsEnabled)
+        picker.results.item(1).setCheckState(Qt.CheckState.Checked)
+        search('third')(dict(available=True, items=[dict(email='third@example.org')]), None)
+        picker.results.item(0).setCheckState(Qt.CheckState.Checked)
+        self.assertEqual(list(picker.chosen.values()), ['second@example.org', 'third@example.org'])
+        picker.clear.click()
+        self.assertFalse(picker.add.isEnabled())
+
+    def test_task_shortcuts(self):
+        from desktop.enkyron_calendar_view import CalendarEntryDialog, TZ
+        from PySide6.QtCore import QDate
+        from PySide6.QtWidgets import QPushButton
+        from datetime import datetime, timedelta
+        app = QApplication.instance() or QApplication([])
+        task = CalendarEntryDialog(QDate.currentDate(), 'task')
+        self.addCleanup(task.close)
+        today = datetime.now(TZ).date()
+        buttons = {b.text(): b for b in task.findChildren(QPushButton)}
+        for name, days in [('Today', 0), ('Tomorrow', 1), ('Next Monday', 7-today.weekday())]:
+            buttons[name].click()
+            self.assertEqual(task.date_input.date().toPython(), today + timedelta(days=days))
+
+    def test_rule_dialog_save_and_cancel(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QPushButton
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_owner_mailboxes({'mailboxes': [
+            dict(key=k, address=k+'@example.org') for k in ('direction', 'support')]})
+        view.set_local_mode()
+        key = 'user_' + 'a'*32
+        view.set_local_folders([dict(key=key, name='Projects', system=False)])
+        def click(name):
+            dialog = app.activeModalWidget()
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == name).click()
+        QTimer.singleShot(0, lambda: click('Save rules'))
+        view._manage_rules('support', 'Project')
+        QTimer.singleShot(0, lambda: click('Cancel'))
+        view._manage_rules('direction', 'Other')
+        self.assertEqual(view.inbox_rules(), [dict(mailbox='support', contains='Project', folder=key)])
+        view.set_owner_mailboxes({})
+        self.assertEqual(view.inbox_rules(), [])

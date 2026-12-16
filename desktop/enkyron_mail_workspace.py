@@ -12,11 +12,11 @@ if __package__:
 else:
     from enkyron_mail_html import archive_text, safe_mail_html, _mail_image_url
 
-from PySide6.QtCore import QSettings, QSignalBlocker, Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
+from PySide6.QtCore import QTimer, QSettings, QSignalBlocker, Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
-    QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QDialog, QFormLayout, QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSplitter,
     QStackedWidget, QVBoxLayout, QWidget, QTreeWidget, QTreeWidgetItem, QInputDialog,
     QTextBrowser, QMessageBox, QScrollArea, QCheckBox, QToolButton,
@@ -489,6 +489,116 @@ class MailFilters(QTabBar):
 
     def currentData(self):
         return self.tabData(self.currentIndex())
+
+
+
+class RecipientPicker(QDialog):
+    """Stage selections locally until the operator accepts the dialog."""
+    def __init__(self, parent, bridge, field, existing):
+        super().__init__(parent)
+        self.setWindowTitle("Address book · " + field)
+        self.resize(570, 410)
+        self.bridge = bridge
+        self.existing = {email.casefold() for email in existing}
+        self.chosen = {}
+        self.version = 0
+        layout = QVBoxLayout(self)
+        self.query = QLineEdit()
+        self.query.setMaxLength(120)
+        self.query.setPlaceholderText("Find a contact by name, company or email")
+        layout.addWidget(self.query)
+        self.status = QLabel("Enter at least two characters to search CRM contacts.")
+        layout.addWidget(self.status)
+        self.results = QListWidget()
+        layout.addWidget(self.results)
+        self.summary = QLabel()
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setWordWrap(True)
+        summary_area = QScrollArea()
+        summary_area.setWidgetResizable(True)
+        summary_area.setMaximumHeight(78)
+        summary_area.setWidget(self.summary)
+        layout.addWidget(summary_area)
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        self.clear = QPushButton("Clear selection")
+        self.clear.clicked.connect(self._reset)
+        buttons.addWidget(self.clear)
+        buttons.addStretch()
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        self.add = QPushButton("Add to " + field)
+        self.add.setEnabled(False)
+        self.add.clicked.connect(self.accept)
+        buttons.addWidget(self.add)
+        for button in (cancel, self.add, self.clear):
+            button.setAutoDefault(False)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._search)
+        self.query.textChanged.connect(self._changed)
+        self.results.itemChanged.connect(self._select)
+        self.finished.connect(self._stop)
+
+    def _stop(self, *_):
+        self.version += 1
+        self.timer.stop()
+
+    def _changed(self, text):
+        self._stop()
+        self.results.clear()
+        if len(text.strip()) < 2:
+            self.status.setText("Enter at least two characters.")
+            return
+        self.status.setText("Searching…")
+        self.timer.start(250)
+
+    def _search(self):
+        version = self.version
+        def received(data, error):
+            if version != self.version or not self.isVisible():
+                return
+            if error or not isinstance(data, dict) or not data.get("available"):
+                self.status.setText("Contacts unavailable. Try again or enter an address manually.")
+                return
+            seen = set()
+            for record in (data.get("items") or [])[:12]:
+                email = str(record.get("email") or "").strip() if isinstance(record, dict) else ""
+                key = email.casefold()
+                if key in seen or len(email) > 254 or not re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+", email):
+                    continue
+                seen.add(key)
+                label = "{} · {}  <{}>".format(record.get("full_name") or "Contact",
+                                              record.get("company_name") or "CRM", email)
+                item = QListWidgetItem(label)
+                item.setData(Qt.ItemDataRole.UserRole, email)
+                if key in self.existing:
+                    item.setText(label + "  · Already added")
+                    item.setFlags(Qt.ItemFlag.NoItemFlags)
+                else:
+                    item.setCheckState(Qt.CheckState.Checked if key in self.chosen else Qt.CheckState.Unchecked)
+                self.results.addItem(item)
+            self.status.setText("Refine your search for more results." if data.get("more") else
+                                "Tick contacts to add them." if seen else "No matching contacts.")
+        self.bridge.call("crm-mail-recipients", self.query.text().strip(), callback=received)
+
+    def _reset(self):
+        self.chosen.clear()
+        self._changed(self.query.text())
+        self.summary.clear()
+        self.add.setEnabled(False)
+
+    def _select(self, item):
+        email = item.data(Qt.ItemDataRole.UserRole)
+        if item.checkState() == Qt.CheckState.Checked:
+            self.chosen[email.casefold()] = email
+        else:
+            self.chosen.pop(email.casefold(), None)
+        self.summary.setText(", ".join(self.chosen.values()))
+        self.add.setEnabled(bool(self.chosen) and len(self.existing) + len(self.chosen) <= 50)
+        if len(self.existing) + len(self.chosen) > 50:
+            self.status.setText("Select at most 50 recipients across To, Cc and Bcc.")
 
 
 class MailInboxView(QWidget):
@@ -1175,6 +1285,7 @@ class MailInboxView(QWidget):
                                     lambda: self._edit_folder(self._folder, delete=True))
         action(folders, "New label…", self.create_label_prompt)
         self.pin_folder = action(folders, "Add to Favorites", self._toggle_favorite)
+        action(folders, "Rules…", self._manage_rules)
         folders.addStretch()
         view = page()
         self.show_folders = QCheckBox("Folder pane")
@@ -1408,6 +1519,108 @@ class MailInboxView(QWidget):
         from hashlib import sha256
         identity = json.dumps(sorted(self._mailboxes.items())).encode()
         return "accounts/" + sha256(identity).hexdigest() + "/"
+
+    def inbox_rules(self):
+        if not self._mailboxes or not hasattr(self, "preferences"):
+            return []
+        raw = self.preferences.value(self._account_preferences() + "rules", "[]")
+        try:
+            rules = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(rules, list):
+            return []
+        return [r for r in rules[:16] if isinstance(r, dict)
+                and set(r) == {"mailbox", "contains", "folder"}
+                and r["mailbox"] in self._mailboxes
+                and isinstance(r["contains"], str) and 2 <= len(r["contains"].strip()) <= 80
+                and r["contains"].isprintable() and isinstance(r["folder"], str)
+                and re.fullmatch("user_[a-f0-9]{32}", r["folder"])]
+
+    def _manage_rules(self, mailbox=None, subject=""):
+        if not self._mailboxes:
+            return
+        path = self._account_preferences() + "rules"
+        rules = self.inbox_rules()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Inbox rules")
+        dialog.resize(610, 370)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("New Inbox conversations only · First match wins · Local folders only"))
+        listing = QListWidget()
+        layout.addWidget(listing)
+        remove = QPushButton("Remove selected rule")
+        layout.addWidget(remove)
+        account, dest = QComboBox(), QComboBox()
+        for key, address in self._mailboxes.items():
+            account.addItem(address, key)
+        account.setCurrentIndex(max(0, account.findData(mailbox or self.current_thread_mailbox or self.selected_mailbox)))
+        for f in self.local_folders:
+            if isinstance(f, dict) and re.fullmatch("user_[a-f0-9]{32}", str(f.get("key"))):
+                dest.addItem(f["name"], f["key"])
+        form = QFormLayout()
+        layout.addLayout(form)
+        form.addRow("Account", account)
+        term = QLineEdit()
+        term.setMaxLength(80)
+        term.setText(subject)
+        term.selectAll()
+        term.setPlaceholderText("Words or phrase, e.g. Meeting minutes")
+        form.addRow("Subject contains", term)
+        form.addRow("Move to", dest)
+        note = QLabel("Create a custom folder first." if not dest.count() else
+                      "Rules are saved on this computer. Existing mail stays where it is.")
+        layout.addWidget(note)
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        add = QPushButton("Add rule")
+        add.setEnabled(bool(dest.count()))
+        buttons.addWidget(add)
+        buttons.addStretch()
+        cancel, save = QPushButton("Cancel"), QPushButton("Save rules")
+        cancel.clicked.connect(dialog.reject)
+        def finish():
+            if term.text().strip():
+                append()
+            if not term.text().strip():
+                dialog.accept()
+        save.clicked.connect(finish)
+        buttons.addWidget(cancel)
+        buttons.addWidget(save)
+
+        def refresh():
+            listing.clear()
+            for r in rules:
+                i = dest.findData(r["folder"])
+                name = dest.itemText(i) if i >= 0 else "Missing folder · inactive"
+                listing.addItem(f'{r["mailbox"]}  ·  {r["contains"]}  →  {name}')
+            remove.setEnabled(bool(rules))
+
+        def append():
+            value = term.text().strip()
+            if len(value) < 2 or not value.isprintable() or len(rules) >= 16:
+                note.setText("Use 2–80 characters. Maximum 16 rules.")
+                return
+            if any(r["mailbox"] == account.currentData() and r["contains"].casefold() == value.casefold()
+                   for r in rules):
+                note.setText("This account already has a rule for that phrase.")
+                return
+            rules.append(dict(mailbox=account.currentData(), contains=value, folder=dest.currentData()))
+            term.clear()
+            note.setText("Choose Save rules to apply your changes.")
+            refresh()
+
+        def discard():
+            if listing.currentRow() >= 0:
+                rules.pop(listing.currentRow())
+                refresh()
+
+        remove.clicked.connect(discard)
+        add.clicked.connect(append)
+        add.setDefault(True)
+        refresh()
+        if dialog.exec() and path == self._account_preferences() + "rules":
+            self.preferences.setValue(path, json.dumps(rules, ensure_ascii=False))
 
     def _favorites(self):
         return self.preferences.value(self._account_preferences() + "favorites", [], type=list)
@@ -1772,6 +1985,9 @@ class MailInboxView(QWidget):
         entry = self.items[entry_index] if 0 <= entry_index < len(self.items) else {}
         flagged = bool(isinstance(entry, dict) and entry.get("flagged") is True)
         unread = bool(isinstance(entry, dict) and entry.get("unread") is True)
+        if self._folder == "inbox" and isinstance(entry, dict):
+            subject = str(entry.get("subject") or "")[:80]
+            menu.addAction("Create rule…", lambda: self._manage_rules(mailbox, subject))
         read_action = menu.addAction("Mark as read" if unread else "Mark as unread")
         read_action.triggered.connect(
             lambda _checked=False: self.localReadRequested.emit(
