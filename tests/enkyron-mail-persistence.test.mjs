@@ -38,6 +38,13 @@ test('Mail survives sync and reopening with its filing and read status', async t
   const msg={from:'demo@example.invalid',to:['support@example.invalid'],id:randomUUID(),subject,text:'Planning London',created_at:date};
   await call('fetchAndCacheThread',sel,{listMessages:async()=>({items:[msg],has_more:false})});
   assert.equal((await call('localMailList')).items[0].unread,true);
+  await assert.rejects(call('localMailList',{field:'bogus'}),/Invalid Mail search field/);
+  for (const [only,search] of [['from','DEMO@'],['to','support@'],['subject','Project review'],['body','planning']]) {
+    for (const field of ['all','from','to','subject','body']) {
+      const result=await call('localMailList',{folder:'all',search,field,filter:'unread'});
+      assert.deepEqual(result.items.map(r=>r.id),field==='all'||field===only?[thread_id]:[]);
+    }
+  }
   await assert.rejects(call('localMailList',{filter:'bad'}),/Invalid Mail filter/);
   await assert.rejects(call('localMailList',{filter:'attachments'}),/schema 113/);
   await db.exec('CREATE TABLE enkyron_mail_attachment_quarantine(workspace_key text,mailbox_key text,message_id uuid)');

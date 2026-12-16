@@ -142,3 +142,48 @@ class ArchivedReader(unittest.TestCase):
         self.assertEqual(view.reply_body.toPlainText(), 'Unsent text')
         view.hide_reply_editor()
         self.assertTrue(view.quick_filter.isEnabled())
+
+    def test_persistent_commands_search_and_expand(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.resize(1450, 720)
+        view.set_owner_mailboxes({'mailboxes': [dict(key=k, address=k+'@example.org')
+                                                for k in ('support', 'direction')]})
+        view.set_local_mode()
+        view.show()
+        app.processEvents()
+        for button in (view.reply_button, view.forward_button, view.reply_all_button,
+                       view.trash_action, view.archive_action, view.move_action):
+            self.assertTrue(button.isVisible())
+            self.assertFalse(button.isEnabled())
+        self.assertEqual([view.quick_filter.tabText(i) for i in range(4)],
+                         ['All', 'Unread', 'Starred', 'Attachments'])
+        actions = []
+        view.newEmailRequested.connect(lambda: actions.append('compose'))
+        view.refreshRequested.connect(lambda key: actions.append(key))
+        view.localSearchRequested.connect(lambda q: actions.append((view.search_scope.currentData(), q)))
+        view.new_email_button.click()
+        view.refresh_button.click()
+        view.search_scope.setCurrentIndex(1)
+        view.search.setText('demo@example.org')
+        view.search_submit.click()
+        self.assertEqual(actions, ['compose', 'all', ('from', 'demo@example.org')])
+        key = '00000000-0000-0000-0000-000000000001'
+        row = dict(id=key, mailbox='direction', folder_key='inbox', subject='Review')
+        view.show_threads('all', [row], folder='inbox')
+        view.thread_list.setCurrentRow(0)
+        self.assertTrue(view.show_messages('direction', key, [dict(row, text='Example')]))
+        self.assertTrue(view.reply_button.isEnabled())
+        view.expand_action.click()
+        self.assertTrue(view.list_pane.isHidden())
+        self.assertTrue(view.folder_pane.isHidden())
+        self.assertIn('Example', view.body.toPlainText())
+        QTest.keyClick(view.body, Qt.Key.Key_F8)
+        self.assertTrue(view.list_pane.isVisible())
+        view.expand_action.click()
+        view._clear_threads('New mailbox')
+        self.assertTrue(view.folder_pane.isVisible())
+        self.assertFalse(view.trash_action.isEnabled())

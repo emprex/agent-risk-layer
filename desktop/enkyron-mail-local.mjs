@@ -142,6 +142,9 @@ export async function localMailList(pool,actor,input={}){
   const sort=input.sort??'newest';
   if(!['newest','oldest'].includes(sort))throw Error('Invalid Mail sort order');
   const direction=sort==='oldest'?'ASC':'DESC';
+  const field = input.field ?? 'all';
+  if (!['all','from','to','subject','body'].includes(field))
+    throw Error('Invalid Mail search field');
   const filter = input.filter ?? 'all';
   if (!['all','unread','flagged','attachments'].includes(filter))
     throw Error('Invalid Mail filter');
@@ -196,27 +199,27 @@ export async function localMailList(pool,actor,input={}){
     'AND ($3::text=\'all\' OR t.mailbox_key=$3) '+
     condition +
     'AND ($4::text=\'\' OR '+
-    'POSITION(LOWER($4) IN LOWER(t.subject))>0 OR '+
-    'EXISTS (SELECT 1 FROM enkyron_mail_local_messages m '+
-    'WHERE m.workspace_key=t.workspace_key AND m.mailbox_key=t.mailbox_key '+
-    'AND m.thread_id=t.thread_id AND ('+
-    'POSITION(LOWER($4) IN LOWER(m.sender))>0 OR '+
-    'POSITION(LOWER($4) IN LOWER(m.subject))>0 OR '+
-    'POSITION(LOWER($4) IN LOWER(m.recipients::text))>0 OR '+
-    'POSITION(LOWER($4) IN LOWER(m.body_text))>0)) OR '+
-    'EXISTS (SELECT 1 FROM enkyron_mail_thread_labels tl2 '+
-    'JOIN enkyron_mail_local_labels l2 '+
-    'ON l2.workspace_key=tl2.workspace_key AND l2.label_id=tl2.label_id '+
-    'WHERE tl2.workspace_key=t.workspace_key AND tl2.mailbox_key=t.mailbox_key '+
-    'AND tl2.thread_id=t.thread_id AND '+
-    'POSITION(LOWER($4) IN LOWER(l2.name))>0)) '+
+    `($7::text IN ('all','subject') AND POSITION(LOWER($4) IN LOWER(t.subject))>0) OR
+     EXISTS (SELECT 1 FROM enkyron_mail_local_messages m
+       WHERE m.workspace_key=t.workspace_key AND m.mailbox_key=t.mailbox_key
+       AND m.thread_id=t.thread_id AND (
+         ($7 IN ('all','from') AND POSITION(LOWER($4) IN LOWER(m.sender))>0) OR
+         ($7 IN ('all','subject') AND POSITION(LOWER($4) IN LOWER(m.subject))>0) OR
+         ($7 IN ('all','to') AND POSITION(LOWER($4) IN LOWER(m.recipients::text))>0) OR
+         ($7 IN ('all','body') AND POSITION(LOWER($4) IN LOWER(m.body_text))>0)
+       )) OR
+     ($7='all' AND EXISTS (SELECT 1 FROM enkyron_mail_thread_labels tl2
+       JOIN enkyron_mail_local_labels l2
+       ON l2.workspace_key=tl2.workspace_key AND l2.label_id=tl2.label_id
+       WHERE tl2.workspace_key=t.workspace_key AND tl2.mailbox_key=t.mailbox_key
+       AND tl2.thread_id=t.thread_id AND POSITION(LOWER($4) IN LOWER(l2.name))>0))) `+
     'GROUP BY t.mailbox_key,t.thread_id,t.subject,external_mail.sender,external_to.recipient,'+
     't.last_message_at,sort_hint.latest_created_at,'+
     't.unread,t.flagged,t.folder_key,t.provider_folder '+
     'ORDER BY sort_at '+direction+',t.mailbox_key,t.thread_id LIMIT 51 OFFSET $5',
-    [key,folder,mailbox,search,page*50,OWN_EMAILS]
+    [key,folder,mailbox,search,page*50,OWN_EMAILS,field]
   )).rows;
-  return {mailbox,folder,search,page,sort,filter,items:rows.slice(0,50),
+  return {mailbox,folder,search,page,sort,filter,field,items:rows.slice(0,50),
     has_more:rows.length>50,source:'local'};
 }
 // E04-04A. Existing schema 112 already has crm_company_id on each thread.

@@ -2634,6 +2634,7 @@ class EnkyronWindow(QMainWindow):
         folder = self.mail_inbox.selected_folder
         sort = self.mail_inbox.mail_sort.currentData() or "newest"
         quick = self.mail_inbox.quick_filter.currentData()
+        field = self.mail_inbox.search_scope.currentData()
         request = object()
         self._mail_list_request = request
         self.mail_inbox.set_connection_state("connected")
@@ -2660,6 +2661,7 @@ class EnkyronWindow(QMainWindow):
             if (self.mail_inbox.selected_mailbox not in (None, mailbox)
                     or folder != self.mail_inbox.selected_folder
                     or self._mail_list_request is not request
+                    or (query and field != self.mail_inbox.search_scope.currentData())
                     or quick != self.mail_inbox.quick_filter.currentData()
                     or sort != self.mail_inbox.mail_sort.currentData()
                     or (query and self.mail_inbox.search.text().strip().casefold()
@@ -2692,7 +2694,7 @@ class EnkyronWindow(QMainWindow):
                     payload={"folder":folder,"mailbox":mailbox},callback=filed)
         self.bridge.call("mail-local-list",
             payload={"mailbox":mailbox,"folder":request_folder,
-                     "search":query,"page":page,"sort":sort,"filter":quick},callback=received)
+                     "search":query,"page":page,"sort":sort,"filter":quick,"field":field},callback=received)
 
     def archive_mail_batch(self):
         """Archive up to four saved messages in NEMORYTH, if schema 113 exists.

@@ -3,6 +3,22 @@
 Track with #602 and #607. Finish everyday mail work before expanding NEMORYTH.
 Use synthetic fixtures in tests. Never commit customer mail, credentials or exports.
 
+## Desktop check
+
+Close the old process after saving drafts. From the updated checkout run
+`python3 desktop/enkyron.py` in the usual PySide6 environment. Mail should
+show New email at the left and four filters above the panes even before
+selecting a message. A disabled command needs a compatible selection.
+
+![Qt Mail workspace with synthetic messages](ENK-06-mail.png)
+
+The screenshot shows the actual Qt widget with synthetic messages. The system
+icon theme and text scaling may differ. Press F8 to expand or restore a message.
+Ctrl+N composes, Ctrl+R replies, Ctrl+Shift+R opens Reply all, Ctrl+F finds
+in the current message, Ctrl+Shift+F focuses search and F5 requests a sync.
+Search by From, To, Subject or Body using Search or Enter. Body covers cached
+plain text only. The search does not inspect attachments or all archived HTML.
+
 ## Reference workflows
 
 - [Evolution](https://help.gnome.org/evolution/intro-main-window.html) — folders, toolbar, search, list and preview together.
@@ -31,8 +47,9 @@ width and on a second display. Work windows must move and resize independently.
 - [x] In Spam, Not spam requests a move to the local Inbox for the selected conversation. Ignore stale selection.
 - [ ] Check Archive, Spam, Trash, restore, move, read/unread, flag, labels and custom folders across refresh and restart. Verify an unsent response survives navigation.
 - [x] Filter unread, starred and attachment references before pagination in saved conversations. Verify sender mailbox isolation for attachment matches.
+- [x] Exercise persistent commands, explicit From/To/Subject/Body searches, and F8 expansion and restore with fixtures.
 - [x] Test toolbar signals for read state, stars, separate window and Reply all. Keep unsent text when updating the star.
-- [ ] Check all-mail search and sorting. Complete sender, recipient and date filters. Verify bulk selection, undo and duplicate handling.
+- [ ] Check all-mail search and sorting. Complete date filters and search beyond cached text. Verify bulk selection, undo and duplicate handling.
 - [ ] Distinguish local filing from provider actions. Verify sender blocking, reversible rules, safe unsubscribe and false-positive recovery separately. Moving mail locally does not stop delivery.
 
 ### 3. Write, send and follow up

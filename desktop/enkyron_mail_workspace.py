@@ -13,10 +13,10 @@ else:
     from enkyron_mail_html import archive_text, safe_mail_html, _mail_image_url
 
 from PySide6.QtCore import Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
-from PySide6.QtGui import QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QAbstractItemView, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSplitter,
     QStackedWidget, QVBoxLayout, QWidget, QTreeWidget, QTreeWidgetItem, QInputDialog,
     QTextBrowser, QMessageBox, QScrollArea, QCheckBox, QToolButton,
@@ -445,6 +445,27 @@ def format_mail_message_cards(messages, allow_remote_images=False, *, plain_view
     ) if cards else ""
 
 
+class MailFilters(QTabBar):
+    """Persistent, mutually exclusive filters for the full conversation query."""
+    def __init__(self):
+        super().__init__()
+        self.setExpanding(False)
+        self.setDrawBase(False)
+        self.setUsesScrollButtons(True)
+        for name, value in (("All", "all"), ("Unread", "unread"),
+                            ("Starred", "flagged"), ("Attachments", "attachments")):
+            self.setTabData(self.addTab(name), value)
+        self.setStyleSheet(
+            "QTabBar::tab {background:#edf3f6; color:#35556a; padding:7px 12px;"
+            "border:0; margin-right:2px; border-radius:5px;}"
+            "QTabBar::tab:hover {background:#d7e9ed;}"
+            "QTabBar::tab:selected {background:#176c7b; color:white;}"
+            "QTabBar::tab:disabled {background:#eef1f3; color:#8696a3;}")
+
+    def currentData(self):
+        return self.tabData(self.currentIndex())
+
+
 class MailInboxView(QWidget):
     """Compact Inbox with an empty state, searchable list and reading pane."""
 
@@ -526,7 +547,9 @@ class MailInboxView(QWidget):
         toolbar.setSpacing(10)
         self.account_picker = QComboBox()
         self.account_picker.setObjectName("enkyronMailAccountPicker")
-        self.account_picker.setMinimumWidth(230)
+        self.account_picker.setMinimumWidth(170)
+        self.account_picker.setMinimumContentsLength(19)
+        self.account_picker.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.account_picker.setAccessibleName("Filter messages by email account")
         self.account_picker.setToolTip("Inbox account")
         self.account_picker.currentIndexChanged.connect(self._account_changed)
@@ -549,17 +572,50 @@ class MailInboxView(QWidget):
         self.search.setEnabled(False)
         self.search.textChanged.connect(self._filter)
         self.search.returnPressed.connect(self._search_saved_mail)
+        self.search_scope = QComboBox()
+        self.search_scope.setAccessibleName("Search field")
+        for name, value in (("All fields", "all"), ("From", "from"), ("To", "to"),
+                            ("Subject", "subject"), ("Body", "body")):
+            self.search_scope.addItem(name, value)
+        self.search_scope.currentIndexChanged.connect(self._change_search_scope)
+        self.search_scope.hide()
+        toolbar.addWidget(self.search_scope)
         toolbar.addWidget(self.search, 1)
+        self.search_submit = QToolButton()
+        self.search_submit.setText("Search")
+        self.search_submit.setToolTip("Search saved conversations across folders (Enter)")
+        self.search_submit.setStyleSheet("QToolButton {padding:6px 10px; border:1px solid #c7d7df;"
+                                       "border-radius:5px; background:white;} QToolButton:hover {background:#def0f3;}")
+        self.search_submit.clicked.connect(self._search_saved_mail)
+        self.search_submit.hide()
+        toolbar.addWidget(self.search_submit)
         self.refresh_button = QPushButton("Refresh")
         self.refresh_button.setObjectName("enkyronMailRefresh")
         self.refresh_button.setToolTip("Fetch the latest conversations from Resend.")
         self.refresh_button.setEnabled(False)
         self.refresh_button.clicked.connect(self._refresh)
-        toolbar.addWidget(self.refresh_button)
         self.new_email_button = QPushButton("New email")
         self.new_email_button.setObjectName("enkyronMailCompose")
         self.new_email_button.clicked.connect(self.newEmailRequested.emit)
-        toolbar.addWidget(self.new_email_button)
+        self.command_bar = QFrame()
+        self.command_bar.setObjectName("enkyronMailCommandBar")
+        self.command_bar.setStyleSheet(
+            "QFrame#enkyronMailCommandBar {background:#eef4f7; border-radius:7px;}"
+            "QPushButton, QToolButton {background:white; color:#183a4d; border:1px solid #d4e0e6;"
+            "border-radius:5px; padding:7px 9px;}"
+            "QPushButton:hover,QToolButton:hover {background:#def0f3;}"
+            "QPushButton:disabled,QToolButton:disabled {background:#f7f9fa; color:#738493;}"
+            "QPushButton#enkyronMailCompose {background:#146b7b;color:white;font-weight:bold;}"
+            "QPushButton#enkyronMailCompose:hover {background:#105663;}")
+        self.command_rows = QHBoxLayout(self.command_bar)
+        self.command_rows.setContentsMargins(7, 6, 7, 6)
+        self.command_rows.setSpacing(7)
+        self.primary_tools = QHBoxLayout()
+        self.primary_tools.setSpacing(5)
+        self.command_rows.addLayout(self.primary_tools)
+        self.primary_tools.addWidget(self.new_email_button)
+        self.primary_tools.addWidget(self.refresh_button)
+        root.addWidget(self.command_bar)
         root.addLayout(toolbar)
 
         self.connection_label = QLabel(
@@ -645,18 +701,13 @@ class MailInboxView(QWidget):
             lambda _index: self.localSortRequested.emit(
                 str(self.mail_sort.currentData())))
         self.mail_sort.hide()
-        self.quick_filter = QComboBox()
-        self.quick_filter.setAccessibleName("Filter all saved conversations")
-        self.quick_filter.setToolTip("Filter before pagination · attachment references include quarantined files")
-        for text, value in (("All messages", "all"), ("Unread", "unread"),
-                            ("Starred", "flagged"), ("Attachments", "attachments")):
-            self.quick_filter.addItem(text, value)
+        self.quick_filter = MailFilters()
+        self.quick_filter.setAccessibleName("Filter saved conversations")
+        self.quick_filter.setTabToolTip(3, "Includes attachment references awaiting review")
         self.quick_filter.hide()
-        self.quick_filter.currentIndexChanged.connect(self._change_quick_filter)
-        ordering = QHBoxLayout()
-        ordering.addWidget(self.quick_filter, 1)
-        ordering.addWidget(self.mail_sort, 1)
-        left_layout.addLayout(ordering)
+        self.quick_filter.currentChanged.connect(self._change_quick_filter)
+        toolbar.addWidget(self.quick_filter)
+        left_layout.addWidget(self.mail_sort)
         self.thread_list = MailThreadList()
         self.thread_list.setObjectName("enkyronMailThreadList")
         self.thread_list.setAccessibleName("Conversations in selected mailbox")
@@ -692,6 +743,7 @@ class MailInboxView(QWidget):
         self.local_page_toolbar.addWidget(self.local_earlier_button)
         self.local_page_toolbar.addWidget(self.local_later_button)
         left_layout.addLayout(self.local_page_toolbar)
+        self.list_pane = left
         self.splitter.addWidget(left)
 
         self.reader_stack = QStackedWidget()
@@ -723,13 +775,12 @@ class MailInboxView(QWidget):
             "border:1px solid #cedce4; border-radius:5px;}"
             "QToolButton:hover {background:#e5f3f5; border-color:#6babb3;}"
             "QToolButton:disabled {color:#93a5ae;}")
-        self.tool_rows = QHBoxLayout(self.reader_actions)
-        self.tool_rows.setContentsMargins(0, 0, 0, 0)
-        self.tool_rows.setSpacing(5)
-        tools = QHBoxLayout()
-        self.tool_rows.addLayout(tools)
+        self.filing_tools = QFrame()
+        tools = QHBoxLayout(self.filing_tools)
         tools.setContentsMargins(0, 0, 0, 0)
         tools.setSpacing(5)
+        self.command_rows.addWidget(self.filing_tools)
+        self.filing_tools.setEnabled(False)
         def tool(label, hint, slot):
             button = QToolButton()
             button.setText(label)
@@ -750,9 +801,11 @@ class MailInboxView(QWidget):
         self.more_action = tool("More…", "Move, label, flag or change read status",
                                 self._reader_more)
         tools.addStretch()
-        tools = QHBoxLayout()
+        tools = QHBoxLayout(self.reader_actions)
+        tools.setContentsMargins(0, 0, 0, 0)
         tools.setSpacing(5)
-        self.tool_rows.addLayout(tools)
+        self.expand_action = tool("Expand", "Use the full reading area (F8)", self._expand_reader)
+        self.expand_action.setCheckable(True)
         self.format_action = tool("Plain text", "Switch message format", self._switch_format)
         self.format_action.setCheckable(True)
         self.open_action = tool("Open", "Open in a separate window",
@@ -764,7 +817,6 @@ class MailInboxView(QWidget):
         tools.addStretch()
         self.reader_actions.hide()
         right_layout.addWidget(self.reader_actions)
-        self.splitter.splitterMoved.connect(self._fit_reader_tools)
         right_layout.addWidget(self.subject)
         self.meta = QLabel("")
         self.meta.setObjectName("enkyronMailMeta")
@@ -815,20 +867,37 @@ class MailInboxView(QWidget):
         self.reply_button.setObjectName("enkyronMailReply")
         self.reply_button.setToolTip("Reply to this message")
         self.reply_button.clicked.connect(self._request_reply)
-        self.reply_button.hide()
-        reply_toolbar.addWidget(self.reply_button)
         self.reply_all_button = QPushButton("Reply all")
         self.reply_all_button.setToolTip("Review all visible participants before sending")
         self.reply_all_button.clicked.connect(self._request_reply_all)
-        self.reply_all_button.hide()
-        reply_toolbar.addWidget(self.reply_all_button)
         self.forward_button = QPushButton("Forward")
         self.forward_button.setObjectName("enkyronMailForward")
         self.forward_button.setToolTip(
             "Prepare a text-only forward for review; never sends automatically")
         self.forward_button.clicked.connect(self._request_forward)
-        self.forward_button.hide()
-        reply_toolbar.addWidget(self.forward_button)
+        self.respond_tools = QFrame()
+        responses = QHBoxLayout(self.respond_tools)
+        responses.setContentsMargins(0, 0, 0, 0)
+        responses.setSpacing(5)
+        for button in (self.reply_button, self.reply_all_button, self.forward_button):
+            responses.addWidget(button)
+        self.respond_tools.setEnabled(False)
+        self.primary_tools.addSpacing(6)
+        self.primary_tools.addWidget(self.respond_tools)
+        self.primary_tools.addStretch()
+        for button, icon in ((self.new_email_button, "mail-message-new"),
+                             (self.refresh_button, "mail-send-receive"),
+                             (self.reply_button, "mail-reply-sender"),
+                             (self.reply_all_button, "mail-reply-all"),
+                             (self.forward_button, "mail-forward")):
+            button.setIcon(QIcon.fromTheme(icon))
+        for keys, target in (("Ctrl+N", self.new_email_button), ("F5", self.refresh_button),
+                             ("Ctrl+R", self.reply_button), ("Ctrl+Shift+R", self.reply_all_button),
+                             ("F8", self.expand_action), ("Ctrl+F", self.find_action), ("Ctrl+Shift+F", self.search)):
+            shortcut = QShortcut(QKeySequence(keys), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda widget=target: self._mail_shortcut(widget))
+            target.setToolTip((target.toolTip() or target.accessibleName()) + " (" + keys + ")")
         self.full_text_button = QPushButton("Read full text…")
         self.full_text_button.setObjectName("enkyronMailReadFullText")
         self.full_text_button.setToolTip(
@@ -1006,6 +1075,8 @@ class MailInboxView(QWidget):
         self.local_later_button.show()
         self.mail_sort.show()
         self.quick_filter.show()
+        self.search_scope.show()
+        self.search_submit.show()
         self.thread_list.setDragEnabled(True)
         self.thread_list.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.local_earlier_button.setEnabled(False)
@@ -1039,6 +1110,7 @@ class MailInboxView(QWidget):
         self.folder_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.folder_tree.customContextMenuRequested.connect(self._folder_context_menu)
         layout.addWidget(self.folder_tree)
+        self.folder_pane = left
         self.splitter.insertWidget(0, left)
         self.splitter.setSizes([195, 380, 700])
         self._local_folder_rows([
@@ -1159,6 +1231,8 @@ class MailInboxView(QWidget):
         self.quick_filter.setCurrentIndex(0)
         self.quick_filter.blockSignals(False)
         self.quick_filter.setEnabled(folder not in ("sent", "drafts"))
+        self.search_scope.setEnabled(folder not in ("sent", "drafts"))
+        self.search_submit.setVisible(folder not in ("sent", "drafts"))
         self.empty_trash_button.setVisible(folder == "trash")
         for row in range(self.folder_tree.topLevelItemCount()):
             node = self.folder_tree.topLevelItem(row)
@@ -1440,11 +1514,9 @@ class MailInboxView(QWidget):
 
     def _clear_threads(self, explanation, preserve_search=False):
         self.hide_reply_editor()
-        self.reply_button.hide()
-        self.forward_button.hide()
+        self._reset_commands()
         self.full_text_button.hide()
         self.reader_actions.hide()
-        self.reply_all_button.hide()
         self.find_bar.hide()
         self.find_query.clear()
         self.load_images_button.hide()
@@ -1636,7 +1708,7 @@ class MailInboxView(QWidget):
                     label += "   [" + tags[:80] + "]"
             details = [date] if date else []
             if self.local_mode and mailbox == "all":
-                details.append(str(self._mailboxes.get(source) or source))
+                details.append(source.title())
             if self._local_search_query:
                 details.append(str(item.get("folder_key") or folder))
             if details:
@@ -1647,7 +1719,8 @@ class MailInboxView(QWidget):
             entry.setData(Qt.ItemDataRole.UserRole + 1,
                           item.get("folder_key") or folder)
             full_sender = str(item.get("sender") or "") if self.local_mode else ""
-            entry.setToolTip((full_sender + "\n" if full_sender else "")
+            entry.setToolTip((str(self._mailboxes.get(source) or source) + "\n" if mailbox == "all" else "")
+                             + (full_sender + "\n" if full_sender else "")
                              + subject + ("\n" + date if date else ""))
             if unread:
                 font = QFont(entry.font())
@@ -1662,7 +1735,10 @@ class MailInboxView(QWidget):
                     break
         self.thread_list.blockSignals(False)
         if live:
-            self._update_reader_state()
+            if self._reader_selection() is None:
+                self._reset_commands()
+            else:
+                self._update_reader_state()
         count = self.thread_list.count()
         self.count.setText(
             "{} conversation(s){}.".format(count, " · More available" if has_more else "")
@@ -1846,10 +1922,60 @@ class MailInboxView(QWidget):
         )
         self.reply_button.setText("Follow up")
         self.reply_button.setToolTip("Write a new follow-up to this recipient")
-        self.reply_button.setVisible(follow_up_ready)
+        self.respond_tools.setEnabled(follow_up_ready)
+        self.reply_all_button.setVisible(False)
+        self.forward_button.setVisible(False)
         if kind == "sent":
             self._show_sent_company_link(index)
         return True
+
+    def _expand_reader(self):
+        if self.expand_action.isChecked() and self._reader_selection() is not None:
+            self._split_sizes = self.splitter.sizes()
+            self.folder_pane.hide()
+            self.list_pane.hide()
+            self.expand_action.setText("Back to list")
+            self.body.setFocus()
+        else:
+            self._restore_panes()
+
+    def _restore_panes(self):
+        if not hasattr(self, "_split_sizes"):
+            return
+        self.folder_pane.show()
+        self.list_pane.show()
+        self.splitter.setSizes(self._split_sizes)
+        del self._split_sizes
+        self.expand_action.setChecked(False)
+        self.expand_action.setText("Expand")
+
+    def _reset_commands(self):
+        self._restore_panes()
+        self.respond_tools.setEnabled(False)
+        self.filing_tools.setEnabled(False)
+        self.reply_button.setText("Reply")
+        self.reply_button.setToolTip("Reply to this message (Ctrl+R)")
+        self.reply_all_button.show()
+        self.forward_button.show()
+        self.flag_action.setText("☆")
+        self.read_action.setText("Mark unread")
+        self.archive_action.show()
+        self.trash_action.show()
+        self._spam_target = "spam"
+        self.spam_action.setText("Spam")
+
+    def _mail_shortcut(self, target):
+        if not target.isVisible() or not target.isEnabled():
+            return
+        if target is self.search:
+            self.search.setFocus()
+            self.search.selectAll()
+        else:
+            target.click()
+
+    def _change_search_scope(self, _index):
+        if self.local_mode and self.search.text().strip() and self.reply_editor.isHidden():
+            self._search_saved_mail()
 
     def _clear_saved_search(self, value):
         if self.local_mode and not value and self._local_search_query and self.reply_editor.isHidden():
@@ -1877,7 +2003,8 @@ class MailInboxView(QWidget):
             # none of which need to appear in the row's visible title.
             server_match = (self.local_mode and self._local_search_query
                             and query == self._local_search_query)
-            hidden = False if server_match else query not in item.text().casefold()
+            explicit = self.local_mode and self.search_scope.currentData() != "all"
+            hidden = False if server_match or explicit else query not in item.text().casefold()
             item.setHidden(hidden)
             visible += not hidden
         total = self.thread_list.count()
@@ -1889,9 +2016,9 @@ class MailInboxView(QWidget):
             summary + (" · more available" if self._has_more else "")
         )
         selected = self.thread_list.currentItem()
-        if selected is not None and selected.isHidden():
+        if selected is not None and selected.isHidden() and self.reply_editor.isHidden():
             self.thread_list.setCurrentRow(-1)
-        if self.connection_state != "connected":
+        if self.connection_state != "connected" or not self.reply_editor.isHidden():
             return
         if total == 0 and self.local_mode and (self.quick_filter.currentIndex() or query):
             self._show_empty("No matching conversations", "Clear the filter or change the search.")
@@ -1926,11 +2053,9 @@ class MailInboxView(QWidget):
             self.thread_list.blockSignals(False)
             return
         self.hide_reply_editor()
-        self.reply_button.hide()
-        self.forward_button.hide()
+        self._reset_commands()
         self.full_text_button.hide()
         self.reader_actions.hide()
-        self.reply_all_button.hide()
         self.find_bar.hide()
         self.find_query.clear()
         self.load_images_button.hide()
@@ -2504,6 +2629,7 @@ class MailInboxView(QWidget):
         self.reply_all_toggle.show()
         self.reply_preview.show()
         self.quick_filter.setEnabled(False)
+        self.search_scope.setEnabled(False)
         self.mail_sort.setEnabled(False)
         self.reply_editor.show()
         self.reply_body.setFocus()
@@ -2567,9 +2693,10 @@ class MailInboxView(QWidget):
             self.hide_reply_editor()
 
     def hide_reply_editor(self):
-        self.quick_filter.setEnabled(self._folder not in ("sent", "drafts"))
-        self.mail_sort.setEnabled(True)
         """Only call directly after an intentional discard or confirmed send."""
+        self.quick_filter.setEnabled(self._folder not in ("sent", "drafts"))
+        self.search_scope.setEnabled(self._folder not in ("sent", "drafts"))
+        self.mail_sort.setEnabled(True)
         self.reply_editor.hide()
         self.reply_body.clear()
         self.reply_send.setEnabled(True)
@@ -2582,14 +2709,13 @@ class MailInboxView(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "tool_rows"):
+        if hasattr(self, "filing_tools"):
             self._fit_reader_tools()
 
-    def _fit_reader_tools(self, *_):
-        # Use a conservative width threshold before Qt constrains the splitter.
-        narrow = self.width() < 1500 or self.reader_stack.width() < 900
-        self.tool_rows.setDirection(QHBoxLayout.Direction.TopToBottom if narrow
-                                    else QHBoxLayout.Direction.LeftToRight)
+    def _fit_reader_tools(self):
+        needed = self.primary_tools.sizeHint().width() + self.filing_tools.sizeHint().width() + 64
+        self.command_rows.setDirection(QHBoxLayout.Direction.TopToBottom if self.width() < needed
+                                       else QHBoxLayout.Direction.LeftToRight)
 
     def _switch_format(self):
         plain = self.format_action.isChecked()
@@ -2779,9 +2905,12 @@ class MailInboxView(QWidget):
             self.body.setPlainText("No messages in this conversation.")
         row = self._reader_selection()
         self.reader_actions.setVisible(bool(messages) and row is not None)
+        if not messages or row is None:
+            self._restore_panes()
         self._update_reader_state()
-        self.reply_all_button.setVisible(bool(messages) and row is not None
-                                         and self.selected_folder not in ("sent", "drafts"))
+        self.filing_tools.setEnabled(bool(messages) and row is not None)
+        self.respond_tools.setEnabled(bool(messages) and row is not None
+                                      and self.selected_folder not in ("sent", "drafts"))
         folder = (row.data(Qt.ItemDataRole.UserRole + 1) if row is not None else None) or self.selected_folder
         self.archive_action.setVisible(folder != "archive")
         self.trash_action.setVisible(folder != "trash")
@@ -2798,11 +2927,8 @@ class MailInboxView(QWidget):
         self.meta.setText(summary)
         self.reader_stack.setCurrentIndex(1)
         self.reply_button.setText("Reply")
-        self.reply_button.setToolTip("Reply in this conversation")
-        self.reply_button.setVisible(self.local_mode and bool(messages)
-                                     and self.selected_folder not in ("sent","drafts"))
-        self.forward_button.setVisible(self.local_mode and bool(messages)
-                                       and self.selected_folder not in ("sent","drafts"))
+        self.reply_button.setToolTip("Reply to this conversation (Ctrl+R)")
+        self._fit_reader_tools()
         self._full_text_options = [
             (str(m.get("id")),
              "{} · {}".format(
