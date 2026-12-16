@@ -1967,7 +1967,7 @@ class EnkyronWindow(QMainWindow):
         # is exclusively through the persistent Mail folder tree.
         self.crm_mail_folders.tabBar().hide()
         mail_l.addWidget(self.crm_mail_folders, 1)
-        self.mail_inbox = MailInboxView()
+        self.mail_inbox = MailInboxView(window_factory=make_workspace_window)
         self.mail_inbox.set_local_mode()
         self.mail_inbox.workspaceRequested.connect(self.open_mail_workspace_target)
         self.mail_inbox.document_dossier_button.clicked.connect(
@@ -5235,6 +5235,14 @@ class EnkyronWindow(QMainWindow):
 
     def prepare_mail_reply(self, mailbox, thread_id, *, reply_all=False):
         """Resolve the real reply target from Resend before opening the editor."""
+        if not self.mail_inbox.reply_editor.isHidden():
+            if (reply_all and self.mail_inbox.reply_send.isEnabled()
+                    and not self.mail_inbox.reply_all_toggle.isHidden()
+                    and (mailbox, thread_id) == (self.mail_inbox.current_thread_mailbox,
+                                                 self.mail_inbox.current_thread_id)):
+                self.mail_inbox.reply_all_toggle.setChecked(True)
+            self.mail_inbox.focus_reply()
+            return
         self._sent_followup_context = None
         self._reply_context = None
         if not self.mail_provider_ready:
@@ -5295,11 +5303,12 @@ class EnkyronWindow(QMainWindow):
             email_id = str(selected.get("id") or "")
             if not email_id:
                 return
-            already_open = not self.mail_inbox.reply_editor.isHidden()
+            if not self.mail_inbox.reply_editor.isHidden():
+                self.mail_inbox.focus_reply()
+                return
             if not self.mail_inbox.show_reply_editor(mailbox,thread_id,address):
                 return
-            if not already_open:
-                self._m05_outgoing_reply_open(mailbox,thread_id)
+            self._m05_outgoing_reply_open(mailbox,thread_id)
             if reply_all:
                 self.mail_inbox.reply_all_toggle.setChecked(True)
             subject = str(selected.get("subject") or
@@ -6304,7 +6313,7 @@ class EnkyronWindow(QMainWindow):
 
         if not hasattr(inbox,'m05_reply_file_label'):
             inbox.m05_reply_file_label=QLabel()
-            inbox.m05_reply_file_label.setWordWrap(True)
+            inbox.m05_reply_file_label.setWordWrap(False)
 
             toolbar=QHBoxLayout()
             attach=QPushButton("Attach files…")
@@ -6326,9 +6335,20 @@ class EnkyronWindow(QMainWindow):
             toolbar.addWidget(remove)
             toolbar.addStretch()
 
-            layout=inbox.reply_editor.layout()
-            layout.insertLayout(2,toolbar)
-            layout.insertWidget(3,inbox.m05_reply_file_label)
+            layout = QVBoxLayout(inbox.reply_files)
+            layout.setContentsMargins(0, 0, 0, 0)
+            attach.setAutoDefault(False)
+            remove.setAutoDefault(False)
+            layout.addLayout(toolbar)
+            inbox.m05_reply_file_label.setTextFormat(Qt.TextFormat.PlainText)
+            files = QScrollArea()
+            files.setWidget(inbox.m05_reply_file_label)
+            files.setWidgetResizable(True)
+            files.setFrameShape(QFrame.Shape.NoFrame)
+            files.setFixedHeight(inbox.m05_reply_file_label.fontMetrics().height()
+                                 + files.horizontalScrollBar().sizeHint().height() + 4)
+            layout.addWidget(files)
+        inbox.reply_files.show()
 
         self._m05_outgoing_show(
             self._m05_reply_file_key,
@@ -7028,6 +7048,8 @@ class EnkyronWindow(QMainWindow):
         if not self.bridge.shutdown():
             event.ignore()
             return
+        if hasattr(self, "mail_inbox") and not self.mail_inbox.reply_editor.isHidden():
+            self.mail_inbox.hide_reply_editor()
         self.calendar_reminders.stop()
         for window in tuple(getattr(self, "_independent_work_windows", {}).values()):
             window.close()

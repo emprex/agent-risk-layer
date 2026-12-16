@@ -16,7 +16,7 @@ from PySide6.QtCore import QEvent, QPersistentModelIndex, QTimer, QSettings, QSi
 from PySide6.QtGui import QPen, QTextImageFormat, QTextCharFormat, QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
-    QStyledItemDelegate, QStyle, QTextEdit, QDialog, QFormLayout, QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QLayout, QStyledItemDelegate, QStyle, QTextEdit, QDialog, QFormLayout, QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSplitter,
     QStackedWidget, QVBoxLayout, QWidget, QTreeWidget, QTreeWidgetItem, QInputDialog,
     QTextBrowser, QMessageBox, QScrollArea, QCheckBox, QToolButton,
@@ -1575,6 +1575,21 @@ class RecipientPicker(QDialog):
             self.status.setText("Select at most 50 recipients across To, Cc and Bcc.")
 
 
+class ReplyWindow(QDialog):
+    """Keep one non-modal composer. Escape and the window close button use Cancel."""
+    discardRequested = Signal()
+
+    def reject(self):
+        self.discardRequested.emit()
+
+    def keyPressEvent(self, event):
+        # A return in a recipient field must never activate a default button.
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class MailInboxView(QWidget):
     """Compact Inbox with an empty state, searchable list and reading pane."""
 
@@ -1630,7 +1645,7 @@ class MailInboxView(QWidget):
     replyPreviewRequested = Signal()
     sentFollowUpRequested = Signal(int)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, window_factory=None):
         super().__init__(parent)
         self.connection_state = "disconnected"
         self.current_thread_id = None
@@ -1653,9 +1668,9 @@ class MailInboxView(QWidget):
         self._batch_pending = False
         self.inbox_status = "Use Send / Receive to check Resend."
         self._undo_moves = []
-        self._build()
+        self._build(window_factory)
 
-    def _build(self):
+    def _build(self, window_factory):
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 7, 10, 6)
         root.setSpacing(6)
@@ -2164,12 +2179,36 @@ class MailInboxView(QWidget):
         right_layout.addLayout(reply_toolbar)
         record_tools.addStretch()
         right_layout.addLayout(record_tools)
-        self.reply_editor = QFrame()
+        if window_factory is None:
+            self.reply_editor = ReplyWindow()
+            self.reply_editor.resize(960, 680)
+        else:
+            self.reply_editor = window_factory("ENKYRON · Reply", size=(960, 680),
+                                               minimum=(620, 480), dialog_type=ReplyWindow)
         self.reply_editor.setObjectName("enkyronMailInlineReply")
+        self.reply_editor.discardRequested.connect(self.cancel_reply_editor)
+        self.destroyed.connect(self.reply_editor.deleteLater)
+        self.reply_editor.setStyleSheet("""
+            QDialog#enkyronMailInlineReply {background:#f5f9fb; color:#15364b;}
+            QLabel#replyAddress {color:#12334b; font-weight:bold;}
+            QLabel#replyAccount {color:#176e81;}
+            QPushButton#enkyronMailSendReply {background:#146b7b; color:white;
+                font-weight:bold; padding:9px 22px; border-radius:5px;}
+            QPushButton#enkyronMailSendReply:hover {background:#115966;}
+            QPushButton#enkyronMailSendReply:disabled {background:#96abb3;}
+        """)
         reply_layout = QVBoxLayout(self.reply_editor)
-        reply_layout.setContentsMargins(0, 6, 0, 0)
+        reply_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        reply_layout.setContentsMargins(16, 14, 16, 14)
+        reply_layout.setSpacing(9)
+        self.reply_from = QLabel()
+        self.reply_from.setObjectName("replyAccount")
+        self.reply_from.setTextFormat(Qt.TextFormat.PlainText)
+        reply_layout.addWidget(self.reply_from)
         self.reply_target = QLabel("")
+        self.reply_target.setObjectName("replyAddress")
         self.reply_target.setWordWrap(True)
+        self.reply_target.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.reply_target.setTextFormat(Qt.TextFormat.PlainText)
         target_line = QHBoxLayout()
         target_line.addWidget(self.reply_target, 1)
@@ -2198,19 +2237,22 @@ class MailInboxView(QWidget):
         bcc_row.addWidget(self.reply_bcc, 1)
         people_layout.addLayout(bcc_row)
         self.reply_people_panel.hide()
+        self.reply_files = QWidget()
+        self.reply_files.hide()
+        reply_layout.addWidget(self.reply_files)
         reply_layout.addWidget(self.reply_people_panel)
         self.reply_body = MailComposer()
         reply_layout.addWidget(self.reply_body.bar)
         self.reply_body.setObjectName("enkyronMailReplyBody")
         self.reply_body.setPlaceholderText("Write your reply…")
         self.reply_body.setMinimumHeight(130)
-        reply_layout.addWidget(self.reply_body)
+        reply_layout.addWidget(self.reply_body, 1)
         self.reply_signature = SignatureButton(self.reply_body)
         target_line.addWidget(self.reply_signature)
         reply_actions = QHBoxLayout()
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.cancel_reply_editor)
-        reply_actions.addWidget(cancel)
+        participants = QHBoxLayout()
         self.reply_add_people = QPushButton("Add people…")
         self.reply_add_people.setObjectName("enkyronReplyAddPeople")
         self.reply_add_people.setToolTip(
@@ -2220,14 +2262,14 @@ class MailInboxView(QWidget):
             self.toggle_reply_participants
         )
         self.reply_add_people.hide()
-        reply_actions.addWidget(self.reply_add_people)
+        participants.addWidget(self.reply_add_people)
         self.reply_all_toggle = QCheckBox("Include visible participants")
         self.reply_all_toggle.setObjectName("enkyronReplyAll")
         self.reply_all_toggle.setToolTip(
             "Include only participants visible in Resend To/CC. "
             "Other original To recipients may not be available."
         )
-        reply_actions.addWidget(self.reply_all_toggle)
+        participants.addWidget(self.reply_all_toggle)
         self.reply_preview = QPushButton("Review recipients…")
         self.reply_preview.setObjectName(
             "enkyronReplyPreviewRecipients"
@@ -2236,15 +2278,19 @@ class MailInboxView(QWidget):
             lambda _checked=False:
             self.replyPreviewRequested.emit()
         )
-        reply_actions.addWidget(self.reply_preview)
+        participants.addWidget(self.reply_preview)
+        participants.addStretch()
+        reply_layout.addLayout(participants)
         reply_actions.addStretch()
+        reply_actions.addWidget(cancel)
         self.reply_send = QPushButton("Send reply…")
         self.reply_send.setObjectName("enkyronMailSendReply")
         self.reply_send.clicked.connect(self.replySubmitRequested.emit)
         reply_actions.addWidget(self.reply_send)
         reply_layout.addLayout(reply_actions)
         self.reply_editor.hide()
-        right_layout.addWidget(self.reply_editor)
+        for button in self.reply_editor.findChildren(QPushButton):
+            button.setAutoDefault(False)
         self.reader_stack.addWidget(right)
         self.batch_page = QFrame()
         batch = QVBoxLayout(self.batch_page)
@@ -4981,6 +5027,27 @@ class MailInboxView(QWidget):
             "Hide Cc/Bcc" if expanded else "Add people…"
         )
 
+    def focus_reply(self):
+        editor = self.reply_editor
+        if editor.isMinimized():
+            editor.setWindowState(editor.windowState() & ~Qt.WindowState.WindowMinimized)
+        editor.show()
+        editor.raise_()
+        editor.activateWindow()
+        self.reply_body.setFocus()
+
+    def _open_composer(self, mailbox, title):
+        self.hover_actions.hide()
+        self.reply_from.setText("From: " + str(self._mailboxes.get(mailbox) or mailbox or ""))
+        subject = " ".join(self.subject.text().split())[:180]
+        editor = self.reply_editor
+        editor.setWindowTitle(f"ENKYRON · {title} — {subject}")
+        if not editor.isMaximized() and self.screen():
+            area = self.screen().availableGeometry()
+            editor.resize(min(editor.width(), area.width() - 36),
+                          min(editor.height(), area.height() - 70))
+        self.focus_reply()
+
     def show_reply_editor(self, mailbox, thread_id, recipient):
         if (mailbox != self.current_thread_mailbox
                 or thread_id != self.current_thread_id
@@ -4989,7 +5056,7 @@ class MailInboxView(QWidget):
         if not self.reply_editor.isHidden():
             # Re-selecting Reply on the SAME conversation cannot erase
             # something the operator has already typed.
-            self.reply_body.setFocus()
+            self.focus_reply()
             return True
         self.reply_target.setText("Reply to: " + recipient)
         self.reply_body.clear()
@@ -5008,9 +5075,7 @@ class MailInboxView(QWidget):
         self.search_scope.setEnabled(False)
         self.mail_sort.setEnabled(False)
         self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.hover_actions.hide()
-        self.reply_editor.show()
-        self.reply_body.setFocus()
+        self._open_composer(mailbox, "Reply")
         return True
 
     def show_followup_editor(self, index, recipient, mailbox=None):
@@ -5022,7 +5087,7 @@ class MailInboxView(QWidget):
                 or not isinstance(recipient, str) or "@" not in recipient):
             return False
         if not self.reply_editor.isHidden():
-            self.reply_body.setFocus()
+            self.focus_reply()
             return True
         self.reply_target.setText("New follow-up to: " + recipient)
         self.reply_body.clear()
@@ -5038,9 +5103,7 @@ class MailInboxView(QWidget):
         self.reply_preview.hide()
         self.reply_people_panel.hide()
         self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.hover_actions.hide()
-        self.reply_editor.show()
-        self.reply_body.setFocus()
+        self._open_composer(mailbox, "Follow-up")
         return True
 
     def _confirm_inline_reply_discard(self):
@@ -5065,7 +5128,7 @@ class MailInboxView(QWidget):
                 and not self.reply_all_toggle.isChecked()):
             return True
         decision = QMessageBox.question(
-            self, "Discard unsent reply?",
+            self.reply_editor, "Discard unsent reply?",
             "This reply has not been saved or sent.\n\n"
             "Discard it and continue? Choosing No keeps the text here.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -5083,12 +5146,16 @@ class MailInboxView(QWidget):
         self.search_scope.setEnabled(self._folder not in ("sent", "drafts"))
         self.mail_sort.setEnabled(True)
         self.reply_editor.hide()
+        self.reply_files.hide()
+        self.reply_from.clear()
+        self.reply_editor.setWindowTitle("ENKYRON · Reply")
         if self.local_mode:
             mode = QAbstractItemView.SelectionMode
             self.thread_list.setSelectionMode(mode.SingleSelection if self._folder in ("sent", "drafts")
                                               else mode.ExtendedSelection)
         self.undo_batch.setEnabled(not self._grouping)
         self.reply_body.clear()
+        self.reply_body.pictures.clear()
         self.reply_send.setEnabled(True)
         self.reply_people_panel.hide()
         self.reply_cc.clear()

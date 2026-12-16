@@ -20,6 +20,74 @@ def choose_menu_item(index):
 
 
 class ArchivedReader(unittest.TestCase):
+    def test_reply_window_keeps_reader_and_controls_visible(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QPushButton
+        view, rows = self._hover_view()
+        view.resize(1140, 555)
+        self.app.processEvents()
+        reader_size = view.body.size()
+        self.addCleanup(view.hide_reply_editor)
+        self.assertTrue(view.show_reply_editor('direction', rows[0]['id'], 'team@example.org'))
+        editor = view.reply_editor
+        self.assertTrue(editor.isWindow())
+        self.assertFalse(editor.isModal())
+        self.assertIn('direction@example.org', view.reply_from.text())
+        self.assertIn('team@example.org', view.reply_target.text())
+        view.toggle_reply_participants()
+        sent = []
+        view.replySubmitRequested.connect(lambda: sent.append(True))
+        for width, height in ((960, 680), (620, 460), (1100, 720)):
+            editor.resize(width, height)
+            self.app.processEvents()
+            self.app.processEvents()
+            self.assertEqual(reader_size, view.body.size())
+            self.assertGreaterEqual(view.reply_body.height(), 130)
+            self.assertLess(view.reply_body.geometry().bottom(), view.reply_preview.y())
+            self.assertLess(view.reply_preview.geometry().bottom(), view.reply_send.y())
+            for button in (view.reply_preview, view.reply_send, view.reply_add_people):
+                self.assertTrue(button.isVisible())
+                self.assertTrue(editor.rect().contains(button.geometry()))
+        self.assertFalse(any(b.isDefault() for b in editor.findChildren(QPushButton)))
+        QTest.keyClick(view.reply_cc, Qt.Key.Key_Return)
+        self.assertFalse(sent)
+        self.assertTrue(editor.isVisible())
+
+    def test_reply_window_restores_same_draft_and_guards_exit(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QMessageBox
+        view, rows = self._hover_view()
+        self.addCleanup(view.hide_reply_editor)
+        target = ('direction', rows[0]['id'], 'team@example.org')
+        view.show_reply_editor(*target)
+        editor = view.reply_editor
+        editor.move(30, 40)
+        editor.showMaximized()
+        self.app.processEvents()
+        self.assertTrue(editor.isMaximized())
+        editor.showNormal()
+        view.reply_body.setPlainText('Keep this text')
+        editor.showMinimized()
+        self.assertTrue(view.show_reply_editor(*target))
+        self.app.processEvents()
+        self.assertFalse(editor.isMinimized())
+        self.assertTrue(view.reply_body.hasFocus())
+        self.assertFalse(view.show_reply_editor('support', rows[1]['id'], 'other@example.org'))
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+            self.assertFalse(editor.close())
+            QTest.keyClick(view.reply_body, Qt.Key.Key_Escape)
+            view.thread_list.setCurrentRow(1)
+        self.assertTrue(editor.isVisible())
+        self.assertEqual(view.current_thread_id, rows[0]['id'])
+        self.assertEqual(view.reply_body.toPlainText(), 'Keep this text')
+        self.assertIn('team@example.org', view.reply_target.text())
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            self.assertTrue(editor.close())
+        self.assertTrue(editor.isHidden())
+        self.assertFalse(view.reply_body.toPlainText())
+
     def _hover_view(self):
         self.app = QApplication.instance() or QApplication([])
         view = MailInboxView()
@@ -181,6 +249,7 @@ class ArchivedReader(unittest.TestCase):
         with choose_menu_item(0):
             view.quick_move.click()
             view.show_reply_editor('direction', thread, 'user@example.org')
+            self.addCleanup(view.hide_reply_editor)
             view.reply_body.setPlainText('Unsaved')
             view.quick_move.click()
         self.assertEqual(moves, [('direction', thread, 'archive')])
@@ -608,6 +677,7 @@ class ArchivedReader(unittest.TestCase):
         self.assertTrue(view.ribbon.isHidden())
         self.assertTrue(view.new_email_button.isVisible())
         self.assertTrue(view.show_reply_editor('direction', thread, 'user@example.org'))
+        self.addCleanup(view.hide_reply_editor)
         view.reply_body.setPlainText('Keep this reply')
         view._reset_layout()
         self.assertTrue(view.folder_pane.isVisible())
@@ -1150,6 +1220,7 @@ class ArchivedReader(unittest.TestCase):
         view.current_thread_mailbox = 'support'
         view.current_thread_id = 'thread'
         view.show_reply_editor('support','thread','client@example.org')
+        self.addCleanup(view.hide_reply_editor)
         self.assertFalse(view.reply_body.bar.isHidden())
         view.reply_body.insertPlainText('Reply')
         view.reply_body.add_picture(True)
