@@ -2629,7 +2629,7 @@ class EnkyronWindow(QMainWindow):
             return
         self.load_local_mail(search=query.strip(), page=0)
 
-    def load_local_mail(self, mailbox=None, *, search=None, page=0):
+    def load_local_mail(self, mailbox=None, *, search=None, page=0, after_action=False):
         if not hasattr(self, "mail_inbox") or not self.mail_inbox.local_mode:
             return
         mailbox = mailbox or self.mail_inbox.selected_mailbox or "all"
@@ -2666,10 +2666,11 @@ class EnkyronWindow(QMainWindow):
                  if search is None else str(search).strip())
         if not isinstance(page, int) or not 0 <= page <= 1000:
             return
-        self.mail_inbox._clear_threads(
-            "Searching saved messages…" if query else "Loading saved mail…",
-            preserve_search=bool(query)
-        )
+        if not after_action:
+            self.mail_inbox._clear_threads(
+                "Searching saved messages…" if query else "Loading saved mail…",
+                preserve_search=bool(query)
+            )
         request_folder = "all" if query else folder
         def received(data, error):
             if (self.mail_inbox.selected_mailbox not in (None, mailbox)
@@ -2681,7 +2682,14 @@ class EnkyronWindow(QMainWindow):
                     or (query and self.mail_inbox.search.text().strip().casefold()
                         != query.casefold())):
                 return
+            if after_action and (self.mail_inbox._grouping or self.mail_inbox._batch_pending
+                                 or not self.mail_inbox.reply_editor.isHidden()):
+                return
             if error or not isinstance(data, dict):
+                if after_action:
+                    self.mail_inbox.connection_label.setText("Could not refresh local Mail. Refresh to verify the folder.")
+                    self.mail_inbox.connection_label.show()
+                    return
                 self.mail_inbox._show_empty(
                     "Local mail unavailable",
                     "Check the PostgreSQL Mail schema and local access."
@@ -2690,7 +2698,7 @@ class EnkyronWindow(QMainWindow):
             self.mail_inbox.show_threads(
                 mailbox, data.get("items") or [],
                 bool(data.get("has_more")), folder,
-                search_query=query if query else None, page=page
+                search_query=query if query else None, page=page, after_action=after_action
             )
             if folder in ("archive", "spam", "trash") and not query and page == 0 and quick == "all":
                 def filed(records, problem):
@@ -2975,7 +2983,7 @@ class EnkyronWindow(QMainWindow):
         def received(data, error):
             note = view.finish_batch(moves, None if error else data)
             self.load_local_mail_metadata()
-            self.load_local_mail(view.selected_mailbox, page=0)
+            self.load_local_mail(view.selected_mailbox, page=view._local_page, after_action=True)
             view.connection_label.setText(note)
             view.connection_label.show()
         self.bridge.call("mail-local-move", payload={"moves":moves}, callback=received)
@@ -3121,11 +3129,14 @@ class EnkyronWindow(QMainWindow):
             payload={"name":name},callback=received)
 
     def assign_local_label(self, mailbox, thread_id, label, applied):
+        view = self.mail_inbox
+        context = (view.selected_mailbox, view.selected_folder, view._local_page)
         def received(data, error):
             if error or not isinstance(data, dict):
                 QMessageBox.warning(self, "Mail labels", "Could not update label.")
                 return
-            self.load_local_mail(self.mail_inbox.selected_mailbox)
+            if context == (view.selected_mailbox, view.selected_folder, view._local_page):
+                self.load_local_mail(view.selected_mailbox, page=view._local_page, after_action=True)
         self.bridge.call("mail-local-label-assign",
             payload={"mailbox":mailbox,"thread_id":thread_id,
                      "label_id":label,"applied":applied},callback=received)

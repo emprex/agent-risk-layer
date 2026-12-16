@@ -20,6 +20,119 @@ def choose_menu_item(index):
 
 
 class ArchivedReader(unittest.TestCase):
+    def _hover_view(self):
+        self.app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_local_mode()
+        view.set_owner_mailboxes({'mailboxes': [dict(key=k, address=k+'@example.org')
+                                               for k in ('direction', 'support')]})
+        view.resize(1200, 700)
+        view.show()
+        rows = [dict(id='12345678-1234-4321-8000-123456789ab'+str(i),
+                     mailbox=box, subject='Planning', unread=True, folder_key='inbox')
+                for i, box in enumerate(('direction', 'support'))]
+        view.show_threads('all', rows)
+        view.thread_list.setCurrentRow(0)
+        self.app.processEvents()
+        return view, rows
+
+    def test_hover_inbox_does_not_open_or_retarget(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        view, rows = self._hover_view()
+        listing, bar = view.thread_list, view.hover_actions
+        flags, reads = [], []
+        view.localFlagRequested.connect(lambda *args: flags.append(args))
+        view.localReadRequested.connect(lambda *args: reads.append(args))
+        for width in (220, 385):
+            view.reading_split.setSizes([width, 630])
+            self.app.processEvents()
+            rect = listing.visualItemRect(listing.item(1))
+            QTest.mouseMove(listing.viewport(), rect.center())
+            self.app.processEvents()
+            self.assertTrue(bar.isVisible())
+            self.assertTrue(rect.contains(bar.geometry()))
+            self.assertTrue(all(b.toolTip() for b in bar.buttons.values()))
+            QTest.mouseClick(bar.buttons['star'], Qt.MouseButton.LeftButton)
+        self.assertEqual(flags, [('support', rows[1]['id'], True)] * 2)
+        self.assertEqual(reads, [])
+        view.apply_local_flag_status('support', rows[1]['id'], True)
+        bar.present(listing.model().index(1, 0))
+        self.assertEqual(bar.buttons['star'].toolTip(), 'Remove star')
+        bar.buttons['read'].click()
+        self.assertEqual(reads, [('support', rows[1]['id'], False)])
+        self.assertEqual(listing.currentRow(), 0)
+        self.assertEqual(view.current_thread_id, rows[0]['id'])
+
+    def test_hover_move_confirmation_and_reload(self):
+        from PySide6.QtWidgets import QMessageBox
+        view, rows = self._hover_view()
+        listing, bar = view.thread_list, view.hover_actions
+        moves = []
+        view.batchMoveRequested.connect(moves.extend)
+        bar.present(listing.model().index(1, 0))
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No):
+            bar.buttons['trash'].click()
+        self.assertFalse(moves)
+        bar.present(listing.model().index(1, 0))
+        def refresh(*args):
+            view.show_threads('all', rows[::-1], after_action=True)
+            return QMessageBox.StandardButton.Yes
+        with patch.object(QMessageBox, 'question', side_effect=refresh):
+            bar.buttons['trash'].click()
+        self.assertFalse(moves)
+        self.assertEqual(listing.currentRow(), 1)
+        bar.present(listing.model().index(0, 0))
+        bar.buttons['archive'].click()
+        self.assertEqual(moves, [dict(mailbox='support', thread_id=rows[1]['id'],
+                                      source='inbox', folder='archive')])
+        view.finish_batch(moves, dict(moved=True, count=1))
+        view.show_threads('all', rows[:1], after_action=True)
+        self.assertEqual(listing.currentRow(), 0)
+        self.assertEqual(view.current_thread_id, rows[0]['id'])
+        view.show_threads('all', [], after_action=True)
+        self.assertIsNone(view.current_thread_id)
+
+    def test_hover_categories_reply_and_folders(self):
+        from PySide6.QtWidgets import QMenu
+        view, rows = self._hover_view()
+        listing, bar = view.thread_list, view.hover_actions
+        labels = []
+        view.localAssignLabelRequested.connect(lambda *args: labels.append(args))
+        label = '12345678-1234-4321-8000-123456789aaa'
+        view.set_local_labels([dict(id=label, name='Business')])
+        bar.present(listing.model().index(1, 0))
+        class PickFirst(QMenu):
+            def exec(self, pos):
+                self.actions()[0].trigger()
+        with patch('desktop.enkyron_mail_workspace.QMenu', PickFirst):
+            bar.buttons['categories'].click()
+        self.assertEqual(labels, [('support', rows[1]['id'], label, True)])
+        self.assertTrue(view.show_reply_editor('direction', rows[0]['id'], 'a@example.org'))
+        view.reply_body.setPlainText('Keep my reply')
+        bar.present(listing.model().index(1, 0))
+        for key in ('archive', 'trash', 'categories'):
+            self.assertTrue(bar.buttons[key].isHidden())
+        self.assertFalse(view.show_threads('all', [], after_action=True))
+        self.assertEqual(view.reply_body.toPlainText(), 'Keep my reply')
+        view.hide_reply_editor()
+        for folder in ('archive', 'trash'):
+            view.activate_local_folder(folder)
+            view.show_threads('all', [dict(rows[0], folder_key=folder)], folder=folder)
+            self.app.processEvents()
+            bar.present(listing.model().index(0, 0))
+            self.assertTrue(bar.isVisible())
+            self.assertTrue(bar.buttons['archive'].isHidden())
+            self.assertEqual(bar.buttons['trash'].isHidden(), folder == 'trash')
+        for folder in ('sent', 'drafts'):
+            view.activate_local_folder(folder)
+            view.show_local_records(folder, [dict(mailbox_key='support', subject='Record')])
+            self.app.processEvents()
+            self.assertEqual(listing.count(), 1)
+            bar.present(listing.model().index(0, 0))
+            self.assertTrue(bar.isHidden())
+
     def setUp(self):
         import tempfile
         from PySide6.QtCore import QSettings

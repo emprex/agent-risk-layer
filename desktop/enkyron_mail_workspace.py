@@ -12,7 +12,7 @@ if __package__:
 else:
     from enkyron_mail_html import archive_text, safe_mail_html, _mail_image_url
 
-from PySide6.QtCore import QTimer, QSettings, QSignalBlocker, Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
+from PySide6.QtCore import QEvent, QPersistentModelIndex, QTimer, QSettings, QSignalBlocker, Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
 from PySide6.QtGui import QPen, QTextImageFormat, QTextCharFormat, QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
@@ -175,6 +175,10 @@ def _folder_icon(key):
         "archive": [[(2,3),(18,3),(18,7),(2,7),(2,3)],[(4,7),(4,17),(16,17),(16,7)],[(8,11),(12,11)]],
         "spam": [[(10,2),(19,17),(1,17),(10,2)],[(10,7),(10,11)],[(10,13),(10,14)]],
         "trash": [[(2,5),(18,5)],[(7,5),(7,2),(13,2),(13,5)],[(4,5),(5,18),(15,18),(16,5)],[(8,8),(8,15)],[(12,8),(12,15)]],
+        "unread": [[(2,4),(18,4),(18,16),(2,16),(2,4),(10,11),(18,4)]],
+        "read": [[(2,8),(10,2),(18,8),(18,18),(2,18),(2,8),(10,13),(18,8)]],
+        "categories": [[(2,3),(10,3),(18,11),(11,18),(2,9),(2,3)],[(6,7),(7,7)]],
+        "star": [[(10,1),(13,7),(19,8),(14,12),(16,19),(10,15),(4,19),(6,12),(1,8),(7,7),(10,1)]],
         "folder": [[(2,16),(2,4),(8,4),(10,6),(18,6),(18,16),(2,16)]],
     }
     pix = QPixmap(40, 40)
@@ -184,6 +188,11 @@ def _folder_icon(key):
     p.scale(2, 2)
     color = {"inbox":"#126e88", "spam":"#995a16", "trash":"#a34654"}.get(key, "#486782")
     p.setPen(QPen(QColor(color), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    if key == "starred":
+        p.setPen(QColor("#a76900"))
+        p.setBrush(QColor("#f5b629"))
+        p.drawPolygon([QPoint(x, y) for x, y in paths["star"][0]])
+        key = "star"
     for points in paths.get(key, paths["folder"]):
         p.drawPolyline([QPoint(x,y) for x,y in points])
     p.end()
@@ -207,6 +216,145 @@ def _envelope_icon():
     p.end()
     pix.setDevicePixelRatio(2)
     return pix
+
+
+class ConversationActions(QFrame):
+    """One floating toolbar, bound to a model index, never to the selection."""
+
+    def __init__(self, view):
+        listing = view.thread_list
+        super().__init__(listing.viewport())
+        self.view = view
+        self.index = QPersistentModelIndex()
+        self.setObjectName("conversationActions")
+        self.setStyleSheet("""
+            #conversationActions {background:#f4fbfd; border:1px solid #aacbd5; border-radius:6px}
+            #conversationActions QToolButton {border:none; padding:0; background:transparent; border-radius:4px}
+            #conversationActions QToolButton:hover {background:#cbe9ef}
+            #conversationActions QToolButton#trash:hover {background:#ffdee2}
+            #conversationActions QToolButton:pressed {background:#a8d6df}
+        """)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(2, 1, 2, 1)
+        layout.setSpacing(2)
+        self.icons = {key: _folder_icon(key) for key in
+                      ("read", "unread", "star", "starred", "categories", "archive", "trash")}
+        self.buttons = {}
+        for key in ("read", "star", "categories", "archive", "trash"):
+            button = QToolButton(self)
+            button.setObjectName(key)
+            button.setFixedSize(27, 24)
+            button.setIconSize(QSize(18, 18))
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda checked=False, name=key: self.run(name))
+            layout.addWidget(button)
+            self.buttons[key] = button
+        self.hide()
+        listing.viewport().installEventFilter(self)
+        listing.verticalScrollBar().valueChanged.connect(self.hide)
+        listing.model().modelAboutToBeReset.connect(self.hide)
+        listing.model().rowsAboutToBeRemoved.connect(self.hide)
+        listing.model().dataChanged.connect(self.hide)
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if kind == QEvent.Type.MouseMove:
+            if event.buttons() or event.modifiers():
+                self.hide()
+            else:
+                self.present(self.view.thread_list.indexAt(event.position().toPoint()))
+        elif kind in (QEvent.Type.Leave, QEvent.Type.Resize, QEvent.Type.Hide,
+                      QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
+            self.hide()
+        return False
+
+    def target(self, index):
+        v = self.view
+        if (not index.isValid() or not v.local_mode or v.connection_state != "connected"
+                or v._grouping or v._batch_pending or v._step_busy
+                or v.thread_list.isRowHidden(index.row())):
+            return None
+        role = Qt.ItemDataRole.UserRole
+        ref, folder, offset = (index.data(role + k) for k in range(3))
+        if (not isinstance(ref, tuple) or len(ref) != 2 or ref[0] not in v._mailboxes
+                or not isinstance(ref[1], str) or not _MAIL_UUID.fullmatch(ref[1])
+                or not isinstance(folder, str) or folder in ("", "drafts", "hidden")
+                or not isinstance(offset, int) or not 0 <= offset < len(v.items)):
+            return None
+        record = v.items[offset]
+        if (record.get("mailbox", ref[0]), record.get("id")) != ref:
+            return None
+        return ref, folder, record
+
+    def present(self, index):
+        target = self.target(index)
+        if not target:
+            self.hide()
+            return
+        if not self.isHidden() and self.index == index:
+            return
+        self.index = QPersistentModelIndex(index)
+        ref, folder, record = target
+        unread, flagged = record.get("unread"), record.get("flagged")
+        editing = not self.view.reply_editor.isHidden()
+        choices = {
+            "read": ("read", "Mark as read") if unread else ("unread", "Mark as unread"),
+            "star": ("starred", "Remove star") if flagged else ("star", "Add star"),
+            "categories": ("categories", "Categories…"),
+            "archive": ("archive", "Move to local Archive"),
+            "trash": ("trash", "Move to local Trash…"),
+        }
+        for key, button in self.buttons.items():
+            icon, tip = choices[key]
+            button.setIcon(self.icons[icon])
+            button.setAccessibleName(tip)
+            button.setToolTip(tip)
+            if key in ("archive", "trash"):
+                button.setVisible(not editing and folder not in ("trash", "sent", key))
+            elif key == "categories":
+                button.setVisible(not editing and folder != "sent")
+        rect = self.view.thread_list.visualRect(index)
+        self.layout().activate()
+        size = self.sizeHint()
+        x = rect.right() - size.width() - 6
+        y = min(rect.bottom(), self.parentWidget().height()) - size.height() - 2
+        if x < 5 or y < max(0, rect.top()):
+            self.hide()
+            return
+        self.setGeometry(QRect(QPoint(x, y), size))
+        self.show()
+        self.raise_()
+
+    def run(self, key):
+        index = self.index
+        target = self.target(index)
+        if not target or not self.buttons[key].isVisible():
+            return
+        v = self.view
+        ref, folder, record = target
+        pos = self.buttons[key].mapToGlobal(QPoint(0, self.height()))
+        self.hide()
+        if key == "read":
+            v.localReadRequested.emit(*ref, not record.get("unread"))
+        elif key == "star":
+            v.localFlagRequested.emit(*ref, not record.get("flagged"))
+        elif not v.reply_editor.isHidden() or folder == "sent":
+            return
+        elif key == "categories":
+            menu = QMenu(self)
+            v._category_menu(menu, ref, record, lambda: (
+                self.target(index) == target and v.reply_editor.isHidden()))
+            menu.exec(pos)
+            menu.deleteLater()
+        elif key in ("archive", "trash") and folder not in (key, "trash"):
+            if key == "trash" and QMessageBox.question(
+                    v, "Confirm local move", "Move this conversation to local Trash?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            if self.target(index) == target and v.reply_editor.isHidden():
+                v._send_batch([dict(mailbox=ref[0], thread_id=ref[1], source=folder, folder=key)])
 
 
 class MailThreadList(QListWidget):
@@ -1725,6 +1873,7 @@ class MailInboxView(QWidget):
         self.thread_list.setAccessibleName("Conversations in selected mailbox")
         self.thread_list.setWordWrap(True)
         self.thread_list.setMouseTracking(True)
+        self.hover_actions = ConversationActions(self)
         self.conversation_delegate = ConversationDelegate(self.thread_list)
         self.thread_list.setItemDelegate(self.conversation_delegate)
         self.thread_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -3408,21 +3557,22 @@ class MailInboxView(QWidget):
                 lambda _checked=False, destination=key:
                 self.localMoveRequested.emit(mailbox, thread_id, destination)
             )
-        labels = menu.addMenu("Categories")
+        self._category_menu(menu.addMenu("Categories"), (mailbox, thread_id), entry)
+        menu.exec(self.thread_list.mapToGlobal(pos))
+
+    def _category_menu(self, labels, ref, record, valid=lambda: True):
         for entry in self.local_labels:
             ident = entry.get("id")
             action = labels.addAction(self._color_icon([self._color(ident)]), str(entry.get("name") or "Label").replace("&", "&&"))
             action.setCheckable(True)
-            record = self.items[entry_index] if 0 <= entry_index < len(self.items) else {}
-            applied = ident in record.get("category_ids", [])
+            applied = ident in (record.get("category_ids") or [])
             action.setChecked(applied)
             action.triggered.connect(
                 lambda checked=False, label=ident:
-                self.localAssignLabelRequested.emit(mailbox, thread_id, label, checked)
+                valid() and self.localAssignLabelRequested.emit(*ref, label, checked)
             )
         labels.addSeparator()
         labels.addAction("Manage categories…", self._categories)
-        menu.exec(self.thread_list.mapToGlobal(pos))
 
     def create_label_prompt(self):
         name, accepted = QInputDialog.getText(
@@ -3479,6 +3629,7 @@ class MailInboxView(QWidget):
         """Display only. Never grants any authorization or sends mail."""
         if state not in ("disconnected", "loading", "connected", "error"):
             raise ValueError("Invalid mail connection state")
+        self.hover_actions.hide()
         self.connection_state = state
         defaults = {
             "disconnected": "Email is offline. Connect the mail service to receive messages.",
@@ -3512,6 +3663,7 @@ class MailInboxView(QWidget):
             return
         if active and (not self.reply_editor.isHidden() or not any(self._batch_rows())):
             return
+        self.hover_actions.hide()
         self._grouping = active
         self.selection_count.clear()
         if active:
@@ -3763,7 +3915,7 @@ class MailInboxView(QWidget):
             self.refreshRequested.emit("all" if all_accounts else self.selected_mailbox)
 
     def show_threads(self, mailbox, items, has_more=False, folder='inbox',
-                     search_query=None, page=0, preserve_reader=False):
+                     search_query=None, page=0, preserve_reader=False, after_action=False):
         """Provider-scoped, bounded plain-text thread listing."""
         if (self.connection_state != 'connected' or mailbox != self.selected_mailbox
                 or folder != self.selected_folder):
@@ -3778,6 +3930,15 @@ class MailInboxView(QWidget):
                     and not self._local_search_query)
         if preserve_reader and (not live or self._grouping):
             return False
+        # Keep the reader only when the same account and thread survive filing.
+        # Restoring by row number could open an unrelated message and mark it read.
+        if after_action and self.local_mode:
+            if self._grouping or not self.reply_editor.isHidden():
+                return False
+            live = self._reader_selection() is not None and any(
+                isinstance(row, dict) and row.get("mailbox", mailbox) == self.current_thread_mailbox
+                and row.get("id") == self.current_thread_id for row in items)
+        scroll = self.thread_list.verticalScrollBar().value()
         selected = self.thread_list.currentItem() if live else None
         selected_ref = (selected.data(Qt.ItemDataRole.UserRole)
                         if selected is not None else None)
@@ -3874,6 +4035,9 @@ class MailInboxView(QWidget):
             "{} conversation(s){}.".format(count, " · More available" if has_more else "")
         )
         self._filter(self.search.text())
+        if live and after_action:
+            self.thread_list.doItemsLayout()
+            self.thread_list.verticalScrollBar().setValue(scroll)
         return True
 
     def show_local_records(self, kind, records, more=False, conversations=None):
@@ -4185,6 +4349,7 @@ class MailInboxView(QWidget):
             self.localSearchRequested.emit(self.search.text().strip())
 
     def _filter(self, value):
+        self.hover_actions.hide()
         query = value.strip().casefold()
         visible = 0
         for index in range(self.thread_list.count()):
@@ -4843,6 +5008,7 @@ class MailInboxView(QWidget):
         self.search_scope.setEnabled(False)
         self.mail_sort.setEnabled(False)
         self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.hover_actions.hide()
         self.reply_editor.show()
         self.reply_body.setFocus()
         return True
@@ -4872,6 +5038,7 @@ class MailInboxView(QWidget):
         self.reply_preview.hide()
         self.reply_people_panel.hide()
         self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.hover_actions.hide()
         self.reply_editor.show()
         self.reply_body.setFocus()
         return True
