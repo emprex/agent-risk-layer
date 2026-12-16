@@ -271,3 +271,32 @@ export async function mailArchiveStatus(pool,actor,input={}){
   return {available:true,...row,
     note:'Attachment metadata is not an archived attachment; scanner approval required.'};
 }
+
+// Enrich explicit reader requests only. Leave previews, replies, attachments
+// and the archive untouched. Keep work bounded even in a very long thread.
+export async function prepareMailReader(pool, actor, result) {
+  if (!Array.isArray(result?.items) || !UUID.test(result.thread_id) ||
+      !['direction', 'support'].includes(result.mailbox)) return result;
+  let remaining = 3;
+  const items = result.items.slice();
+  for (let i = Math.min(items.length, 50) - 1; i >= 0 && remaining; --i) {
+    const m = items[i];
+    if (m?.archive_state !== 'body_captured' || !UUID.test(m.id) ||
+        !(m.preview_truncated || m.html_preview_truncated)) continue;
+    remaining--;
+    try {
+      const body = await readArchivedFullText(pool, actor, {
+        mailbox:result.mailbox, thread_id:result.thread_id, message_id:m.id
+      });
+      if (body.available && body.archive_state === 'body_captured' &&
+          body.thread_id === result.thread_id && body.mailbox === result.mailbox &&
+          body.message_id === m.id && body.text.trim()) {
+        items[i] = {...m, reader_text:body.text.slice(0,120000),
+                    reader_more:body.text.length>120000};
+      }
+    } catch {
+      // A failed conversion must leave the original preview and manual reader intact.
+    }
+  }
+  return {...result, items};
+}

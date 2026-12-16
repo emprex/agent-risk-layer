@@ -109,8 +109,8 @@ class _SafeEmailHTML(HTMLParser):
                 self.result.append('<img src="' + escape(url, quote=True)
                                    + '" alt="' + escape(alt, quote=True) + '">')
             else:
-                label = "[Image blocked: " + alt + "]" if alt else "[Image blocked]"
-                self.result.append("<em>" + escape(label, quote=True) + "</em>")
+                if alt:
+                    self.result.append("<em>" + escape(alt, quote=True) + "</em> ")
             return
         if tag == "a":
             href = next((v for k, v in attrs if k.lower() == "href"), None)
@@ -192,6 +192,10 @@ class _ArchiveReader(HTMLParser):
                 self.depth += 1
         elif tag in _BLOCK_CONTENT:
             self.blocked, self.depth = tag, 1
+        elif tag == "img":
+            alt = next((value for name, value in attrs if name == "alt"), None)
+            if alt:
+                self.parts.append(" " + alt[:240].translate(_BIDI) + " ")
         elif tag in _VOID or tag in _FLOW_TAGS or tag in {
                 "div", "p", "section", "article", "li", "blockquote", "pre",
                 "h1", "h2", "h3", "h4", "h5", "h6"}:
@@ -210,6 +214,14 @@ class _ArchiveReader(HTMLParser):
             self.parts.append(data.translate(_BIDI))
 
 
+def archive_text(html):
+    parser = _ArchiveReader()
+    parser.feed(html)
+    parser.close()
+    return "\n".join(line.strip() for line in "".join(parser.parts).splitlines()
+                     if line.strip())
+
+
 if __name__ == "__main__":
     # Isolated, on-demand conversion in the local bridge. No Qt or I/O
     # beyond the bounded document on stdin and plain UTF-8 on stdout.
@@ -217,9 +229,4 @@ if __name__ == "__main__":
     raw = sys.stdin.buffer.read(2097153)
     if len(raw) > 2097152:
         raise SystemExit(1)
-    parser = _ArchiveReader()
-    parser.feed(raw.decode("utf-8"))
-    parser.close()
-    text = "".join(parser.parts)
-    sys.stdout.buffer.write("\n".join(line.strip() for line in text.splitlines()
-                                     if line.strip()).encode("utf-8"))
+    sys.stdout.buffer.write(archive_text(raw.decode("utf-8")).encode("utf-8"))

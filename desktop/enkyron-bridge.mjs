@@ -54,7 +54,7 @@ import {localMailFolders,createLocalMailFolder,renameLocalMailFolder,deleteEmpty
   localMailCompanyLink,linkLocalMailCompany} from './enkyron-mail-local.mjs';
 import {listMailTicketLinks,listTicketMailLinks,linkMailTicket,validateMailTicketLink} from './enkyron-mail-ticket-links.mjs';
 import {mergedMailConversation} from './enkyron-mail-conversation.mjs';
-import {archiveNextMailBatch,mailArchiveStatus,readArchivedFullText} from './enkyron-mail-archive.mjs';
+import {archiveNextMailBatch,mailArchiveStatus,readArchivedFullText,prepareMailReader} from './enkyron-mail-archive.mjs';
 import {moveSavedMailRecord,listFiledSavedMail,clearTrashedLocalMail,validateRecordMove} from './enkyron-mail-record-filing.mjs';
 import {listDossierDocuments,listAttachmentDossierLinks} from './enkyron-mail-document-dossier-links.mjs';
 import {listAttachmentOptions,retrieveAttachmentToQuarantine,previewTextAttachment,previewBinaryAttachment} from './enkyron-mail-attachment-fetch.mjs';
@@ -711,6 +711,9 @@ async function main() {
       command === 'ticket-triage-save' ? await recordTicketTriage(pool, payload, os.userInfo().username) :
       command === 'ticket-action-save' ? await recordTicketAction(pool, payload, os.userInfo().username) :
       await saveNote(pool, payload);
+    if (["mail-thread-conversation","mail-local-messages","mail-local-fetch"].includes(command)) {
+      result = await prepareMailReader(pool,os.userInfo().username,result);
+    }
   } finally {
     // The Qt bridge delivers its response after subprocess exit. Release the
     // canonical ARL pool as well as the Desk pool on success and refusal.
