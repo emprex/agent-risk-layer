@@ -13,10 +13,10 @@ else:
     from enkyron_mail_html import archive_text, safe_mail_html, _mail_image_url
 
 from PySide6.QtCore import QTimer, QSettings, QSignalBlocker, Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
-from PySide6.QtGui import QTextImageFormat, QTextCharFormat, QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
+from PySide6.QtGui import QPen, QTextImageFormat, QTextCharFormat, QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
-    QTextEdit, QDialog, QFormLayout, QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QStyledItemDelegate, QStyle, QTextEdit, QDialog, QFormLayout, QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSplitter,
     QStackedWidget, QVBoxLayout, QWidget, QTreeWidget, QTreeWidgetItem, QInputDialog,
     QTextBrowser, QMessageBox, QScrollArea, QCheckBox, QToolButton,
@@ -36,6 +36,142 @@ def _display_date(value):
 
 _MAIL_THREAD_MIME = "application/x-enkyron-local-mail-thread"
 _MAIL_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
+
+
+def _sender_badge(sender):
+    name = _safe_sender_label(sender).split("@", 1)[0]
+    words = re.findall(r"[^\W_]+", name, re.UNICODE)
+    initials = (words[0][0] + (words[-1][0] if len(words) > 1 else "")).upper() if words else "?"
+    palette = (("#dceeff", "#215b97"), ("#d8f2ed", "#12685d"),
+               ("#f0e5fd", "#72409a"), ("#ffead7", "#91451e"),
+               ("#fbe2eb", "#92355c"), ("#e2e7fb", "#405598"))
+    return initials[:2], *palette[sum(map(ord, name.casefold())) % len(palette)]
+
+
+class ConversationDelegate(QStyledItemDelegate):
+    """Paint compact rows without changing searchable text, selection or drag data."""
+    role = Qt.ItemDataRole.UserRole + 10
+
+    def sizeHint(self, option, index):
+        if not index.data(self.role):
+            return super().sizeHint(option, index)
+        return QSize(100, max(78, 3 * (option.fontMetrics.height() + 2) + 18))
+
+    def paint(self, painter, option, index):
+        fields = index.data(self.role)
+        if not fields:
+            return super().paint(painter, option, index)
+        sender, subject, date, detail, tags = fields
+        selected = option.state & QStyle.StateFlag.State_Selected
+        hover = option.state & QStyle.StateFlag.State_MouseOver
+        focused = option.state & QStyle.StateFlag.State_HasFocus
+        unread = bool(index.data(self.role + 1))
+        flagged = bool(index.data(self.role + 2))
+        r = option.rect
+        painter.save()
+        try:
+            painter.setClipRect(r)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.fillRect(r, QColor("#dceff5" if selected else "#edf5fb" if hover
+                                      else "#f5faff" if unread else "#ffffff"))
+            painter.fillRect(r.left(), r.bottom(), r.width(), 1, QColor("#dbe5ec"))
+            if selected or unread:
+                painter.fillRect(r.left(), r.top(), 4, r.height(), QColor("#117484" if selected else "#2476c9"))
+            if focused:
+                painter.setPen(QColor("#579aa9"))
+                painter.drawRect(r.adjusted(0, 0, -1, -1))
+            x, end = r.left()+12, r.right()-10
+            line = (r.height()-16)//3
+            y = r.top()+8
+            def draw(text, left, right, top, color, bold=False, small=False, center=False):
+                font = QFont(option.font)
+                font.setBold(bold)
+                if small:
+                    font.setPixelSize(max(11, option.fontMetrics.height()-5))
+                painter.setFont(font)
+                painter.setPen(QColor(color))
+                width = max(0, right-left)
+                value = painter.fontMetrics().elidedText(" ".join(text.split()), Qt.TextElideMode.ElideRight, width)
+                painter.drawText(QRect(left, top, width, line),
+                                 Qt.AlignmentFlag.AlignCenter if center else Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                                 value)
+            if r.width() >= 285:
+                initials, bg, fg = _sender_badge(sender)
+                center = y + line
+                painter.setBrush(QColor(bg))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.drawEllipse(x, center-17, 34, 34)
+                draw(initials, x, x+34, center-line//2, fg, True, True, True)
+                x += 44
+            if flagged:
+                draw("★", end-20, end, y, "#a76900", True)
+                end -= 22
+            if date and end-x > 145:
+                width = min((end-x)//2, option.fontMetrics.horizontalAdvance(date)+6)
+                draw(date, end-width, end, y, "#536d81", small=True)
+                end -= width+5
+            right = r.right()-10
+            draw(sender, x, end, y, "#142f46", True)
+            draw(subject, x, right, y+line, "#175ca1" if unread else "#274257", unread)
+            icon = index.data(Qt.ItemDataRole.DecorationRole)
+            if isinstance(icon, QIcon) and not icon.isNull():
+                icon.paint(painter, QRect(x, y+2*line+(line-12)//2, 12, 12))
+                x += 17
+            draw("  ·  ".join(t for t in (tags, detail) if t), x, right, y+2*line, "#4b6577", small=True)
+        finally:
+            painter.restore()
+
+
+def _conversation_fields(entry, sender, subject, date, detail, tags=""):
+    # The full timestamp and address remain in the native item and tooltip.
+    compact = date
+    if re.fullmatch(r"\d\d \w+ \d{4} · \d\d:\d\d", date):
+        today = datetime.now().strftime("%d %b %Y")
+        compact = date[-5:] if date.startswith(today) else date.split(" · ")[0]
+    entry.setData(ConversationDelegate.role, [sender, subject, compact, detail, tags])
+
+
+def _folder_icon(key):
+    """Consistent small outlines even without a desktop icon theme."""
+    paths = {
+        "inbox": [[(2,10),(5,3),(15,3),(18,10),(18,16),(2,16),(2,10),(7,10),(8,12),(12,12),(13,10),(18,10)]],
+        "sent": [[(2,8),(18,2),(13,18),(9,11),(2,8)],[(9,11),(18,2)]],
+        "drafts": [[(3,13),(13,3),(17,7),(7,17),(2,18),(3,13)],[(11,5),(15,9)]],
+        "archive": [[(2,3),(18,3),(18,7),(2,7),(2,3)],[(4,7),(4,17),(16,17),(16,7)],[(8,11),(12,11)]],
+        "spam": [[(10,2),(19,17),(1,17),(10,2)],[(10,7),(10,11)],[(10,13),(10,14)]],
+        "trash": [[(2,5),(18,5)],[(7,5),(7,2),(13,2),(13,5)],[(4,5),(5,18),(15,18),(16,5)],[(8,8),(8,15)],[(12,8),(12,15)]],
+        "folder": [[(2,16),(2,4),(8,4),(10,6),(18,6),(18,16),(2,16)]],
+    }
+    pix = QPixmap(40, 40)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(2, 2)
+    color = {"inbox":"#126e88", "spam":"#995a16", "trash":"#a34654"}.get(key, "#486782")
+    p.setPen(QPen(QColor(color), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    for points in paths.get(key, paths["folder"]):
+        p.drawPolyline([QPoint(x,y) for x,y in points])
+    p.end()
+    pix.setDevicePixelRatio(2)
+    return QIcon(pix)
+
+
+def _envelope_icon():
+    pix = QPixmap(152, 120)
+    pix.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#daedf5"))
+    p.drawEllipse(20, 4, 112, 112)
+    p.setPen(QPen(QColor("#19788a"), 4))
+    p.setBrush(QColor("#ffffff"))
+    p.drawRoundedRect(35, 34, 82, 54, 8, 8)
+    p.drawLine(37, 39, 76, 66)
+    p.drawLine(76, 66, 115, 39)
+    p.end()
+    pix.setDevicePixelRatio(2)
+    return pix
 
 
 class MailThreadList(QListWidget):
@@ -448,24 +584,26 @@ def format_mail_message_cards(messages, allow_remote_images=False, *, plain_view
             "padding:6px;border:1px solid #ead9af;'>"
             + escape(n, quote=True) + "</p>" for n in notices
         )
+        initials, background, ink = _sender_badge(item.get("from"))
         cards.append(
             "<table width='100%' cellspacing='0' cellpadding='0' "
             "style='border:1px solid #d6e2eb;background-color:#ffffff;'>"
-            "<tr><td style='background-color:#edf4f8;"
-            "padding:10px 12px;border-bottom:1px solid #d6e2eb;'>"
-            "<b>" + sender + "</b>"
+            "<tr><td width='44' align='center' valign='middle' bgcolor='" + background + "'>"
+            "<b style='color:" + ink + ";'>" + escape(initials) + "</b></td>"
+            "<td style='background-color:#f0f6fa; padding:12px;'>"
+            "<b style='color:#173852;'>" + sender + "</b>"
             "<p style='color:#536c80;margin:3px 0;'>"
             + ("To: " + recipient + " · " if recipient else "")
             + sent + "</p>" + (("<span>" + subject + "</span>") if len(messages)>1 else "")
             + "</td></tr>"
-            "<tr><td style='padding:12px 14px;'>"
+            "<tr><td colspan='2' style='background-color:white;padding:18px;'>"
             "<div>"
             + body + "</div>" + notes + "".join(attachment_lines)
             + "</td></tr></table>"
             "<p style='margin:0 0 12px 0;'>&nbsp;</p>"
         )
     return "<html><body style='font-family:DejaVu Sans;" + (
-        "background-color:#f7fafc;color:#20354a;'>" +
+        "background-color:#edf3f7;color:#20354a;'>" +
         "".join(cards) + "</body></html>"
     ) if cards else ""
 
@@ -1502,6 +1640,7 @@ class MailInboxView(QWidget):
         left_layout.setSpacing(8)
         list_heading = QHBoxLayout()
         self.list_title = QLabel("Conversations")
+        self.list_title.setStyleSheet("font-weight:600; font-size:15px; color:#16394f;")
         list_heading.addWidget(self.list_title)
         list_heading.addStretch()
         self.count = QLabel("0 conversations")
@@ -1550,6 +1689,9 @@ class MailInboxView(QWidget):
         self.thread_list.setObjectName("enkyronMailThreadList")
         self.thread_list.setAccessibleName("Conversations in selected mailbox")
         self.thread_list.setWordWrap(True)
+        self.thread_list.setMouseTracking(True)
+        self.thread_list.setItemDelegate(ConversationDelegate(self.thread_list))
+        self.thread_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.thread_list.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.thread_list.setSelectionBehavior(
@@ -1593,13 +1735,21 @@ class MailInboxView(QWidget):
 
         self.reader_stack = QStackedWidget()
         self.reader_stack.setObjectName("enkyronMailReaderStack")
-        choose_page = QWidget()
+        choose_page = QFrame()
+        choose_page.setObjectName("mailWelcome")
+        choose_page.setStyleSheet("QFrame#mailWelcome {background:#f5f9fc; border:1px solid #dce7ef; border-radius:8px;}")
         choose_layout = QVBoxLayout(choose_page)
         choose_layout.addStretch()
+        symbol = QLabel()
+        symbol.setPixmap(_envelope_icon())
+        symbol.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        choose_layout.addWidget(symbol)
         choose_text = QLabel("Select a conversation to read it")
+        choose_text.setTextFormat(Qt.TextFormat.PlainText)
+        choose_text.setWordWrap(True)
         self.reader_empty_text = choose_text
         choose_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        choose_text.setStyleSheet("color: #60768a; font-size: 14px;")
+        choose_text.setStyleSheet("color:#284b63; font-size:16px; font-weight:600;")
         choose_layout.addWidget(choose_text)
         choose_layout.addStretch()
         self.reader_stack.addWidget(choose_page)
@@ -1613,7 +1763,7 @@ class MailInboxView(QWidget):
         self.subject.setObjectName("enkyronMailSubject")
         self.subject.setTextFormat(Qt.TextFormat.PlainText)
         self.subject.setWordWrap(True)
-        self.subject.setStyleSheet("font-size: 16px; font-weight: 600;")
+        self.subject.setStyleSheet("color:#112f48; font-size:18px; font-weight:600; padding:4px 0;")
         self.reader_actions = QFrame()
         self.reader_actions.setStyleSheet(
             "QToolButton {background:white; color:#1d4154; padding:5px 8px;"
@@ -2081,7 +2231,7 @@ class MailInboxView(QWidget):
         self.empty_title.setText(title)
         self.empty_explanation.setText(detail)
         if self.local_mode:
-            self.reader_empty_text.setText(title + '\n\n' + detail)
+            self.reader_empty_text.setText(title if detail == self.inbox_status else title + "\n\n" + detail)
             self.reader_stack.setCurrentIndex(0)
             self.mail_stack.setCurrentIndex(1)
         else:
@@ -2135,6 +2285,12 @@ class MailInboxView(QWidget):
         self.folder_tree.setDropIndicatorShown(True)
         self.folder_tree.threadDropped.connect(self.localMoveRequested.emit)
         self.folder_tree.setHeaderHidden(True)
+        self.folder_tree.setStyleSheet(
+            "QTreeWidget {background:#f2f7fa; border:1px solid #d8e4eb; border-radius:6px; color:#264457; padding:3px;}"
+            "QTreeWidget::item {padding:2px 4px; border-radius:4px;}"
+            "QTreeWidget::item:hover {background:#e3eef6;}"
+            "QTreeWidget::item:selected {background:#cfe9ef; color:#075866; font-weight:bold;}")
+        self.folder_tree.setIconSize(QSize(16,16))
         self.folder_tree.setRootIsDecorated(False)
         self.folder_tree.setMinimumWidth(145)
         self.folder_tree.setMaximumWidth(270)
@@ -2869,6 +3025,7 @@ class MailInboxView(QWidget):
                 font.setBold(True)
                 item.setFont(0, font)
             item.setToolTip(0, name + (" — " + str(count) + " unread" if count else ""))
+            item.setIcon(0, _folder_icon(key))
             item.setData(0, Qt.ItemDataRole.UserRole, key)
             # Larger Qt hit area so a drop does not require pixel-perfect aim.
             item.setSizeHint(0, QSize(0, 30))
@@ -3593,6 +3750,14 @@ class MailInboxView(QWidget):
                 label += "\n" + "  ·  ".join(details)
             entry = QListWidgetItem(label)
             self._paint_categories(entry, item)
+            if self.local_mode:
+                account = source.title() if mailbox == "all" else str(self._mailboxes[source])
+                if self._local_search_query:
+                    account += " · " + str(item.get("folder_key") or folder)
+                entry.setData(ConversationDelegate.role + 1, unread)
+                entry.setData(ConversationDelegate.role + 2, item.get("flagged") is True)
+                _conversation_fields(entry, _safe_sender_label(full_sender) or "Unknown sender",
+                                     subject, date, account, tags[:80])
             entry.setData(Qt.ItemDataRole.UserRole, (source, thread_id))
             entry.setData(Qt.ItemDataRole.UserRole + 2, record_index)
             entry.setData(Qt.ItemDataRole.UserRole + 1,
@@ -3669,6 +3834,7 @@ class MailInboxView(QWidget):
             if date:
                 label += " · " + date
             item = QListWidgetItem(label)
+            _conversation_fields(item, recipient, subject, date, state)
             item.setData(Qt.ItemDataRole.UserRole, ("local-" + kind, index))
             item.setToolTip(subject)
             self.thread_list.addItem(item)
@@ -3690,6 +3856,7 @@ class MailInboxView(QWidget):
                 if date:
                     label += " · " + date
                 item = QListWidgetItem(label)
+                _conversation_fields(item, sender or "Unknown sender", subject, date, "Awaiting reply")
                 item.setData(Qt.ItemDataRole.UserRole, (account, thread))
                 item.setData(Qt.ItemDataRole.UserRole + 1, "sent")
                 item.setData(Qt.ItemDataRole.UserRole + 2, index)
@@ -4937,6 +5104,7 @@ class MailInboxView(QWidget):
             if not isinstance(idx, int) or not 0 <= idx < len(self.items):
                 return False
             self.items[idx]["flagged"] = flagged
+            entry.setData(ConversationDelegate.role + 2, flagged)
             entry.setText(("★ " if flagged else "") + entry.text().removeprefix("★ "))
             self._update_reader_state()
             return True
@@ -4961,6 +5129,7 @@ class MailInboxView(QWidget):
             label = entry.text()
             star = "★ " if label.startswith("★ ") else ""
             body = label[len(star):].removeprefix("● ")
+            entry.setData(ConversationDelegate.role + 1, unread)
             entry.setText(star + ("● " if unread else "") + body)
             font = QFont(entry.font())
             font.setBold(unread)

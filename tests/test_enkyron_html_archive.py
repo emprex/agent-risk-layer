@@ -1058,3 +1058,52 @@ class ArchivedReader(unittest.TestCase):
             for button in bar.findChildren(QToolButton):
                 self.assertGreaterEqual(button.width(), button.sizeHint().width())
                 self.assertLessEqual(button.mapTo(bar, button.rect().topRight()).x(), width)
+
+    def test_conversation_visual_state_and_folders(self):
+        from desktop.enkyron_mail_workspace import ConversationDelegate, _sender_badge
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_local_mode()
+        view.set_owner_mailboxes({'mailboxes':[dict(key=k,address=k+'@example.org') for k in ('direction','support')]})
+        view.resize(1200, 700)
+        view.show()
+        thread = '12345678-1234-4321-8000-123456789abc'
+        row = dict(id=thread, mailbox='support', subject='Planning', unread=True,
+                   sender='Ada Lima <ada@example.org>', labels='Project', category_ids=['a'])
+        view.show_threads('all',[row], folder='inbox')
+        entry = view.thread_list.item(0)
+        role = ConversationDelegate.role
+        self.assertEqual(_sender_badge(row['sender'])[0], 'AL')
+        self.assertEqual(entry.data(role)[0], 'Ada Lima')
+        self.assertEqual(entry.data(role)[4], 'Project')
+        self.assertFalse(entry.icon().isNull())
+        self.assertTrue(entry.data(role + 1))
+        self.assertFalse(entry.data(role + 2))
+        view.thread_list.setCurrentRow(0)
+        view.apply_local_flag_status('support',thread,True)
+        view.apply_local_read_status('support',thread,False)
+        self.assertFalse(entry.data(role + 1))
+        self.assertTrue(entry.data(role + 2))
+        self.assertIn('Planning',entry.text())
+        self.assertFalse(view.folder_tree.topLevelItem(0).icon(0).isNull())
+        for width in (220, 385):
+            view.reading_split.setSizes([width,650])
+            app.processEvents()
+            self.assertFalse(view.thread_list.grab().isNull())
+        self.assertEqual(view.current_thread_id,thread)
+
+    def test_empty_reader_and_safe_initials(self):
+        from desktop.enkyron_mail_workspace import format_mail_message_cards
+        app = QApplication.instance() or QApplication([])
+        view = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_local_mode()
+        view.set_owner_mailboxes({'mailboxes':[dict(key=k,address=k+'@example.org') for k in ('direction','support')]})
+        view.show_threads('all',[],folder='inbox')
+        view.set_inbox_status('Sync paused')
+        self.assertEqual(view.reader_empty_text.text(), 'No saved conversations in Inbox')
+        self.assertEqual(view.sync_note.toolTip(),'Sync paused')
+        cards = format_mail_message_cards([{'from':'<img src="bad">','text':'<private>'}])
+        self.assertNotIn('<img', cards)
+        self.assertIn('&lt;private&gt;',cards)
