@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy archived Direction Inbox messages to Evolution
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/agent-risk-layer
+ExecStart=/usr/bin/env node desktop/enkyron-direction-maildir.mjs
+UMask=0077
+NoNewPrivileges=yes
