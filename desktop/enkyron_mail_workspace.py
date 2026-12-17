@@ -16,7 +16,7 @@ from PySide6.QtCore import QEvent, QPersistentModelIndex, QTimer, QSettings, QSi
 from PySide6.QtGui import QPen, QTextImageFormat, QTextCharFormat, QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
-    QLayout, QStyledItemDelegate, QStyle, QTextEdit, QDialog, QFormLayout, QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QSizePolicy, QLayout, QStyledItemDelegate, QStyle, QTextEdit, QDialog, QFormLayout, QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QSplitter,
     QStackedWidget, QVBoxLayout, QWidget, QTreeWidget, QTreeWidgetItem, QInputDialog,
     QTextBrowser, QMessageBox, QScrollArea, QCheckBox, QToolButton,
@@ -729,7 +729,35 @@ def _safe_sender_label(sender):
     return raw[:52] + ("…" if len(raw) > 52 else "")
 
 
-def format_mail_message_cards(messages, allow_remote_images=False, *, plain_view=False):
+class ReaderSubject(QLabel):
+    """Keep the full subject for accessibility, previews and draft actions."""
+    def __init__(self, text):
+        super().__init__()
+        self.setObjectName("enkyronMailSubject")
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(96)
+        self.setStyleSheet("color:#112f48; font-size:18px; font-weight:600;")
+        self.setText(text)
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip("<qt>" + escape(text) + "</qt>" if text else "")
+
+    def sizeHint(self):
+        return QSize(0, self.fontMetrics().height() + 6)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().windowText().color())
+        caption = self.fontMetrics().elidedText(
+            " ".join(self.text().split()), Qt.TextElideMode.ElideRight, self.width())
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeading, caption)
+        painter.end()
+
+
+def format_mail_message_cards(messages, allow_remote_images=False, *, plain_view=False,
+                              thread_subject=None):
     """Only OUR generated HTML. Provider HTML/URLs are never interpreted.
 
     All external fields are escaped. No remote images are included by default.
@@ -796,8 +824,8 @@ def format_mail_message_cards(messages, allow_remote_images=False, *, plain_view
         except (TypeError, ValueError):
             attachments = 0
         if attachments:
-            notices.append("{} attachment reference(s) — file contents "
-                           "not approved for opening".format(attachments))
+            label = "attachment" if attachments == 1 else "attachments"
+            notices.append(f"{attachments} {label} · Contents not approved for opening")
         # Only manifest metadata is presented. No download button or file URL.
         attachment_lines = []
         refs = item.get("attachment_previews")
@@ -830,31 +858,32 @@ def format_mail_message_cards(messages, allow_remote_images=False, *, plain_view
                     + display_name + escape(display_size, quote=True)
                     + " · " + escape(state_label, quote=True) + "</p>")
         notes = "".join(
-            "<p style='color:#785e28;background-color:#fff8e6;"
-            "padding:6px;border:1px solid #ead9af;'>"
-            + escape(n, quote=True) + "</p>" for n in notices
+            "<p style='color:#735018;margin:2px 0;'>" + escape(n) + "</p>"
+            for n in notices
         )
         initials, background, ink = _sender_badge(item.get("from"))
+        # Keep differing subjects in the thread, including replies and forwards.
+        show_subject = len(messages) > 1 and subject != safe(thread_subject, 300)
+        details = " · ".join(part for part in (
+            "To: " + recipient if recipient else "", sent) if part)
+        info = notes + "".join(attachment_lines)
         cards.append(
-            "<table width='100%' cellspacing='0' cellpadding='0' "
-            "style='border:1px solid #d6e2eb;background-color:#ffffff;'>"
+            "<table width='100%' cellspacing='0' cellpadding='0' bgcolor='#ffffff'>"
             "<tr><td width='44' align='center' valign='middle' bgcolor='" + background + "'>"
             "<b style='color:" + ink + ";'>" + escape(initials) + "</b></td>"
-            "<td style='background-color:#f0f6fa; padding:12px;'>"
+            "<td style='padding:9px 12px;background-color:#f3f8fa;'>"
             "<b style='color:#173852;'>" + sender + "</b>"
-            "<p style='color:#536c80;margin:3px 0;'>"
-            + ("To: " + recipient + " · " if recipient else "")
-            + sent + "</p>" + (("<span>" + subject + "</span>") if len(messages)>1 else "")
+            + ("<p style='color:#496479;margin:3px 0 0;'><small>" + details + "</small></p>"
+               if details else "")
+            + ("<p style='margin:4px 0 0;'>" + subject + "</p>" if show_subject else "")
             + "</td></tr>"
-            "<tr><td colspan='2' style='background-color:white;padding:18px;'>"
-            "<div>"
-            + body + "</div>" + notes + "".join(attachment_lines)
-            + "</td></tr></table>"
-            "<p style='margin:0 0 12px 0;'>&nbsp;</p>"
+            + ("<tr><td colspan='2' bgcolor='#fff8e8' style='padding:7px 12px;'><small>"
+               + info + "</small></td></tr>" if info else "")
+            + "<tr><td colspan='2' style='padding:14px 12px;'>" + body + "</td></tr></table>"
         )
     return "<html><body style='font-family:DejaVu Sans;" + (
         "background-color:#edf3f7;color:#20354a;'>" +
-        "".join(cards) + "</body></html>"
+        "<p style='font-size:6px;margin:0;'>&nbsp;</p>".join(cards) + "</body></html>"
     ) if cards else ""
 
 
@@ -2128,16 +2157,13 @@ class MailInboxView(QWidget):
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(14, 0, 0, 0)
         right_layout.setSpacing(8)
-        self.subject = QLabel("Select a message")
-        self.subject.setObjectName("enkyronMailSubject")
-        self.subject.setTextFormat(Qt.TextFormat.PlainText)
-        self.subject.setWordWrap(True)
-        self.subject.setStyleSheet("color:#112f48; font-size:18px; font-weight:600; padding:4px 0;")
+        self.subject = ReaderSubject("Select a message")
         self.reader_actions = QFrame()
         self.reader_actions.setStyleSheet(
-            "QToolButton {background:white; color:#1d4154; padding:5px 8px;"
+            "QToolButton {background:white; color:#1d4154; padding:4px 7px;"
             "border:1px solid #cedce4; border-radius:5px;}"
             "QToolButton:hover {background:#e5f3f5; border-color:#6babb3;}"
+            "QToolButton:checked {background:#d7eff0; color:#105966; border-color:#75afb6;}"
             "QToolButton:disabled {color:#93a5ae;}")
         self.filing_tools = QFrame()
         tools = QHBoxLayout(self.filing_tools)
@@ -2178,10 +2204,10 @@ class MailInboxView(QWidget):
         self._reader_size = 12
         self.smaller = tool("A−", "Decrease message text size", lambda: self._reader_zoom(-1))
         self.larger = tool("A+", "Increase message text size", lambda: self._reader_zoom(1))
-        tools.addStretch()
         self.reader_actions.hide()
-        right_layout.addWidget(self.reader_actions)
-        right_layout.addWidget(self.subject)
+        subject_row = QHBoxLayout()
+        subject_row.addWidget(self.subject, 1)
+        right_layout.addLayout(subject_row)
         self.meta = QLabel("")
         self.meta.setObjectName("enkyronMailMeta")
         self.meta.setTextFormat(Qt.TextFormat.PlainText)
@@ -2193,6 +2219,7 @@ class MailInboxView(QWidget):
         self.delivery_badge.setTextFormat(Qt.TextFormat.PlainText)
         self.delivery_badge.hide()
         message_info.addWidget(self.delivery_badge)
+        message_info.addWidget(self.reader_actions)
         right_layout.addLayout(message_info)
         self.find_bar = QFrame()
         find_row = QHBoxLayout(self.find_bar)
@@ -2276,14 +2303,14 @@ class MailInboxView(QWidget):
             "Open complete saved plain text from NEMORYTH (never provider HTML)")
         self.full_text_button.clicked.connect(self._request_full_text)
         self.full_text_button.hide()
-        message_info.addWidget(self.full_text_button)
+        subject_row.addWidget(self.full_text_button)
         self.load_images_button = QPushButton("Load external images")
         self.load_images_button.setObjectName("enkyronMailLoadExternalImages")
         self.load_images_button.setToolTip(
             "Only after consent. Remote image servers can detect email opens and your IP address.")
         self.load_images_button.clicked.connect(self._load_external_images)
         self.load_images_button.hide()
-        message_info.addWidget(self.load_images_button)
+        subject_row.addWidget(self.load_images_button)
         self.crm_link_button = QPushButton("Link to CRM…")
         self.crm_link_button.setObjectName("enkyronMailLinkCRM")
         self.crm_link_button.setToolTip(
@@ -4508,7 +4535,7 @@ class MailInboxView(QWidget):
         self.attachment_image_scroll.hide()
         self.body.show()
         self.body.reset_remote_images()
-        self.body.setHtml(format_mail_message_cards(messages))
+        self.body.setHtml(format_mail_message_cards(messages, thread_subject=self.subject.text()))
         self.delivery_badge.hide()
         self.meta.setText(
             "{} messages · Sent + Inbox · Verified conversation".format(
@@ -5523,7 +5550,8 @@ class MailInboxView(QWidget):
         plain = self.format_action.isChecked()
         self.format_action.setText("Formatted" if plain else "Plain text")
         self.body.reset_remote_images()
-        self.body.setHtml(format_mail_message_cards(self._attachment_snapshot, plain_view=plain))
+        self.body.setHtml(format_mail_message_cards(
+            self._attachment_snapshot, plain_view=plain, thread_subject=self.subject.text()))
         images = any(isinstance(m, dict) and (m.get("reader_images") or "<img" in str(m.get("html_inert") or "").lower())
                      for m in self._attachment_snapshot)
         self.load_images_button.setVisible(images and not plain)
@@ -5682,7 +5710,8 @@ class MailInboxView(QWidget):
                  if isinstance(m, dict) and m.get("id") in markup else m for m in snapshot]
         self.body.reset_remote_images()
         self.body.allow_remote_images = True
-        self.body.setHtml(format_mail_message_cards(cards, allow_remote_images=True))
+        self.body.setHtml(format_mail_message_cards(
+            cards, allow_remote_images=True, thread_subject=self.subject.text()))
         self.load_images_button.hide()
         self.meta.setText(
             "{} message(s) · External images allowed for this conversation".format(
@@ -5710,7 +5739,7 @@ class MailInboxView(QWidget):
         self.attachment_image_label.clear()
         self.attachment_image_scroll.hide()
         self.body.show()
-        cards = format_mail_message_cards(messages)
+        cards = format_mail_message_cards(messages, thread_subject=self.subject.text())
         if cards:
             self.body.reset_remote_images()
             self.body.setHtml(cards)

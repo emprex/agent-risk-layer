@@ -526,6 +526,67 @@ class ArchivedReader(unittest.TestCase):
         view.show_messages('support', thread, [dict(msg, html_preview_truncated=False)])
         self.assertTrue(view.full_text_button.isHidden())
 
+    def test_reader_subject_keeps_height_and_plain_text_on_resize(self):
+        view, rows = self._hover_view()
+        row = rows[0]
+        self.assertTrue(view.show_messages(row['mailbox'], row['id'], [
+            dict(row, reader_text='Visible message', reader_images=True, preview_truncated=True,
+                 reader_markup='<b>Visible message</b>')]))
+        for width in (1080, 1440):
+            view.resize(width, 610)
+            view.subject.setText('Short')
+            self.app.processEvents()
+            available = view.body.height()
+            title = '<img src="https://example.invalid/tracker"> ' + 'Report ' * 36
+            view.subject.setText(title)
+            self.app.processEvents()
+            self.assertEqual(view.subject.text(), title)
+            self.assertNotIn('<img', view.subject.toolTip())
+            self.assertIn('&lt;img', view.subject.toolTip())
+            self.assertEqual(view.body.height(), available)
+            self.assertGreater(available, 150)
+            self.assertTrue(view.full_text_button.isVisible())
+            self.assertTrue(view.load_images_button.isVisible())
+            self.assertGreaterEqual(view.subject.width(), 96)
+            self.assertFalse(view.subject.geometry().intersects(view.full_text_button.geometry()))
+            self.assertFalse(view.meta.geometry().intersects(view.reader_actions.geometry()))
+            self.assertIn('Remote images blocked', view.meta.text())
+            self.assertTrue(view.find_action.isVisible())
+            self.assertFalse(view.body.allow_remote_images)
+        view.show_attachment_inline('notes.txt', 'Text preview')
+        self.assertEqual(view.subject.text(), 'notes.txt')
+        view._back_from_attachment()
+        self.assertEqual(view.subject.text(), title)
+        self.assertIn('Visible message', view.body.toPlainText())
+
+    def test_reader_thread_headers_and_attachment_reference(self):
+        from PySide6.QtCore import QUrl
+        view, rows = self._hover_view()
+        row = rows[0]
+        second = '00000000-0000-0000-0000-000000000009'
+        messages = [dict(row, text='First message'), {
+            'id': second, 'subject': 'Re: Planning', 'from': 'Test <test@example.org>',
+            'to': ['team@example.org'], 'reader_text': 'Second message',
+            'reader_markup': '<p>Second message</p>', 'attachment_count': 1,
+            'attachment_previews': [dict(filename='Review.pdf', size=1024)]}]
+        self.assertTrue(view.show_messages(row['mailbox'], row['id'], messages))
+        for plain in (False, True):
+            if plain:
+                view.format_action.click()
+            text = view.body.toPlainText()
+            self.assertEqual(text.count('Planning'), 1)
+            self.assertIn('Re: Planning', text)
+            self.assertIn('Test <test@example.org>', text)
+            self.assertIn('To: team@example.org', text)
+            self.assertIn('file NOT downloaded', text)
+            self.assertLess(text.index('First message'), text.index('Review.pdf'))
+            self.assertLess(text.index('Review.pdf'), text.index('Second message'))
+            self.assertIn('enkyron-attachment:1:0', view.body.toHtml())
+        calls = []
+        view.attachmentOpenRequested.connect(lambda *args: calls.append(args))
+        view.body.anchorClicked.emit(QUrl('enkyron-attachment:1:0'))
+        self.assertEqual(calls, [(row['mailbox'], row['id'], second, 'Review.pdf', 1024)])
+
     def test_inline_reader_and_spam_action(self):
         app = QApplication.instance() or QApplication([])
         view = MailInboxView()
