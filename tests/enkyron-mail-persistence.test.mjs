@@ -237,9 +237,9 @@ test('Mail survives sync and reopening with its filing and read status', async t
   const bySender=rule('sender','contact@example.org'), byDomain=rule('domain','example.org',filed);
   const inboundRule={from:'Sales <Contact@Example.org>',direction:'inbound',
     to:['team@example.net'],cc:['Office <office@example.net>'],text:'Order received',created_at:date};
-  const header=async rules=>{
+  const header=async (rules,keep_senders)=>{
     const id=randomUUID();
-    await call('syncMailHeaders',{mailbox:'support',inbox_only:true,rules},{
+    await call('syncMailHeaders',{mailbox:'support',inbox_only:true,rules,keep_senders},{
       listThreads:async()=>({items:[{id,subject:'Project review',unread:true,last_message_at:date}],has_more:false})});
     return id;
   };
@@ -300,6 +300,41 @@ test('Mail survives sync and reopening with its filing and read status', async t
   assert.equal((await location(freshId)).folder_key,dest);
   const missing=await header([{...labelRule,folder:dest,label_id:randomUUID()}]);
   assert.equal((await location(missing)).folder_key,'inbox');
+  // Exact per-mailbox exceptions must defer even a subject-only header rule.
+  const keep={support:['CONTACT@example.org']};
+  const subjectRule=rule('subject','review');
+  for(const [from,keep_senders,expected] of [
+    [inboundRule.from,keep,'inbox'],
+    ['contact+other@example.org',keep,dest],
+    ['contact@example.org.invalid',keep,dest],
+    ['contact@example.org <else@example.org>',keep,dest],
+    [inboundRule.from,{direction:keep.support},dest],
+    [inboundRule.from,{support:['example.org']},dest]
+  ]){
+    const rules=[subjectRule],id=await header(rules,keep_senders);
+    if(keep_senders===keep)assert.equal((await location(id)).folder_key,'inbox');
+    await call('fetchAndCacheThread',{mailbox:'support',thread_id:id,rules,keep_senders},
+      {listMessages:async()=>({items:[{...inboundRule,from,id:randomUUID()}],has_more:false})});
+    assert.equal((await location(id)).folder_key,expected);
+  }
+  const protectedId=await header([combined],keep);
+  await db.query("UPDATE enkyron_mail_local_threads SET last_message_at='2100-01-01' WHERE thread_id=$1",[protectedId]);
+  const protectedSync=await call('syncLocalMailBodies',
+    {mailbox:'support',recent:true,rules:[combined],keep_senders:keep},{
+      listMessages:async(_p,_a,_b,id)=>({items:id===protectedId?[{...inboundRule,id:randomUUID()}]:[],has_more:false})});
+  assert.equal(protectedSync.failed_threads,0);
+  assert.equal((await location(protectedId)).folder_key,'inbox');
+  assert.deepEqual(await labelsFor(protectedId),[]);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM enkyron_mail_local_messages WHERE thread_id=$1',[protectedId])).rows[0].n,1);
+  const rescanId=await header([bySender],keep);
+  const cursor=(await db.query("SELECT thread_id FROM enkyron_mail_local_threads WHERE mailbox_key='support' AND thread_id<$1 ORDER BY thread_id DESC LIMIT 1",[rescanId])).rows[0];
+  const rescanResult=await call('syncLocalMailBodies',{
+    mailbox:'support',rescan:true,rules:[bySender],keep_senders:keep,
+    after_thread:cursor?{mailbox:'support',thread_id:cursor.thread_id}:null
+  },{listMessages:async(_p,_a,_b,id)=>({items:id===rescanId?[{...inboundRule,id:randomUUID()}]:[],has_more:false})});
+  assert.equal(rescanResult.failed_threads,0);
+  assert.equal((await location(rescanId)).folder_key,'inbox');
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM enkyron_mail_local_messages WHERE thread_id=$1',[rescanId])).rows[0].n,1);
   const oldId=await header([]);
   await cache(oldId,[],{from:'Admin <info@old.example.org>'});
   const retrospective={rule:{...combined,contains:'info@old.example.org'}};
@@ -370,7 +405,7 @@ test('Mail survives sync and reopening with its filing and read status', async t
       listMessages:async(_p,_a,_m,id)=>({...target,items:id===target.thread_id?[reply]:[],has_more:false})};
     const check=()=>call('fetchAndCacheThread',target,deps);
     const state=async()=> (await db.query('SELECT folder_key,provider_folder,unread FROM enkyron_mail_local_threads WHERE thread_id=$1',[target.thread_id])).rows[0];
-    await call('syncLocalMailBodies',{mailbox,recent:true,review_spam:true},deps);
+    await call('syncLocalMailBodies',{mailbox,recent:true,review_spam:true,keep_senders:{[mailbox]:[peer]},rules:[subjectRule]},deps);
     assert.ok(globalThis.fetch.mock.callCount()>0);
     assert.equal((await state()).folder_key,'spam');
     raw.headers['In-Reply-To']=parent;

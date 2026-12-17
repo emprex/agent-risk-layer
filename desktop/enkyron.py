@@ -2890,11 +2890,11 @@ class EnkyronWindow(QMainWindow):
                 if not failure and isinstance(result, dict):
                     self.archive_mail_batch()
             self.bridge.call("mail-local-sync-bodies",
-                payload={"mailbox":"all","recent":True,"review_spam":True,"rules":self.mail_inbox.inbox_rules()},
+                payload={"mailbox":"all","recent":True,"review_spam":True,**self.mail_inbox.automatic_filing()},
                 callback=received_bodies)
 
         self.bridge.call("mail-local-sync",
-            payload={"mailbox":"all","inbox_only":True,"review_spam":True, "rules":self.mail_inbox.inbox_rules()},
+            payload={"mailbox":"all","inbox_only":True,"review_spam":True, **self.mail_inbox.automatic_filing()},
             callback=received_headers)
 
     def sync_local_mail(self, mailbox=None):
@@ -2963,13 +2963,13 @@ class EnkyronWindow(QMainWindow):
                     state["stage"] = "bodies"
                     state["body"] = None
                     step()
-                payload["rules"] = self.mail_inbox.inbox_rules()
+                payload.update(self.mail_inbox.automatic_filing())
                 self.bridge.call("mail-local-sync", payload=payload, callback=received)
                 return
 
             self.mail_inbox.connection_label.setText(
                 "Saving received message contents in NEMORYTH…")
-            payload = {"mailbox": chosen, "rescan": True,"review_spam":True, "rules":self.mail_inbox.inbox_rules()}
+            payload = {"mailbox": chosen, "rescan": True,"review_spam":True, **self.mail_inbox.automatic_filing()}
             if isinstance(state["body"], dict):
                 payload.update(state["body"])
 
@@ -3332,7 +3332,7 @@ class EnkyronWindow(QMainWindow):
                 display(data,None)
             elif self.mail_provider_ready:
                 self.bridge.call("mail-local-fetch",
-                    payload=dict(payload, rules=self.mail_inbox.inbox_rules()),callback=display)
+                    payload=dict(payload, **self.mail_inbox.automatic_filing()),callback=display)
             else:
                 display(data,None)
         self.bridge.call("mail-thread-conversation",payload=payload,callback=cached)
@@ -6009,7 +6009,7 @@ class EnkyronWindow(QMainWindow):
             elif isinstance(data,dict) and data.get("items"):
                 received(data,None)
             elif self.mail_provider_ready:
-                self.bridge.call("mail-local-fetch",payload=dict(payload, rules=self.mail_inbox.inbox_rules()),callback=received)
+                self.bridge.call("mail-local-fetch",payload=dict(payload, **self.mail_inbox.automatic_filing()),callback=received)
             else:
                 received(data,None)
         self.bridge.call("mail-local-messages",payload=payload,callback=cached)

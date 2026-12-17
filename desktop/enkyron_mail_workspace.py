@@ -2672,6 +2672,7 @@ class MailInboxView(QWidget):
         action(folders, "Categories…", self._categories)
         self.pin_folder = action(folders, "Add to Favorites", self._toggle_favorite)
         action(folders, "Rules…", self._manage_rules)
+        action(folders, "Keep in Inbox…", self._manage_keep_senders)
         folders.addStretch()
         view = page()
         self.show_folders = QCheckBox("Folder pane")
@@ -3085,6 +3086,144 @@ class MailInboxView(QWidget):
         apply.clicked.connect(lambda: load(True))
         load()
         review.exec()
+
+    @staticmethod
+    def _filing_address(raw):
+        if not isinstance(raw, str) or len(raw) >= 254 or not raw.isprintable():
+            return ""
+        text = raw.strip()
+        match = re.fullmatch(r"[^<>@]*<([^<>]+)>", text)
+        address = (match[1].strip() if match else text).lower()
+        if len(address) <= 160 and re.fullmatch(
+                r"[a-z0-9_+.%'-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", address):
+            return address
+        return ""
+
+    def _keep_senders(self):
+        if not self._mailboxes or not hasattr(self, "preferences"):
+            return {}
+        try:
+            saved = json.loads(self.preferences.value(self._account_preferences() + "keepSenders", "{}"))
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(saved, dict):
+            return {}
+        result = {}
+        for box in self._mailboxes:
+            entries = saved.get(box)
+            if isinstance(entries, list):
+                valid = sorted({v for v in entries[:32] if v and self._filing_address(v) == v})
+                if valid:
+                    result[box] = valid
+        return result
+
+    def automatic_filing(self):
+        rules = self.inbox_rules()
+        payload = {"rules": rules}
+        active = {rule["mailbox"] for rule in rules if rule.get("enabled", True)}
+        if active:
+            payload["keep_senders"] = {box: entries for box, entries in self._keep_senders().items()
+                                       if box in active}
+        return payload
+
+    def _manage_keep_senders(self, mailbox=None, sender=""):
+        if not self._mailboxes:
+            return
+        path = self._account_preferences() + "keepSenders"
+        saved = self._keep_senders()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Keep in Inbox")
+        dialog.resize(580, 390)
+        layout = QVBoxLayout(dialog)
+        explanation = QLabel("Skip automatic filing rules for new Inbox conversations from these "
+                             "exact addresses. Spam checks and manual filing still apply. "
+                             "A matching From address does not verify the sender.")
+        explanation.setWordWrap(True)
+        layout.addWidget(explanation)
+        account = QComboBox()
+        for key, address in self._mailboxes.items():
+            account.addItem(address, key)
+        account.setCurrentIndex(max(0, account.findData(mailbox or self.selected_mailbox)))
+        layout.addWidget(account)
+        listing = QListWidget()
+        layout.addWidget(listing, 1)
+        entry = QLineEdit()
+        entry.setPlaceholderText("name@example.org")
+        entry.setMaxLength(254)
+        entry.setText(self._filing_address(sender))
+        line = QHBoxLayout()
+        line.addWidget(entry, 1)
+        add = QPushButton("Add")
+        remove = QPushButton("Remove")
+        line.addWidget(add)
+        line.addWidget(remove)
+        layout.addLayout(line)
+        note = QLabel()
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel, save = QPushButton("Cancel"), QPushButton("Save")
+        for button in (add, remove, cancel, save):
+            button.setAutoDefault(False)
+        buttons.addWidget(cancel)
+        buttons.addWidget(save)
+        layout.addLayout(buttons)
+
+        def refresh():
+            listing.clear()
+            addresses = saved.get(account.currentData(), [])
+            listing.addItems(addresses)
+            note.setText(f"{len(addresses)} of 32 addresses for this account. Save to keep changes.")
+            remove.setEnabled(False)
+
+        def append():
+            address = self._filing_address(entry.text())
+            values = saved.setdefault(account.currentData(), [])
+            if not address:
+                note.setText("Enter one full email address, up to 160 characters.")
+                return False
+            if address not in values:
+                if len(values) >= 32:
+                    note.setText("Remove an address before adding another.")
+                    return False
+                values.append(address)
+                values.sort()
+            entry.clear()
+            refresh()
+            listing.setCurrentRow(values.index(address))
+            return True
+
+        def drop():
+            if listing.currentRow() >= 0:
+                saved[account.currentData()].pop(listing.currentRow())
+                refresh()
+
+        def finish():
+            if not entry.text().strip() or append():
+                dialog.accept()
+
+        def switch():
+            entry.clear()
+            refresh()
+
+        listing.currentRowChanged.connect(lambda row: remove.setEnabled(row >= 0))
+        account.currentIndexChanged.connect(switch)
+        entry.returnPressed.connect(append)
+        add.clicked.connect(append)
+        remove.clicked.connect(drop)
+        cancel.clicked.connect(dialog.reject)
+        save.clicked.connect(finish)
+        refresh()
+        addresses = saved.get(account.currentData(), [])
+        if entry.text() in addresses:
+            listing.setCurrentRow(addresses.index(entry.text()))
+            entry.clear()
+            note.setText("Already on the list. Choose Remove and Save to restore automatic filing.")
+        elif entry.text():
+            note.setText("Check the address and account, then choose Save.")
+        if dialog.exec() and self._mailboxes and path == self._account_preferences() + "keepSenders":
+            self.preferences.setValue(path, json.dumps(saved))
 
     def inbox_rules(self):
         if not self._mailboxes or not hasattr(self, "preferences"):
@@ -3906,6 +4045,9 @@ class MailInboxView(QWidget):
             subject = str(entry.get("subject") or "")[:80]
             sender = str(entry.get("sender") or "")
             menu.addAction("Create rule…", lambda: self._manage_rules(mailbox, subject, sender))
+            if self._filing_address(sender):
+                menu.addAction("Keep sender in Inbox…",
+                               lambda: self._manage_keep_senders(mailbox, sender))
         read_action = menu.addAction("Mark as read" if unread else "Mark as unread")
         read_action.triggered.connect(
             lambda _checked=False: self.localReadRequested.emit(

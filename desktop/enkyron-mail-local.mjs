@@ -396,11 +396,20 @@ function ruleMatches(rule,subject,message){
     default:return false;
   }
 }
-async function prepareCacheRules(client,key,rules,items){
-  if(!rules.some(r=>r.field&&r.field!=='subject'))return null;
+// Filing preferences only. Never treat a From header as authenticated identity.
+function keepSenders(input,mailbox){
+  const entries=input?.keep_senders?.[mailbox];
+  if(!Array.isArray(entries))return new Set();
+  return new Set(entries.slice(0,32).filter(value=>typeof value==='string'&&
+    value.length<=160&&/^[a-z0-9_+.%'-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(value))
+    .map(value=>value.toLowerCase()));
+}
+async function prepareCacheRules(client,key,rules,items,keep){
+  if(!rules.length||(!keep.size&&!rules.some(r=>r.field&&r.field!=='subject')))return null;
   const inbound=items.filter(m=>m.direction==='inbound')
     .sort((a,b)=>(Date.parse(b.created_at)||0)-(Date.parse(a.created_at)||0))[0];
   if(!inbound&&!items.length)return null;
+  if(keep.size&&(!inbound||keep.has(ruleAddress(inbound.from))))return null;
   return {rules:await validTargets(client,key,rules),inbound};
 }
 
@@ -553,7 +562,7 @@ export async function syncMailHeaders(pool,actor,input={},{
           const applicable=task.folder==='inbox'
             ?await validTargets(client,key,rules.filter(r=>r.mailbox===task.mailbox)):[];
           // A higher-priority address/body rule must be evaluated before a subject fallback.
-          const deferred=applicable.some(r=>r.field&&r.field!=='subject');
+          const deferred=keepSenders(input,task.mailbox).size>0||applicable.some(r=>r.field&&r.field!=='subject');
           for(const row of rows){
             const rule=!deferred&&!old.has(row.id)&&applicable.find(r=>
               ruleMatches(r,row.subject));
@@ -656,7 +665,7 @@ export async function syncLocalMailBodies(pool,actor,input={},{
     try{
       for(;pages<2;pages++){
         const page=await fetchAndCacheThread(pool,actor,{
-          mailbox:current.mailbox,thread_id:current.thread,after,rules:input.rules
+          mailbox:current.mailbox,thread_id:current.thread,after,rules:input.rules,keep_senders:input.keep_senders
         },{listMessages,replyCredentials,reviewSpam:input.review_spam===true});
         if(page.items.some(m=>m.html_only===true))html=1;
         if(page.has_more){
@@ -734,7 +743,7 @@ export async function syncLocalMailBodies(pool,actor,input={},{
     const attempts=await Promise.all(selectedRows.slice(offset,offset+2).map(async row=>{
       try{
         const page=await fetchAndCacheThread(pool,actor,{
-          mailbox:row.mailbox_key,thread_id:row.thread_id,rules:input.rules
+          mailbox:row.mailbox_key,thread_id:row.thread_id,rules:input.rules,keep_senders:input.keep_senders
         },{listMessages,replyCredentials,reviewSpam:input.review_spam===true});
         return {saved:page.items.length>0,
           html:page.items.some(m=>m.html_only===true),
@@ -844,7 +853,7 @@ export async function fetchAndCacheThread(pool,actor,input,{
   const changes=await withTransaction(pool,async client=>{
     const rules=after===null?activeRules(input.rules).filter(r=>r.mailbox===mailbox):[];
     // Lock destination folders before the thread, as for manual moves.
-    const context=await prepareCacheRules(client,key,rules,items);
+    const context=await prepareCacheRules(client,key,rules,items,keepSenders(input,mailbox));
     const threadRow=await lockLocalThread(client,key,mailbox,thread);
     if(!threadRow)throw Error("Mail thread no longer indexed locally");
     let rule;
