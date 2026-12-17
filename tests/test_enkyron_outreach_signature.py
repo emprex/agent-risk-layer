@@ -42,7 +42,7 @@ class OutreachSignature(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"XDG_DATA_HOME": directory.name}))
         self.settings = QSettings(directory.name + "/mail.ini", QSettings.Format.IniFormat)
         for module in ("desktop.enkyron", "desktop.enkyron_mail_workspace"):
-            self.enterContext(patch(module + ".QSettings", return_value=self.settings))
+            self.enterContext(patch(module + ".QSettings", return_value=self.settings)).Status = QSettings.Status
         pdf = Path(directory.name) / BROCHURE_FILENAME
         pdf.write_bytes(b"%PDF-1.4 synthetic test fixture")
         self.settings.setValue("outreach/brochure_path", str(pdf))
@@ -96,3 +96,56 @@ class OutreachSignature(unittest.TestCase):
     def test_automatic_insertion_disabled(self, profile):
         window = self.open_editor()
         self.assertEqual(window.crm_mail_body.toPlainText(), self.draft["body_text"])
+
+    def test_close_cancel_discard_and_attachment_only(self):
+        from PySide6.QtWidgets import QMessageBox
+        window = self.open_editor(_outreach_proposal=False, body_text="", subject="",
+                                  recipient_email="", recipient_contact_id=None)
+        dialog = window.crm_draft_dialog
+        buttons = QMessageBox.StandardButton
+        with patch.object(QMessageBox, "question", return_value=buttons.Cancel) as ask:
+            self.assertTrue(window.confirm_mail_draft_close())
+            ask.assert_not_called()
+            dialog.m05_files_label.review_files = [dict(filename="example.pdf")]
+            dialog.reject()
+            self.assertTrue(dialog.isVisible())
+            self.assertEqual(ask.call_args.args[-1], buttons.Cancel)
+            ask.return_value = buttons.Discard
+            dialog.reject()
+            self.assertFalse(dialog.isVisible())
+
+    def test_close_waits_for_save_and_keeps_late_edits(self):
+        from unittest.mock import Mock
+        from PySide6.QtWidgets import QMessageBox
+        window = self.open_editor()
+        dialog = window.crm_draft_dialog
+        window.bridge = Mock()
+        window.crm_tabs = Mock()
+        window.crm_mail_folders = Mock()
+        window.crm_draft_search = Mock()
+        window.mail_inbox = Mock()
+        window.load_mail_drafts = Mock()
+        window.request_mail_send = Mock()
+        saved = dict(id="33333333-3333-4333-8333-333333333333", revision=1)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Save), \
+                patch.object(QMessageBox, "warning"), patch.object(QMessageBox, "information"):
+            dialog.close()
+            self.assertTrue(dialog.isVisible())
+            self.assertFalse(window.crm_mail_send.isEnabled())
+            self.assertEqual(window.bridge.call.call_args.args[0], "crm-mail-create")
+            dialog.reject()
+            window.bridge.call.assert_called_once()
+            window.bridge.call.call_args.kwargs["callback"](None, "offline")
+            self.assertTrue(dialog.isVisible())
+            self.assertTrue(window.crm_mail_save.isEnabled())
+            dialog.reject()
+            window.crm_mail_subject.setText("Revised subject")
+            window.bridge.call.call_args.kwargs["callback"](saved, None)
+            self.assertTrue(dialog.isVisible())
+            self.assertEqual(window.crm_mail_subject.text(), "Revised subject")
+            dialog.reject()
+            self.assertEqual(window.bridge.call.call_args.args[0], "crm-mail-update")
+            self.assertEqual(window.bridge.call.call_args.kwargs["payload"]["subject"], "Revised subject")
+            window.bridge.call.call_args.kwargs["callback"]({**saved, "revision": 2}, None)
+            self.assertFalse(dialog.isVisible())
+            window.request_mail_send.assert_not_called()

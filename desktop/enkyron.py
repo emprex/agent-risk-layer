@@ -19983,7 +19983,9 @@ class EnkyronWindow(QMainWindow):
             )
             return False
         changed = (
-            self.crm_mail_to.text().strip() != ctx.get("loaded_to", "")
+            ctx.get("save_incomplete", False)
+            or (dialog.m05_files_key.startswith("new-") and bool(dialog.m05_files_label.review_files))
+            or self.crm_mail_to.text().strip() != ctx.get("loaded_to", "")
             or self.crm_mail_cc.text().strip() != ctx.get("loaded_cc", "")
             or self.crm_mail_bcc.text().strip() != ctx.get("loaded_bcc", "")
             or self.crm_mail_subject.text().strip() != ctx.get("loaded_subject", "")
@@ -19997,14 +19999,16 @@ class EnkyronWindow(QMainWindow):
         )
         if not changed:
             return True
+        buttons = QMessageBox.StandardButton
         answer = QMessageBox.question(
-            dialog, "Discard unsaved email?",
-            "This message contains unsaved changes.\n\n"
-            "Discard them and close the editor? The email has not been sent.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            dialog, "Save draft?",
+            "Save your changes to Drafts before closing? No email will be sent.",
+            buttons.Save | buttons.Discard | buttons.Cancel, buttons.Cancel,
         )
-        return answer == QMessageBox.StandardButton.Yes
+        if answer == buttons.Save:
+            # Only the successful save callback may close this editor.
+            self.save_mail_draft()
+        return answer == buttons.Discard
 
     def show_mail_draft_dialog(self, draft):
         existing = bool(draft.get("id"))
@@ -20242,7 +20246,7 @@ class EnkyronWindow(QMainWindow):
             receipt.setWordWrap(True)
             layout.addWidget(receipt)
         buttons = QHBoxLayout()
-        close = QPushButton("Close" if read_only else "Close without saving")
+        close = QPushButton("Close")
         close.clicked.connect(dialog.reject)
         buttons.addWidget(close)
         buttons.addStretch()
@@ -20887,10 +20891,20 @@ class EnkyronWindow(QMainWindow):
                 payload["opportunity_id"] = context["opportunity_id"]
         if professional:
             payload.update(groups)
+
+        def envelope():
+            return (self.crm_mail_from.currentData(), self.crm_mail_to.text(),
+                    self.crm_mail_cc.text(), self.crm_mail_bcc.text(),
+                    self.crm_mail_subject.text(), context.get("company_id"),
+                    context.get("recipient_contact_id"), list(dialog.m05_files_label.review_files))
+
+        submitted_envelope = envelope()
+        context["save_incomplete"] = True
         self.crm_mail_save.setEnabled(False)
+        self.crm_mail_send.setEnabled(False)
 
         def received(data, error):
-            if not dialog.isVisible():
+            if self.crm_draft_dialog is not dialog or not dialog.isVisible():
                 return
             if error or not data or not data.get("id"):
                 self.crm_mail_save.setEnabled(True)
@@ -20907,7 +20921,8 @@ class EnkyronWindow(QMainWindow):
                     "Text saved. Could not save local formatting. No email sent.")
                 return
             self.crm_mail_body.saved_runs = styles
-            if body != self.crm_mail_body.toPlainText().strip() or styles != self.crm_mail_body.runs():
+            if (submitted_envelope != envelope() or body != self.crm_mail_body.toPlainText().strip()
+                    or styles != self.crm_mail_body.runs()):
                 self.crm_mail_save.setEnabled(True)
                 self.crm_mail_send.setEnabled(True)
                 QMessageBox.information(dialog, "Draft changed", "Save your latest edits before continuing.")
@@ -20920,6 +20935,7 @@ class EnkyronWindow(QMainWindow):
                 self.crm_mail_save.setEnabled(True)
                 self.crm_mail_send.setEnabled(True)
                 return
+            context.pop("save_incomplete", None)
             if send_after:
                 # Save the exact revision before transmitting; provider receives
                 # only the backend-frozen database contents.
