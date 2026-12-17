@@ -335,6 +335,59 @@ test('Mail survives sync and reopening with its filing and read status', async t
     after=page.next;
   }while(after);
   assert.equal(total,55);
+
+  // Only the provider's RFC parent and the matching envelope can recover Spam.
+  {
+    const {OWNER_MAILBOXES}=await import('../desktop/enkyron-owner-mail-access.mjs');
+    const own=OWNER_MAILBOXES.find(m=>m.key===mailbox).address;
+    const peer='peer@example.invalid',sent=randomUUID(),draft=randomUUID();
+    await db.exec(`CREATE TABLE enkyron_crm_mail_drafts(workspace_key text,id uuid,subject text,body_text text);
+      CREATE TABLE enkyron_mail_send_attempts(workspace_key text,mailbox_key text,draft_id uuid,
+        recipient_email text,provider_message_id uuid,outcome text,recorded_at timestamptz);
+      INSERT INTO enkyron_crm_mail_drafts VALUES ('local:demo','${draft}','Review','');
+      INSERT INTO enkyron_mail_send_attempts VALUES ('local:demo','support','${draft}',
+        '${peer}','${sent}','accepted','2030-01-01T00:00:00Z');`);
+    const target={mailbox,thread_id:randomUUID()};
+    const reply={id:randomUUID(),from:peer,to:[own],subject:'Re: Review',direction:'inbound',
+      created_at:'2030-01-02T00:00:00Z',text:'Example'};
+    const folders=[];
+    await call('syncMailHeaders',{mailbox,inbox_only:true,review_spam:true},{
+      listThreads:async(_p,_a,_m,folder)=>{
+        folders.push(folder);
+        return {items:folder==='spam'?[{id:target.thread_id,subject:reply.subject,
+          last_message_at:reply.created_at,unread:false}]:[],has_more:false};
+      }});
+    assert.deepEqual(folders.sort(),['inbox','spam']);
+    const parent='<parent@example.invalid>';
+    const raw={...reply,headers:{'In-Reply-To':'<other@example.invalid>',References:parent}};
+    t.mock.method(globalThis,'fetch',async(url,options)=>{
+      assert.equal(options.method,'GET');
+      if(url.endsWith('/receiving/'+reply.id))return {ok:true,json:async()=>raw};
+      assert.ok(url.endsWith('/emails/'+sent));
+      return {ok:true,json:async()=>({id:sent,from:own,to:[peer],subject:'Review',message_id:parent})};
+    });
+    const deps={replyCredentials:async()=>'test',reviewSpam:true,
+      listMessages:async(_p,_a,_m,id)=>({...target,items:id===target.thread_id?[reply]:[],has_more:false})};
+    const check=()=>call('fetchAndCacheThread',target,deps);
+    const state=async()=> (await db.query('SELECT folder_key,provider_folder,unread FROM enkyron_mail_local_threads WHERE thread_id=$1',[target.thread_id])).rows[0];
+    await call('syncLocalMailBodies',{mailbox,recent:true,review_spam:true},deps);
+    assert.ok(globalThis.fetch.mock.callCount()>0);
+    assert.equal((await state()).folder_key,'spam');
+    raw.headers['In-Reply-To']=parent;
+    raw.to=[peer];
+    await check();
+    assert.equal((await state()).folder_key,'spam');
+    raw.to=[own];
+    await call('fetchAndCacheThread',target,{...deps,replyCredentials:async()=>{throw Error('offline')}});
+    assert.equal((await state()).folder_key,'spam');
+    const prev=(await db.query("SELECT thread_id FROM enkyron_mail_local_threads WHERE mailbox_key='support' AND thread_id<$1 ORDER BY thread_id DESC LIMIT 1",[target.thread_id])).rows[0];
+    await call('syncLocalMailBodies',{mailbox,rescan:true,review_spam:true,
+      after_thread:prev?{mailbox,thread_id:prev.thread_id}:null},deps);
+    assert.deepEqual(await state(),{folder_key:'inbox',provider_folder:'spam',unread:true});
+    await call('moveLocalThread',{...target,folder:'spam'});
+    await check();
+    assert.equal((await state()).folder_key,'spam');
+  }
 });
 
 test('Sent retains all 84 submission records when optional excerpts fail', async () => {

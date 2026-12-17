@@ -2743,7 +2743,7 @@ class EnkyronWindow(QMainWindow):
                          payload={"mailbox":"all"},callback=received)
 
     def poll_local_inbox(self):
-        """Check provider Inboxes automatically and cache recent text locally.
+        """Check Inboxes and possible replies in Spam automatically and cache recent text locally.
 
         Initial check runs when Mail is configured, then every 60 seconds.
         Resend calls are GET only. No sending, deletion, folder mutation,
@@ -2812,13 +2812,13 @@ class EnkyronWindow(QMainWindow):
                     warning = ("Some received mail could not be cached; "
                                "automatic checking will retry.")
                 elif partial:
-                    warning = ("One provider Inbox was unavailable; "
+                    warning = ("A provider folder was unavailable; "
                                "automatic checking will retry.")
                 else:
                     checked = datetime.now().astimezone().strftime("%H:%M")
                     new = int(data.get("new_threads") or 0)
                     updated = int(data.get("updated_threads") or 0)
-                    warning = f"Inbox {checked} · {new} new · {updated} updated"
+                    warning = f"Inbox + Spam {checked} · {new} new · {updated} updated"
                 reopened = bool(isinstance(result, dict) and result.get("reopened_threads"))
                 newly_unread = bool(isinstance(result, dict) and result.get("newly_unread_threads"))
                 routed = int(result.get("routed_threads", 0)) if isinstance(result, dict) else 0
@@ -2830,11 +2830,11 @@ class EnkyronWindow(QMainWindow):
                 if not failure and isinstance(result, dict):
                     self.archive_mail_batch()
             self.bridge.call("mail-local-sync-bodies",
-                payload={"mailbox":"all","recent":True,"rules":self.mail_inbox.inbox_rules()},
+                payload={"mailbox":"all","recent":True,"review_spam":True,"rules":self.mail_inbox.inbox_rules()},
                 callback=received_bodies)
 
         self.bridge.call("mail-local-sync",
-            payload={"mailbox":"all","inbox_only":True, "rules":self.mail_inbox.inbox_rules()},
+            payload={"mailbox":"all","inbox_only":True,"review_spam":True, "rules":self.mail_inbox.inbox_rules()},
             callback=received_headers)
 
     def sync_local_mail(self, mailbox=None):
@@ -2909,7 +2909,7 @@ class EnkyronWindow(QMainWindow):
 
             self.mail_inbox.connection_label.setText(
                 "Saving received message contents in NEMORYTH…")
-            payload = {"mailbox": chosen, "rescan": True, "rules":self.mail_inbox.inbox_rules()}
+            payload = {"mailbox": chosen, "rescan": True,"review_spam":True, "rules":self.mail_inbox.inbox_rules()}
             if isinstance(state["body"], dict):
                 payload.update(state["body"])
 

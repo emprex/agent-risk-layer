@@ -503,12 +503,12 @@ export async function syncMailHeaders(pool,actor,input={},{
 }={}){
   const key=scope(actor),chosen=input?.mailbox||'all';
   if(chosen!=='all')requireMailbox(chosen);
-  // Automatic polling reads only provider Inboxes; full Send / Receive keeps
+  // Automatic polling can opt into Spam review; full Send / Receive keeps
   // its existing four-folder reconciliation. Never mutate provider folders.
   if(input?.inbox_only!==undefined&&typeof input.inbox_only!=='boolean')
     throw Error('Invalid Mail inbox poll');
   const rules=activeRules(input?.rules);
-  const providerFolders=input?.inbox_only===true?['inbox']:PROVIDER;
+  const providerFolders=input?.inbox_only===true?(input.review_spam===true?['inbox','spam']:['inbox']):PROVIDER;
   const permitted=(chosen==='all'?MAILBOXES:[chosen])
     .flatMap(mailbox=>providerFolders.map(folder=>({mailbox,folder,
       key:mailbox+'/'+folder})));
@@ -617,7 +617,7 @@ export async function syncMailHeaders(pool,actor,input={},{
 // threads already containing some messages. On interruption, start the rescan
 // again: ON CONFLICT prevents duplicate messages; no provider data is mutated.
 export async function syncLocalMailBodies(pool,actor,input={},{
-  listMessages=mailMessages
+  listMessages=mailMessages,replyCredentials
 }={}){
   const key=scope(actor),selected=input?.mailbox||'all';
   if(selected!=='all')requireMailbox(selected);
@@ -657,7 +657,7 @@ export async function syncLocalMailBodies(pool,actor,input={},{
       for(;pages<2;pages++){
         const page=await fetchAndCacheThread(pool,actor,{
           mailbox:current.mailbox,thread_id:current.thread,after,rules:input.rules
-        },{listMessages});
+        },{listMessages,replyCredentials,reviewSpam:input.review_spam===true});
         if(page.items.some(m=>m.html_only===true))html=1;
         if(page.has_more){
           if(!page.next_after||page.next_after===after)
@@ -711,13 +711,31 @@ export async function syncLocalMailBodies(pool,actor,input={},{
   let cached=0,failed=0,html=0,unfinishedPages=0,reopened=0,newlyUnread=0,routed=0;
   // Max two concurrent reads, eight threads per check. This keeps normal
   // operation beneath the Qt bridge timeout even if provider GETs are slow.
+  if(recent&&input.review_spam===true){
+    // Reserve at most one slot for new Spam activity on an outbound topic.
+    const pending=await pool.query(
+      `SELECT t.mailbox_key,t.thread_id FROM enkyron_mail_local_threads t
+       WHERE t.workspace_key=$1 AND ($2::text='all' OR t.mailbox_key=$2)
+       AND t.provider_folder='spam' AND t.folder_key IN ('spam','inbox','sent')
+       AND NOT EXISTS (SELECT 1 FROM enkyron_mail_local_messages m
+         WHERE m.workspace_key=t.workspace_key AND m.mailbox_key=t.mailbox_key
+         AND m.thread_id=t.thread_id AND m.created_at>=t.last_message_at)
+       AND EXISTS (SELECT 1 FROM enkyron_mail_send_attempts s
+         JOIN enkyron_crm_mail_drafts d ON d.workspace_key=s.workspace_key AND d.id=s.draft_id
+         WHERE s.workspace_key=t.workspace_key AND s.mailbox_key=t.mailbox_key
+         AND s.outcome='accepted' AND s.provider_message_id IS NOT NULL
+         AND lower(regexp_replace(d.subject,'^(RE:[[:space:]]*)+','','i'))=
+             lower(regexp_replace(t.subject,'^(RE:[[:space:]]*)+','','i')))
+       ORDER BY t.last_message_at DESC LIMIT 1`,[key,selected]);
+    candidates.unshift(...pending.rows);
+  }
   const selectedRows=candidates.slice(0,8);
   for(let offset=0;offset<selectedRows.length;offset+=2){
     const attempts=await Promise.all(selectedRows.slice(offset,offset+2).map(async row=>{
       try{
         const page=await fetchAndCacheThread(pool,actor,{
           mailbox:row.mailbox_key,thread_id:row.thread_id,rules:input.rules
-        },{listMessages});
+        },{listMessages,replyCredentials,reviewSpam:input.review_spam===true});
         return {saved:page.items.length>0,
           html:page.items.some(m=>m.html_only===true),
           incomplete:page.has_more===true,failed:false,reopened:page.reopened===true,
@@ -792,13 +810,13 @@ export async function localMailMessages(pool,actor,input){
 }
 
 export async function fetchAndCacheThread(pool,actor,input,{
-  listMessages=mailMessages
+  listMessages=mailMessages,replyCredentials,reviewSpam=false
 }={}){
   const key=scope(actor),{mailbox,thread}=checkTarget(input);
   const after=input?.after??null;
   if(after!==null)requireUuid(after);
   const exists=(await pool.query(
-    'SELECT thread_id FROM enkyron_mail_local_threads WHERE workspace_key=$1 '+
+    'SELECT thread_id,folder_key,provider_folder,last_message_at FROM enkyron_mail_local_threads WHERE workspace_key=$1 '+
     'AND mailbox_key=$2 AND thread_id=$3',[key,mailbox,thread])).rows[0];
   if(!exists)throw Error('Mail thread not yet indexed locally');
   const response=await listMessages(pool,actor,mailbox,thread,after);
@@ -806,6 +824,14 @@ export async function fetchAndCacheThread(pool,actor,input,{
      ||(response.has_more===true&&!response.items.length))
     throw Error('Incomplete Resend Mail body page');
   const items=response.items;
+  let matched=null;
+  if(reviewSpam&&after===null&&response.has_more===false&&response.mailbox===mailbox&&
+     response.thread_id===thread&&exists.folder_key==='spam'&&exists.provider_folder==='spam'){
+    try{
+      const {spamReplyId}=await import('./enkyron-mail-conversation.mjs');
+      matched=await spamReplyId(pool,actor,mailbox,items,replyCredentials);
+    }catch{ /* Missing provider evidence must never prevent caching or release Spam. */ }
+  }
   const last=items.at(-1)?.id??null;
   if(response.has_more===true&&(!UUID.test(last)||last===after))
     throw Error('Resend Mail body cursor did not advance');
@@ -851,6 +877,23 @@ export async function fetchAndCacheThread(pool,actor,input,{
           item.html_only===true,String(item.created_at||'').slice(0,64)]
       );
       if(inserted.rowCount===1)added.push(item);
+    }
+    if(matched){
+      // Re-check after locking. A manual filing decision always wins.
+      const moved=await client.query(
+        `UPDATE enkyron_mail_local_threads SET folder_key='inbox',unread=true
+         WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3
+         AND folder_key='spam' AND provider_folder='spam' AND last_message_at=$4
+         AND NOT EXISTS (SELECT 1 FROM enkyron_mail_local_events WHERE workspace_key=$1
+           AND mailbox_key=$2 AND thread_id=$3 AND event_kind='thread_moved')
+         AND EXISTS (SELECT 1 FROM enkyron_mail_local_messages WHERE workspace_key=$1
+           AND mailbox_key=$2 AND thread_id=$3 AND message_id=$5)`,
+        [key,mailbox,thread,exists.last_message_at,matched]);
+      if(moved.rowCount===1){
+        await audit(client,key,actor,'thread_moved',
+          {source:'spam',target:'inbox',trigger:'reply_from_spam'},mailbox,thread);
+        return {reopened:true,newly_unread:true};
+      }
     }
     if(rule&&(context.inbound?added.includes(context.inbound):added.length>0)){
       if(rule.folder)await client.query('UPDATE enkyron_mail_local_threads SET folder_key=$4 '+

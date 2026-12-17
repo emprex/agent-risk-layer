@@ -2283,6 +2283,11 @@ class MailInboxView(QWidget):
         right_layout.addLayout(message_info)
         self.delivery_notice = DeliveryNotice()
         right_layout.addWidget(self.delivery_notice)
+        self.provider_spam_warning = QLabel("Resend marked this thread as spam. Check the sender before replying.")
+        self.provider_spam_warning.setWordWrap(True)
+        self.provider_spam_warning.setStyleSheet("background:#fff6df;color:#694811;padding:6px")
+        self.provider_spam_warning.hide()
+        right_layout.addWidget(self.provider_spam_warning)
         self.find_bar = QFrame()
         find_row = QHBoxLayout(self.find_bar)
         find_row.setContentsMargins(0, 0, 0, 0)
@@ -4114,6 +4119,7 @@ class MailInboxView(QWidget):
         self.subject.setText("Select a message")
         self.delivery_badge.hide()
         self.delivery_notice.clear()
+        self.provider_spam_warning.hide()
         self.meta.setText("")
         self.body.setPlainText(explanation)
         self.reader_stack.setCurrentIndex(0)
@@ -4597,6 +4603,7 @@ class MailInboxView(QWidget):
 
         self.current_thread_mailbox = mailbox
         self.current_thread_id = thread_id
+        self.provider_spam_warning.hide()
         self._attachment_snapshot = messages[:50]
         self._attachment_previous = None
         self.attachment_back_button.hide()
@@ -4913,6 +4920,7 @@ class MailInboxView(QWidget):
         self.body.clear()
         self.delivery_badge.hide()
         self.delivery_notice.clear()
+        self.provider_spam_warning.hide()
         self.meta.setText("")
         self.reader_stack.setCurrentIndex(0)
         if not current or self.connection_state != "connected" or not self._mailboxes:
@@ -5805,6 +5813,9 @@ class MailInboxView(QWidget):
         if (self.connection_state != "connected" or mailbox != self.current_thread_mailbox
                 or thread_id != self.current_thread_id or not isinstance(messages, list)):
             return False
+        record = self._reader_record() or {}
+        self.provider_spam_warning.setVisible(
+            record.get("provider_folder") == "spam" and record.get("folder_key") == "inbox")
         self._attachment_snapshot = messages[:50]
         self._fit_reader_tools()
         self.load_images_button.setEnabled(True)

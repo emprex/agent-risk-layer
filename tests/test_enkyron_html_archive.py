@@ -304,6 +304,15 @@ class ArchivedReader(unittest.TestCase):
         self.assertTrue(editor.isHidden())
         self.assertFalse(view.reply_body.toPlainText())
 
+    def test_recovered_spam_warning_follows_thread(self):
+        view, rows = self._hover_view()
+        rows[0]["provider_folder"] = "spam"
+        for i, row in enumerate(rows):
+            view.thread_list.setCurrentRow(i)
+            self.app.processEvents()
+            self.assertTrue(view.show_messages(row["mailbox"], row["id"], [dict(text="Example")]))
+            self.assertEqual(view.provider_spam_warning.isHidden(), i != 0)
+
     def _hover_view(self):
         self.app = QApplication.instance() or QApplication([])
         view = MailInboxView()

@@ -74,12 +74,12 @@ async function permission(pool,key,account){
   if(result?.can_read!==true)
     throw Error('Mailbox permission denied');
 }
-async function get(token,path){
+async function get(token,path,signal=AbortSignal.timeout(10000)){
   const response=await fetch('https://api.resend.com'+path,{
     method:'GET',
     redirect:'error',
     headers:{Authorization:'Bearer '+token},
-    signal:AbortSignal.timeout(10000)
+    signal
   });
   if(!response.ok)throw Error('Provider lookup unavailable');
   const raw=await response.json();
@@ -95,9 +95,9 @@ async function receivedReferences(token,record,expectedSender,subject){
     return [];
   return referencesFromHeaders(raw.headers);
 }
-async function sentIdentity(token,record,account){
+async function sentIdentity(token,record,account,signal){
   if(!UUID.test(String(record.provider_message_id||'')))return null;
-  const raw=await get(token,'/emails/'+record.provider_message_id);
+  const raw=await get(token,'/emails/'+record.provider_message_id,signal);
   if(raw?.id!==record.provider_message_id ||
      address(raw.from)!==address(MAILBOXES.get(account)) ||
      !Array.isArray(raw.to) ||
@@ -318,4 +318,36 @@ export async function mergedMailConversation(pool,actor,input){
   if(input.draft_id!==undefined)
     return sentConversation(pool,actor,input);
   return inboxConversation(pool,actor,input);
+}
+
+// A match establishes thread ancestry only. Keep the provider warning visible.
+export async function spamReplyId(pool,actor,account,items,getToken=credentials){
+  const key=owner(actor),own=address(MAILBOXES.get(mailbox(account)));
+  if(!items.length||items.some(m=>!Number.isFinite(Date.parse(m.created_at))))return null;
+  const [reply,second]=[...items].sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at));
+  const sender=address(reply.from),subject=topic(reply.subject);
+  const addressed=list=>Array.isArray(list)&&list.some(to=>address(to)===own);
+  if(!own||!sender||sender===own||!subject||!UUID.test(reply.id)||
+     reply.direction!=='inbound'||!addressed(reply.to)||
+     (second&&Date.parse(second.created_at)===Date.parse(reply.created_at))||
+     items.some(m=>m.direction==='inbound'?address(m.from)!==sender:
+       m.direction!=='outbound'||address(m.from)!==own))return null;
+  await permission(pool,key,account);
+  const sends=(await sentMatches(pool,key,account,[sender],subject))
+    .filter(s=>address(s.recipient_email)===sender&&Date.parse(s.recorded_at)<=Date.parse(reply.created_at))
+    .slice(0,2);
+  if(!sends.length)return null;
+  const token=await getToken();
+  const signal=AbortSignal.timeout(8000);
+  const raw=await get(token,'/emails/receiving/'+reply.id,signal);
+  if(raw?.id!==reply.id||address(raw.from)!==sender||!addressed(raw.to)||
+     topic(raw.subject)!==subject)return null;
+  const direct=Object.entries(raw.headers??{}).filter(([k])=>k.toLowerCase()==='in-reply-to');
+  const refs=referencesFromHeaders(raw.headers);
+  const parent=direct.length===1?messageId(direct[0][1]):direct.length?null:refs.at(-1);
+  if(!parent)return null;
+  for(const send of sends){
+    if(await sentIdentity(token,send,account,signal)===parent)return reply.id;
+  }
+  return null;
 }
