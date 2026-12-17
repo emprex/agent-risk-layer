@@ -6327,6 +6327,9 @@ class EnkyronWindow(QMainWindow):
     def _m05_outgoing_show(self, key, label):
         files = list_outgoing(key)
         label.review_files = files
+        dialog = getattr(self, "crm_draft_dialog", None)
+        if getattr(dialog, "m05_files_label", None) is label:
+            self._queue_mail_autosave()
         label.setText("Files ({}): {}".format(
             len(files),", ".join(x['filename'] for x in files))
             if files else "No files attached")
@@ -20002,7 +20005,8 @@ class EnkyronWindow(QMainWindow):
         buttons = QMessageBox.StandardButton
         answer = QMessageBox.question(
             dialog, "Save draft?",
-            "Save your changes to Drafts before closing? No email will be sent.",
+            ("Save your latest changes? Discard keeps the last saved draft."
+             if ctx.get("id") else "Save your changes to Drafts before closing? No email will be sent."),
             buttons.Save | buttons.Discard | buttons.Cancel, buttons.Cancel,
         )
         if answer == buttons.Save:
@@ -20249,6 +20253,9 @@ class EnkyronWindow(QMainWindow):
         close = QPushButton("Close")
         close.clicked.connect(dialog.reject)
         buttons.addWidget(close)
+        dialog.save_status = QLabel()
+        dialog.save_status.setTextFormat(Qt.TextFormat.PlainText)
+        buttons.addWidget(dialog.save_status)
         buttons.addStretch()
         self.crm_mail_save = QPushButton("Save draft")
         self.crm_mail_save.setObjectName("enkyronMailSave")
@@ -20325,6 +20332,23 @@ class EnkyronWindow(QMainWindow):
         dialog.show()
         if draft.get("_outreach_proposal") and not read_only:
             self._prepare_outreach_brochure(dialog)
+        if state == "draft" and not draft.get("_m03_reply_copy_only"):
+            # Connect after template, signature and attachment restoration.
+            if existing:
+                self.crm_draft_context["saved_content"] = (
+                    self.crm_mail_from.currentData(),
+                    {"to_recipients": m03_to, "cc_recipients": m03_cc, "bcc_recipients": m03_bcc},
+                    (draft.get("subject") or "").strip(), (draft.get("body_text") or "").strip())
+            timer = QTimer(dialog)
+            dialog.autosave = timer
+            timer.setSingleShot(True)
+            timer.setInterval(5000)
+            timer.timeout.connect(lambda: self._autosave_mail_draft(dialog))
+            dialog.finished.connect(lambda _code: timer.stop())
+            for edit in (self.crm_mail_to, self.crm_mail_cc, self.crm_mail_bcc,
+                         self.crm_mail_subject, self.crm_mail_body):
+                edit.textChanged.connect(self._queue_mail_autosave)
+            self.crm_mail_from.currentIndexChanged.connect(self._queue_mail_autosave)
         if submitted:
             # A provider submission is not proof of delivery. Resolve the
             # actual Resend event with the existing ACL-scoped, read-only GET.
@@ -20539,6 +20563,7 @@ class EnkyronWindow(QMainWindow):
         self.crm_mail_recipient_timer.stop()
         self.crm_mail_recipient_seq += 1
         self._set_mail_recipient_company(item)
+        self._queue_mail_autosave()
 
     def open_mail_manual_send(self):
         """Manually link a saved draft revision to a provider-side send report."""
@@ -20826,25 +20851,64 @@ class EnkyronWindow(QMainWindow):
             )
         )
 
-    def save_mail_draft(self, send_after=False):
+    def _queue_mail_autosave(self):
+        dialog = self.crm_draft_dialog
+        if dialog and dialog.isVisible() and hasattr(dialog, "autosave"):
+            dialog.save_status.setText("Unsaved changes")
+            dialog.autosave.start()
+
+    def _autosave_mail_draft(self, dialog):
+        if self.crm_draft_dialog is not dialog or not dialog.isVisible():
+            return
+        ctx = self.crm_draft_context
+        if ctx.get("mail_state") != "draft" or ctx.get("m03_reply_copy_only"):
+            return
+        if (QApplication.activeModalWidget() or not self.crm_mail_save.isEnabled()
+                or not self.crm_mail_send.isEnabled()):
+            dialog.autosave.start()
+            return
+        if not self.crm_mail_subject.text().strip() and (
+                not self.crm_mail_body.toPlainText().strip() or self.crm_signature.signature_only()):
+            dialog.save_status.setText("Unsaved changes" if ctx.get("id") else "")
+            return
+        self.save_mail_draft(automatic=True)
+
+    def save_mail_draft(self, send_after=False, *, automatic=False):
         dialog = self.crm_draft_dialog
         if not dialog or not dialog.isVisible() or not self.crm_draft_context:
             return
+        if self.crm_draft_context.get("mail_state") != "draft" or not self.crm_mail_save.isEnabled():
+            return
+        if hasattr(dialog, "autosave"):
+            dialog.autosave.stop()
+        if automatic:
+            send_after = False
+
+        def warn(parent, title, message):
+            if automatic:
+                dialog.save_status.setText("Not saved · " + title)
+            else:
+                QMessageBox.warning(parent, title, message)
+
         try:
             groups = self._m03_mail_groups()
         except ValueError as error:
-            QMessageBox.warning(
+            warn(
                 dialog, "Invalid recipient list", str(error)
             )
+            return
+        if automatic and any(not re.fullmatch(r"[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+", email)
+                             for addresses in groups.values() for email in addresses):
+            dialog.save_status.setText("Not saved · check addresses")
             return
         styles = self.crm_mail_body.runs()
         if not self.crm_mail_body.complete():
             self.crm_mail_send.setEnabled(True)
-            QMessageBox.warning(dialog, "Formatting limit", "Check missing images or reduce formatting (4 images, 300 styles).")
+            warn(dialog, "Formatting limit", "Check missing images or reduce formatting (4 images, 300 styles).")
             return
         professional = self._m03_professional_editor(groups) or (send_after and bool(styles))
         if professional and not groups["to_recipients"]:
-            QMessageBox.warning(
+            warn(
                 dialog, "Recipient missing",
                 "Add at least one To address."
             )
@@ -20857,12 +20921,12 @@ class EnkyronWindow(QMainWindow):
         body = self.crm_mail_body.toPlainText().strip()
         mailbox_key = self.crm_mail_from.currentData()
         if not subject and not body:
-            QMessageBox.warning(dialog, "Empty draft",
+            warn(dialog, "Empty draft",
                                 "Enter a subject or some text before saving.")
             return
         context = self.crm_draft_context
         if context.get("mail_state") == "external_send_reported":
-            QMessageBox.warning(dialog, "Read-only external send",
+            warn(dialog, "Read-only external send",
                                 "This reported external send cannot be edited.")
             return
         if context.get("id"):
@@ -20899,6 +20963,9 @@ class EnkyronWindow(QMainWindow):
                     context.get("recipient_contact_id"), list(dialog.m05_files_label.review_files))
 
         submitted_envelope = envelope()
+        content = (mailbox_key, groups, subject, body)
+        if automatic:
+            dialog.save_status.setText("Saving…")
         context["save_incomplete"] = True
         self.crm_mail_save.setEnabled(False)
         self.crm_mail_send.setEnabled(False)
@@ -20906,18 +20973,23 @@ class EnkyronWindow(QMainWindow):
         def received(data, error):
             if self.crm_draft_dialog is not dialog or not dialog.isVisible():
                 return
-            if error or not data or not data.get("id"):
+            if (error or not isinstance(data, dict) or not data.get("id")
+                    or not isinstance(data.get("revision"), int)):
+                dialog.save_status.setText("Not saved · try Save draft")
                 self.crm_mail_save.setEnabled(True)
                 if hasattr(self,"crm_mail_send"):
                     self.crm_mail_send.setEnabled(True)
-                QMessageBox.warning(dialog, "Draft not saved",
+                warn(dialog, "Draft not saved",
                                     error or "The local draft could not be saved.")
                 return
             context.update({"id": data["id"], "revision": data["revision"]})
+            context["saved_content"] = content
+            if self._m03_professional_editor(groups):
+                context["m03_professional_loaded"] = True
             if not self.crm_mail_body.persist(data["id"], data["revision"], body, styles):
                 self.crm_mail_save.setEnabled(True)
                 self.crm_mail_send.setEnabled(True)
-                QMessageBox.warning(dialog, "Formatting not saved",
+                warn(dialog, "Formatting not saved",
                     "Text saved. Could not save local formatting. No email sent.")
                 return
             self.crm_mail_body.saved_runs = styles
@@ -20925,17 +20997,33 @@ class EnkyronWindow(QMainWindow):
                     or styles != self.crm_mail_body.runs()):
                 self.crm_mail_save.setEnabled(True)
                 self.crm_mail_send.setEnabled(True)
-                QMessageBox.information(dialog, "Draft changed", "Save your latest edits before continuing.")
+                if automatic:
+                    self._queue_mail_autosave()
+                else:
+                    QMessageBox.information(dialog, "Draft changed", "Save your latest edits before continuing.")
                 return
             try:
                 dialog.m05_files_key=self._m05_outgoing_bind(dialog.m05_files_key,data['id'])
             except Exception as error:
                 self.crm_draft_context.update({'id':data['id'],'revision':data['revision']})
-                QMessageBox.warning(dialog,'Attachments not saved',str(error)[:200])
+                warn(dialog,'Attachments not saved',str(error)[:200])
                 self.crm_mail_save.setEnabled(True)
                 self.crm_mail_send.setEnabled(True)
                 return
             context.pop("save_incomplete", None)
+            if automatic:
+                context.update(loaded_mailbox=mailbox_key, mailbox_key=mailbox_key,
+                               loaded_to=submitted_envelope[1].strip(), loaded_cc=submitted_envelope[2].strip(),
+                               loaded_bcc=submitted_envelope[3].strip(), loaded_subject=subject,
+                               loaded_body=body, original_company_id=context.get("company_id"),
+                               recipient_contact_id=None)
+                if not getattr(dialog, "autosaved_once", False):
+                    dialog.autosaved_once = True
+                    dialog.finished.connect(lambda _code: self.load_unsent_mail_drafts())
+                dialog.save_status.setText("Saved to Drafts · " + datetime.now().strftime("%H:%M:%S"))
+                self.crm_mail_save.setEnabled(True)
+                self.crm_mail_send.setEnabled(True)
+                return
             if send_after:
                 # Save the exact revision before transmitting; provider receives
                 # only the backend-frozen database contents.
@@ -20966,7 +21054,12 @@ class EnkyronWindow(QMainWindow):
             if self.mail_inbox.selected_folder == "drafts":
                 self.load_unsent_mail_drafts()
 
-        self.bridge.call(command, payload=payload, callback=received)
+        # PostgreSQL rejects unchanged updates. Reuse the exact revision for
+        # local formatting, attachment binding or explicit send review.
+        if context.get("id") and context.get("saved_content") == content:
+            received({"id": context["id"], "revision": context["revision"]}, None)
+        else:
+            self.bridge.call(command, payload=payload, callback=received)
 
     def _m03_review_professional_mail(self, draft_id, revision):
         """Review exactly the saved DB revision, never an editable UI approximation."""

@@ -149,3 +149,104 @@ class OutreachSignature(unittest.TestCase):
             window.bridge.call.call_args.kwargs["callback"]({**saved, "revision": 2}, None)
             self.assertFalse(dialog.isVisible())
             window.request_mail_send.assert_not_called()
+
+    def test_autosave_text_only_with_signature_then_update_during_save(self):
+        from unittest.mock import Mock
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QMessageBox
+        self.settings.setValue("Mail/Signatures/direction/new/text", "Test signature")
+        self.settings.setValue("Mail/Signatures/direction/new/auto", True)
+        window = self.open_editor(_outreach_proposal=False, body_text="", subject="",
+                                  recipient_email="", recipient_contact_id=None)
+        window.bridge = Mock()
+        dialog = window.crm_draft_dialog
+        self.assertEqual(dialog.autosave.interval(), 5000)
+        self.assertFalse(dialog.autosave.isActive())
+        self.assertTrue(window.crm_signature.signature_only())
+        window._autosave_mail_draft(dialog)
+        window.bridge.call.assert_not_called()
+        dialog.autosave.setInterval(25)
+        window.crm_mail_body.insertPlainText("Example")
+        self.assertTrue(dialog.autosave.isActive())
+        QTest.qWait(100)
+        window.bridge.call.assert_called_once()
+        call = window.bridge.call.call_args
+        self.assertEqual(call.args[0], "crm-mail-create")
+        payload = call.kwargs["payload"]
+        self.assertEqual(payload["subject"], "")
+        self.assertEqual(payload["recipient_email"], "")
+        self.assertIn("Example", payload["body_text"])
+        self.assertEqual(payload["body_text"].count("Test signature"), 1)
+        saved = dict(id="33333333-3333-4333-8333-333333333333", revision=1)
+        window.crm_mail_subject.setText("New subject")
+        with patch.object(QMessageBox, "information") as info:
+            call.kwargs["callback"](saved, None)
+            info.assert_not_called()
+        QTest.qWait(100)
+        update = window.bridge.call.call_args
+        self.assertEqual(update.args[0], "crm-mail-update")
+        self.assertEqual(update.kwargs["payload"]["expected_revision"], 1)
+        self.assertEqual(update.kwargs["payload"]["id"], saved["id"])
+        update.kwargs["callback"]({**saved, "revision": 2}, None)
+        self.assertIn("Saved to Drafts", dialog.save_status.text())
+        self.assertTrue(dialog.isVisible())
+        with patch.object(QMessageBox, "question") as ask:
+            dialog.close()
+            ask.assert_not_called()
+        self.assertFalse(dialog.isVisible())
+        self.assertEqual(window.bridge.call.call_count, 2)
+
+    def test_autosave_failure_and_explicit_review_of_saved_revision(self):
+        from unittest.mock import Mock
+        from PySide6.QtWidgets import QMessageBox
+        window = self.open_editor()
+        window.bridge = Mock()
+        window._m03_review_professional_mail = Mock()
+        window.submit_mail_send = Mock()
+        window.mail_provider_ready = True
+        dialog = window.crm_draft_dialog
+        window.crm_mail_cc.setText("unfinished@")
+        with patch.object(QMessageBox, "warning") as warn:
+            window._autosave_mail_draft(dialog)
+            window.bridge.call.assert_not_called()
+            window.crm_mail_cc.setText("copy@example.org")
+            window._autosave_mail_draft(dialog)
+            window.bridge.call.call_args.kwargs["callback"](None, "offline")
+            warn.assert_not_called()
+        self.assertIn("Not saved", dialog.save_status.text())
+        self.assertTrue(window.crm_mail_save.isEnabled())
+        self.assertTrue(dialog.isVisible())
+        window._autosave_mail_draft(dialog)
+        saved = dict(id="33333333-3333-4333-8333-333333333333", revision=1)
+        window.bridge.call.call_args.kwargs["callback"](saved, None)
+        self.assertEqual(dialog.m05_files_key, saved["id"])
+        self.assertEqual(dialog.m05_files_label.review_files[0]["filename"], BROCHURE_FILENAME)
+        window._m03_review_professional_mail.assert_not_called()
+        window.request_mail_send()
+        window._m03_review_professional_mail.assert_called_once_with(saved["id"], 1)
+        window.submit_mail_send.assert_not_called()
+        self.assertEqual(window.bridge.call.call_count, 2)
+
+    def test_autosave_existing_draft_logo_reopens_once_and_discard_stops_timer(self):
+        from unittest.mock import Mock
+        from PySide6.QtWidgets import QMessageBox
+        draft_id = "33333333-3333-4333-8333-333333333333"
+        window = self.open_editor(_outreach_proposal=False, id=draft_id, revision=4)
+        dialog = window.crm_draft_dialog
+        window.bridge = Mock()
+        self.assertFalse(dialog.autosave.isActive())
+        window.crm_mail_body.add_picture(True)
+        window._autosave_mail_draft(dialog)
+        call = window.bridge.call.call_args
+        self.assertEqual(call.args[0], "crm-mail-update")
+        self.assertEqual(call.kwargs["payload"]["expected_revision"], 4)
+        call.kwargs["callback"](dict(id=draft_id, revision=5), None)
+        window.crm_mail_subject.setText("Discard this edit")
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Discard):
+            dialog.reject()
+        self.assertFalse(dialog.autosave.isActive())
+        window.bridge.call.assert_called_once()
+        reopened = self.open_editor(_outreach_proposal=False, id=draft_id, revision=5,
+                                    body_text=call.kwargs["payload"]["body_text"])
+        self.assertEqual(sum(run[2] == "png" for run in reopened.crm_mail_body.runs()), 1)
+        self.assertFalse(reopened.crm_draft_dialog.autosave.isActive())
