@@ -46,7 +46,7 @@ if __package__:
     from .enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from .enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from .enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from .enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer
+    from .enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date
     from .enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from .enkyron_mission_board import MissionBoardView
     from .enkyron_pilot_lab import PilotLabPanel
@@ -62,7 +62,7 @@ else:
     from enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer
+    from enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date
     from enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from enkyron_mission_board import MissionBoardView
     from enkyron_pilot_lab import PilotLabPanel
@@ -489,6 +489,58 @@ class DetachableModuleWindow(QMainWindow):
     def closeEvent(self, event):
         self._on_return()
         super().closeEvent(event)
+
+
+def _remember_attachment(window, mailbox, thread, record, raw):
+    """Cache only digest and identity of explicitly fetched bytes for this session."""
+    if not record.get("attachment_id") or not record.get("message_id"):
+        return
+    cache = window.__dict__.setdefault("_attachment_digests", {})
+    key = (mailbox, thread, record["message_id"], record["attachment_id"])
+    cache[key] = hashlib.sha256(raw).hexdigest()
+    if len(cache) > 512:
+        cache.pop(next(iter(cache)))
+
+
+def _received_rows(window, mailbox, thread, items):
+    """Keep all references. A filename and byte count never prove equality."""
+    logos = {}
+    for box in MailSignatures.accounts:
+        for kind in MailSignatures.kinds:
+            for style in MailSignatures.styles(box, kind):
+                if style[2] != "png":
+                    continue
+                try:
+                    png = base64.b64decode(style[3], validate=True)
+                except ValueError:
+                    continue
+                if png:
+                    logos[hashlib.sha256(png).hexdigest()] = len(png)
+    cache = getattr(window, "_attachment_digests", {})
+    groups = {}
+    for rec in items:
+        if not isinstance(rec, dict):
+            continue
+        name = str(rec.get("filename") or "Unnamed file")
+        size = str(rec.get("size"))
+        key = (mailbox, thread, rec.get("message_id"), rec.get("attachment_id"))
+        digest = cache.get(key)
+        if not digest and rec.get("state") == "quarantined_unscanned":
+            digest = rec.get("digest")
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            digest = None
+        note = ""
+        if digest in logos and str(logos[digest]) == size:
+            note = "Signature image match"
+        elif (not digest and re.fullmatch(r"image-?[0-9]+[.]png", name, re.I)
+              and any(str(n) == size for n in logos.values())):
+            note = "Possible signature image"
+        elif not digest and re.fullmatch(r"image-?[0-9]+[.](png|jpe?g)", name, re.I):
+            note = "Possible inline image"
+        # Keep differently named files and quarantine actions distinct.
+        group = (digest, name, size, rec.get("state")) if digest else object()
+        groups.setdefault(group, []).append((rec, note))
+    return groups.values()
 
 
 class EnkyronWindow(QMainWindow):
@@ -3419,6 +3471,7 @@ class EnkyronWindow(QMainWindow):
                     )
                     return
 
+                _remember_attachment(self, mailbox, thread_id, matches[0], raw)
                 writer = QSaveFile(str(target))
                 if not writer.open(QIODevice.OpenModeFlag.WriteOnly):
                     QMessageBox.warning(
@@ -3550,6 +3603,8 @@ class EnkyronWindow(QMainWindow):
                         "This text attachment exceeds the preview limit.")
                     return
 
+                if len(content) == size:
+                    _remember_attachment(self, mailbox, thread_id, ref, content)
                 temporary = None
                 try:
                     fd, temporary = tempfile.mkstemp(
@@ -3708,6 +3763,9 @@ class EnkyronWindow(QMainWindow):
                             filename, "Invalid text attachment"
                         )
                         return
+                    content = result["text"].encode("utf-8")
+                    if len(content) == size:
+                        _remember_attachment(self, mailbox, thread_id, ref, content)
                     self.mail_inbox.show_attachment_inline(
                         filename, result["text"]
                     )
@@ -3729,6 +3787,7 @@ class EnkyronWindow(QMainWindow):
                     )
                     return
 
+                _remember_attachment(self, mailbox, thread_id, ref, raw)
                 if filename.lower().endswith(".pdf"):
                     self.mail_inbox.show_attachment_pdf_inline(filename, raw)
                 elif not self.mail_inbox.show_attachment_image_inline(
@@ -4290,18 +4349,34 @@ class EnkyronWindow(QMainWindow):
             label.setWordWrap(True)
             layout.addWidget(label)
             choices=QListWidget()
-            for index, rec in enumerate(items, 1):
-                if not isinstance(rec,dict):
-                    continue
-                item=QListWidgetItem("{}. {} · {} bytes · {}".format(
-                    index,
-                    str(rec.get("filename") or "Unnamed file")[:160],
-                    str(rec.get("size") or "unknown"),
-                    str(rec.get("state") or "metadata_only")
-                ))
-                item.setData(Qt.ItemDataRole.UserRole,rec)
-                choices.addItem(item)
+            duplicates = []
+            for group in _received_rows(self, mailbox, thread_id, items):
+                for offset, (rec, note) in enumerate(group):
+                    name = str(rec.get("filename") or "Unnamed file")[:160]
+                    stamp = _display_date(rec.get("message_date"))
+                    state = ("Quarantined · Unscanned" if rec.get("state") == "quarantined_unscanned"
+                             else "Metadata only" if rec.get("state") == "metadata_only"
+                             else "Unavailable")
+                    parts = [f"{choices.count()+1}. {name}", f"{rec.get('size')} bytes",
+                             note, stamp, state]
+                    if len(group) > 1 and offset == 0:
+                        parts.insert(1, f"{len(group)} identical copies")
+                    item = QListWidgetItem(" · ".join(value for value in parts if value))
+                    item.setData(Qt.ItemDataRole.UserRole, rec)
+                    choices.addItem(item)
+                    if offset:
+                        duplicates.append((item, choices.count() - offset - 1))
+                        item.setHidden(True)
             layout.addWidget(choices,1)
+            if duplicates:
+                copies = QCheckBox(f"Show all copies ({len(duplicates)} grouped)")
+                def show_copies(checked):
+                    for duplicate, first in duplicates:
+                        if not checked and choices.currentItem() is duplicate:
+                            choices.setCurrentRow(first)
+                        duplicate.setHidden(not checked)
+                copies.toggled.connect(show_copies)
+                layout.addWidget(copies)
             status=QLabel("Select a file.")
             status.setWordWrap(True)
             layout.addWidget(status)

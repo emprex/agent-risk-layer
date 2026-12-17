@@ -757,8 +757,54 @@ class ReaderSubject(QLabel):
         painter.end()
 
 
+def _conversation_body(body, index, expanded_quotes):
+    """Work only on escaped text or inert markup. Preserve code and original sources."""
+    if re.search(r"<(?:pre|code)>", body):
+        return body
+    body = re.sub(r"(?:<br>(?:\s|&nbsp;)*){3,}", "<br><br>", body)
+    body = re.sub(r"(?:<(?:div|p)>(?:\s|&nbsp;|<br>)*</(?:div|p)>\s*){2,}", "<br>", body)
+    if expanded_quotes is None:
+        return body
+    # A reply attribution must start on its own line with an author or date.
+    # Never collapse a standalone blockquote or an inline response to > lines.
+    starts = r"(?:^|<br>|<div>|<p>|<hr>)(?:[ \t\r\n]|&nbsp;)*(?:-+ *)?(?:On |Le |Original Message)"
+    for line in re.finditer(starts, body, re.I):
+        pos = line.start()
+        sample = body[pos:pos + 1200]
+        header = re.sub(r"<(?:br|/?(?:div|p|blockquote|hr))>", "\n", sample)
+        header = re.sub(r"<[^>]*>", "", header).replace("&nbsp;", " ").strip()
+        first = header.split("\n", 1)[0].strip()
+        match = re.fullmatch(r"-* *(?:On .{4,600} wrote|Le .{4,600} a écrit) *(?:: *-*|-{2,})", first, re.I)
+        if not ((match and re.search(r"@|\d{4}", first)) or
+                (re.fullmatch(r"-{2,} *Original Message *-{2,}", first, re.I)
+                 and re.search(r"\n\s*From:", header, re.I))):
+            continue
+        if not re.sub(r"<[^>]*>", "", body[:pos]).replace("&nbsp;", "").strip():
+            continue
+        if not header[len(first):].strip() and len(sample) < 1200:
+            continue
+        shown = index in expanded_quotes
+        link = (f'<a href="enkyron-history:{index}" style="color:#176e81;">'
+                + ("Hide quoted message" if shown else "Show quoted message") + "</a>")
+        if shown:
+            return body[:pos] + "<br>" + link + "<br>" + body[pos:]
+        # Balance the already sanitised prefix before the next message card.
+        prefix = body[:pos]
+        stack = []
+        for closing, tag in re.findall(r"<(/?)([a-z0-9]+)>", prefix):
+            if tag in ("br", "hr"):
+                continue
+            if closing:
+                if stack and stack[-1] == tag:
+                    stack.pop()
+            else:
+                stack.append(tag)
+        return prefix + "".join(f"</{tag}>" for tag in reversed(stack)) + "<br>" + link
+    return body
+
+
 def format_mail_message_cards(messages, allow_remote_images=False, *, plain_view=False,
-                              thread_subject=None):
+                              thread_subject=None, expanded_quotes=None):
     """Only OUR generated HTML. Provider HTML/URLs are never interpreted.
 
     All external fields are escaped. No remote images are included by default.
@@ -818,6 +864,7 @@ def format_mail_message_cards(messages, allow_remote_images=False, *, plain_view
                 body = paragraphs(plain) or "No readable text in this message. Images may contain the content."
             if item.get("preview_truncated") or item.get("html_preview_truncated"):
                 notices.append("Partial message · Read full text to check the archive.")
+        body = _conversation_body(body, index - 1, expanded_quotes)
         if item.get("archive_state") == "incomplete":
             notices.append("Archive incomplete — source verification required")
         try:
@@ -842,6 +889,8 @@ def format_mail_message_cards(messages, allow_remote_images=False, *, plain_view
                     size = -1
                 display_size = (" · {} bytes".format(size)
                                 if 0 <= size <= 26214400 else "")
+                if re.fullmatch(r"image-?[0-9]+[.](png|jpe?g)", filename, re.I):
+                    display_size += " · Possible inline image"
                 stage = str(detail.get("state") or "metadata_only")
                 state_label = ("Binary stored in quarantine — NOT scanned"
                                if stage == "quarantined_unscanned"
@@ -4126,6 +4175,8 @@ class MailInboxView(QWidget):
         self.attachment_image_scroll.hide()
         self.body.show()
         self._attachment_previous = None
+        self._consented_cards = (None, None)
+        self._expanded_quotes = set()
         self._attachment_snapshot = []
         self._linked_company_id = None
         self.crm_link_button.setEnabled(True)
@@ -4644,6 +4695,8 @@ class MailInboxView(QWidget):
         self.current_thread_mailbox = mailbox
         self.current_thread_id = thread_id
         self.provider_spam_warning.hide()
+        self._consented_cards = (None, None)
+        self._expanded_quotes = set()
         self._attachment_snapshot = messages[:50]
         self._attachment_previous = None
         self._end_attachment()
@@ -4651,7 +4704,8 @@ class MailInboxView(QWidget):
         self.attachment_image_scroll.hide()
         self.body.show()
         self.body.reset_remote_images()
-        self.body.setHtml(format_mail_message_cards(messages, thread_subject=self.subject.text()))
+        self.body.setHtml(format_mail_message_cards(messages, thread_subject=self.subject.text(),
+                                           expanded_quotes=self._expanded_quotes))
         self._show_delivery(self.items[index])
         self.meta.setText(
             "{} messages · Sent + Inbox · Verified conversation".format(
@@ -4950,6 +5004,8 @@ class MailInboxView(QWidget):
         self.attachment_image_scroll.hide()
         self.body.show()
         self._attachment_previous = None
+        self._consented_cards = (None, None)
+        self._expanded_quotes = set()
         self._attachment_snapshot = []
         self._linked_company_id = None
         self.crm_link_button.setEnabled(True)
@@ -5253,6 +5309,23 @@ class MailInboxView(QWidget):
 
     def _inline_attachment_clicked(self, url):
         # Only internal generated references; never open external URLs.
+        history = re.fullmatch(r"enkyron-history:([0-9]{1,2})", url.toString())
+        if history:
+            index = int(history[1])
+            messages = self._attachment_snapshot
+            if self._attachment_previous is not None or index >= len(messages):
+                return
+            self._expanded_quotes.symmetric_difference_update({index})
+            snapshot, cards = getattr(self, "_consented_cards", (None, None))
+            allowed = self.body.allow_remote_images and snapshot is messages
+            scroll = self.body.verticalScrollBar()
+            position = scroll.value()
+            self.body.setHtml(format_mail_message_cards(
+                cards if allowed else messages, allow_remote_images=allowed,
+                plain_view=self.format_action.isChecked(), thread_subject=self.subject.text(),
+                expanded_quotes=self._expanded_quotes))
+            scroll.setValue(position)
+            return
         parts = url.toString().split(":")
         if (len(parts) != 3 or parts[0] != "enkyron-attachment"
                 or not parts[1].isdigit() or not parts[2].isdigit()):
@@ -5752,7 +5825,8 @@ class MailInboxView(QWidget):
         self.format_action.setText("Formatted" if plain else "Plain text")
         self.body.reset_remote_images()
         self.body.setHtml(format_mail_message_cards(
-            self._attachment_snapshot, plain_view=plain, thread_subject=self.subject.text()))
+            self._attachment_snapshot, plain_view=plain, thread_subject=self.subject.text(),
+            expanded_quotes=self._expanded_quotes))
         images = any(isinstance(m, dict) and (m.get("reader_images") or "<img" in str(m.get("html_inert") or "").lower())
                      for m in self._attachment_snapshot)
         self.load_images_button.setVisible(images and not plain)
@@ -5924,8 +5998,10 @@ class MailInboxView(QWidget):
                  if isinstance(m, dict) and m.get("id") in markup else m for m in snapshot]
         self.body.reset_remote_images()
         self.body.allow_remote_images = True
+        self._consented_cards = (snapshot, cards)
         self.body.setHtml(format_mail_message_cards(
-            cards, allow_remote_images=True, thread_subject=self.subject.text()))
+            cards, allow_remote_images=True, thread_subject=self.subject.text(),
+            expanded_quotes=self._expanded_quotes))
         self.load_images_button.hide()
         self.meta.setText(
             "{} message(s) · External images allowed for this conversation".format(
@@ -5939,6 +6015,8 @@ class MailInboxView(QWidget):
         record = self._reader_record() or {}
         self.provider_spam_warning.setVisible(
             record.get("provider_folder") == "spam" and record.get("folder_key") == "inbox")
+        self._consented_cards = (None, None)
+        self._expanded_quotes = set()
         self._attachment_snapshot = messages[:50]
         self._fit_reader_tools()
         self.load_images_button.setEnabled(True)
@@ -5956,7 +6034,8 @@ class MailInboxView(QWidget):
         self.attachment_image_label.clear()
         self.attachment_image_scroll.hide()
         self.body.show()
-        cards = format_mail_message_cards(messages, thread_subject=self.subject.text())
+        cards = format_mail_message_cards(messages, thread_subject=self.subject.text(),
+                                           expanded_quotes=self._expanded_quotes)
         if cards:
             self.body.reset_remote_images()
             self.body.setHtml(cards)
