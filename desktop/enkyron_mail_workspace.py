@@ -2463,6 +2463,7 @@ class MailInboxView(QWidget):
         reply_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         reply_layout.setContentsMargins(16, 14, 16, 14)
         reply_layout.setSpacing(9)
+        self.reply_recovery = None
         self.reply_from = QLabel()
         self.reply_from.setObjectName("replyAccount")
         self.reply_from.setTextFormat(Qt.TextFormat.PlainText)
@@ -5598,6 +5599,8 @@ class MailInboxView(QWidget):
                 "Wait for the current reply outcome before changing conversations."
             )
             return False
+        if self.reply_recovery and self.reply_recovery.path:
+            return self.reply_recovery.confirm_close()
         if ((not self.reply_body.toPlainText().strip() or self.reply_body.toPlainText().strip() == self.reply_signature.block)
                 and not self.reply_cc.text().strip()
                 and not self.reply_bcc.text().strip()
@@ -5618,6 +5621,8 @@ class MailInboxView(QWidget):
 
     def hide_reply_editor(self):
         """Only call directly after an intentional discard or confirmed send."""
+        if self.reply_recovery:
+            self.reply_recovery.stop()
         self.quick_filter.setEnabled(self._folder not in ("sent", "drafts"))
         self.search_scope.setEnabled(self._folder not in ("sent", "drafts"))
         self.mail_sort.setEnabled(True)

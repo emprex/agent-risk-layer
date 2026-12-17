@@ -126,15 +126,34 @@ def copy_outgoing(source_key, new_key):
     """Copy verified attachment bytes to a fresh unsent draft; retain originals."""
     if not new_key.startswith('new-') or source_key == new_key:
         raise ValueError('Expected a fresh attachment destination')
-    source = _m05_outgoing_folder(source_key)
     dest = _m05_outgoing_folder(new_key)
     if dest.exists() or dest.is_symlink():
         raise ValueError('Attachment destination already exists')
+    _, verified = verified_outgoing(source_key)
+    if not verified:
+        return
+    dest.mkdir(parents=True, mode=0o700)
+    try:
+        copied = []
+        for ident, name, content in verified:
+            fd = os.open(dest/(ident+'.blob'), os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600)
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(content)
+            copied.append({'id':ident,'filename':name,'size':len(content),'sha256':hashlib.sha256(content).hexdigest()})
+        _write(new_key, copied)
+    except Exception:
+        discard_new_outgoing(new_key)
+        raise
+
+
+def verified_outgoing(key):
+    """Read a staged manifest and verify every file before reuse."""
+    source = _m05_outgoing_folder(key)
     # Match the sender: only an absent directory means no attachments.
     try:
         directory = source.lstat()
     except FileNotFoundError:
-        return
+        return [], []
     if not stat.S_ISDIR(directory.st_mode):
         raise ValueError('Unsafe attachment folder')
     try:
@@ -149,7 +168,7 @@ def copy_outgoing(source_key, new_key):
     except OSError as error:
         raise ValueError('Attachment manifest missing or unreadable. Check the original files.') from error
     if not items:
-        return
+        return [], []
     total = 0
     verified = []
     for item in items:
@@ -167,15 +186,4 @@ def copy_outgoing(source_key, new_key):
         if total > MAX_TOTAL or len(content) != info.st_size or hashlib.sha256(content).hexdigest() != item['sha256']:
             raise ValueError('Saved attachment integrity check failed')
         verified.append((uuid.uuid4().hex, name, content))
-    dest.mkdir(parents=True, mode=0o700)
-    try:
-        copied = []
-        for ident, name, content in verified:
-            fd = os.open(dest/(ident+'.blob'), os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600)
-            with os.fdopen(fd, 'wb') as handle:
-                handle.write(content)
-            copied.append({'id':ident,'filename':name,'size':len(content),'sha256':hashlib.sha256(content).hexdigest()})
-        _write(new_key, copied)
-    except Exception:
-        discard_new_outgoing(new_key)
-        raise
+    return items, verified

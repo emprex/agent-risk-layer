@@ -28,11 +28,13 @@ from PySide6.QtWidgets import (
 
 if __package__:
     from . import enkyron_ticket_files as ticket_files
+    from .enkyron_reply_recovery import ReplyRecovery
     from .enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing, copy_outgoing
     from .enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
     from .enkyron_prospect_discovery import qualification_evidence
 else:
     import enkyron_ticket_files as ticket_files
+    from enkyron_reply_recovery import ReplyRecovery
     from enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing, copy_outgoing
     from enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
     from enkyron_prospect_discovery import qualification_evidence
@@ -1968,6 +1970,8 @@ class EnkyronWindow(QMainWindow):
         self.crm_mail_folders.tabBar().hide()
         mail_l.addWidget(self.crm_mail_folders, 1)
         self.mail_inbox = MailInboxView(window_factory=make_workspace_window)
+        if not self.ux_preview_read_only and not self.enk05_uat_ui:
+            self.mail_inbox.reply_recovery = ReplyRecovery(self)
         self.mail_inbox.set_local_mode()
         self.mail_inbox.workspaceRequested.connect(self.open_mail_workspace_target)
         self.mail_inbox.document_dossier_button.clicked.connect(
@@ -5339,6 +5343,9 @@ class EnkyronWindow(QMainWindow):
                 else "Re: " + subject,
             }
 
+            if self.mail_inbox.reply_recovery:
+                self.mail_inbox.reply_recovery.begin(self._reply_context)
+
         self.bridge.call("mail-messages",payload={
             "mailbox":mailbox,"thread_id":thread_id
         },callback=received)
@@ -5643,6 +5650,9 @@ class EnkyronWindow(QMainWindow):
                     if (self._reply_context is not ctx or file_key != self._m05_reply_file_key
                             or list_outgoing(file_key) != files):
                         raise ValueError("The reviewed attachments changed.")
+                    if inbox.reply_recovery and not inbox.reply_recovery.forget():
+                        unlock()
+                        return
                     self._m05_reply_file_key = self._m05_outgoing_bind(file_key, record["id"])
                     if list_outgoing(record["id"]) != files:
                         raise ValueError("Could not verify saved attachments.")
@@ -5754,6 +5764,9 @@ class EnkyronWindow(QMainWindow):
                 "email_id":ctx["email_id"],
                 "recipient_verified":True,"confirmed":True,
             }
+            if inbox.reply_recovery and not inbox.reply_recovery.forget():
+                inbox.reply_send.setEnabled(True)
+                return
             def sent(result,send_error):
                 outcome = result.get("outcome") if isinstance(result,dict) else None
                 if send_error or outcome not in ("accepted","uncertain"):
@@ -6346,6 +6359,10 @@ class EnkyronWindow(QMainWindow):
     def _m05_outgoing_show(self, key, label):
         files = list_outgoing(key)
         label.review_files = files
+        inbox = getattr(self, "mail_inbox", None)
+        if (label is getattr(inbox, "m05_reply_file_label", None)
+                and inbox.reply_recovery and inbox.reply_recovery.path and inbox.reply_recovery.threaded):
+            inbox.reply_recovery.save()
         dialog = getattr(self, "crm_draft_dialog", None)
         if getattr(dialog, "m05_files_label", None) is label:
             self._queue_mail_autosave()
@@ -6622,6 +6639,9 @@ class EnkyronWindow(QMainWindow):
     def prepare_sent_follow_up(self, index):
         """Compose an actual new outreach follow-up, without inventing threading."""
         inbox = self.mail_inbox
+        if not inbox.reply_editor.isHidden():
+            inbox.focus_reply()
+            return
         self._sent_followup_context = None
         if (not isinstance(index, int) or inbox.selected_folder != "sent"
                 or not 0 <= index < len(self.mail_sent_items)):
@@ -6654,6 +6674,9 @@ class EnkyronWindow(QMainWindow):
             else "Re: " + (subject or "Following up"),
             "draft_id":sent.get("draft_id"),
         }
+
+        if inbox.reply_recovery:
+            inbox.reply_recovery.begin(self._sent_followup_context)
 
     def send_inline_sent_follow_up(self):
         """A new outbound message, not a falsely claimed Resend thread reply."""
@@ -6714,6 +6737,9 @@ class EnkyronWindow(QMainWindow):
                 "draft_id":data["id"],"expected_revision":data["revision"],
                 "recipient_verified":True,"confirmed":True,
             }
+            if inbox.reply_recovery and not inbox.reply_recovery.forget():
+                inbox.reply_send.setEnabled(True)
+                return
             def sent_result(result,send_error):
                 outcome = result.get("outcome") if isinstance(result,dict) else None
                 if send_error or outcome not in ("accepted","uncertain"):
