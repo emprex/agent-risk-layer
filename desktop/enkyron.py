@@ -20166,7 +20166,8 @@ class EnkyronWindow(QMainWindow):
             reply_style = draft.get("_mail_forward") or draft.get("_m03_reply_copy_only")
             self.crm_signature.start(self.crm_mail_from.currentData(), "reply" if reply_style else "new",
                 automatic=not existing and not draft.get("_recovery_files_key")
-                and (not draft.get("body_text") or bool(draft.get("_mail_forward"))))
+                and (not draft.get("body_text") or bool(draft.get("_mail_forward"))
+                     or bool(draft.get("_outreach_proposal"))))
             self.crm_mail_from.currentIndexChanged.connect(self.crm_signature.switch)
         self.crm_mail_body.saved_runs = self.crm_mail_body.runs()
         files_toolbar.addWidget(self.crm_signature)

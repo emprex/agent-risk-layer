@@ -62,7 +62,8 @@ export async function prepareProspectOutreach(pool,input,actor){
     'AgentRiskLayer provides independent, human-led AI-agent security assessments. '+scope,
     'Would you be open to a short introductory conversation to see whether this could be useful for your team?',
     'If this is not relevant, please let me know and I will not follow up.',
-    'Kind regards,\nGuillaume Strohecker\nAgentRiskLayer\nhttps://agentrisklayer.com/'
+    // The desktop editor owns the sender's signature, including its logo.
+    'Kind regards,'
   ].join('\n\n');
   return {available:true,draft:{company_id:row.company_id,recipient_contact_id:row.contact_id,
     company_name_at_creation:company,recipient_email:email,mailbox_key:'direction',
