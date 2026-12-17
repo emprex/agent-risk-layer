@@ -44,3 +44,4 @@
 @media(max-width:940px){.reader-paper{padding:26px 24px}}
 @media(max-width:720px){.reader-paper{padding:18px 16px;border-radius:10px}}
 }
+.display-math{max-width:100%;overflow-x:auto}.display-math math[display=block]{min-width:max-content;margin-inline:auto}

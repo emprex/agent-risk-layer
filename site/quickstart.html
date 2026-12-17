@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ARL Guardian Quickstart | AgentRiskLayer</title>
+<meta name="description" content="Start a local Guardian capability review and interpret the first report from an authorised source directory.">
+<link rel="canonical" href="https://agentrisklayer.com/quickstart.html">
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/navigation.css">
+<meta property="og:title" content="ARL Guardian Quickstart"><meta property="og:description" content="Start a local Guardian capability review and interpret the first report from an authorised source directory."><meta property="og:url" content="https://agentrisklayer.com/quickstart.html">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "name": "ARL Guardian Quickstart", "url": "https://agentrisklayer.com/quickstart.html", "description": "Start a local Guardian capability review and interpret the first report from an authorised source directory.", "publisher": {"@type": "Organization", "@id": "https://agentrisklayer.com/#organization", "name": "AgentRiskLayer", "url": "https://agentrisklayer.com/"}}</script>
+</head><body class="arl-page">
+<header class="arl-site-header"><div class="arl-site-shell arl-site-header-inner"><a class="arl-site-brand" href="/" aria-label="AgentRiskLayer home">AgentRiskLayer</a><nav class="arl-site-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/cyber-investigations.html">Cyber Investigations</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html">Research</a><a class="arl-site-cta" href="/#request">Request an assessment</a></nav></div></header>
+<main class="shell arl-guide">
+<p class="eyebrow">AgentRiskLayer / London, UK</p>
+<h1>ARL Guardian quickstart</h1><p class="lede">Use an authorised local copy of your repository. Guardian maps capability indicators in source without running the target agent.</p>
+<section class="arl-insight"><h2>Prepare the directory</h2><p>Check the <a href="/guardian.html">current preview, installation instructions and integrity information</a>. Select a source directory you control and keep generated reports private.</p></section>
+<section class="arl-insight"><h2>Read the first report</h2><p>After installation, run <code>npx --no-install arl-guardian report /path/to/your-agent</code> with the path to your copy. Pick one capability, such as a file write, and trace its location to the surrounding code.</p></section>
+<section class="arl-insight"><h2>Interpret the evidence</h2><p>A source reference can indicate a possible write. Confirm the deployed identity and policy before drawing conclusions about live access. Use the <a href="/runtime.html">runtime guide</a> to plan the next review.</p></section>
+<div class="actions"><a class="button" href="/guardian.html">View Guardian</a><a class="button ghost" href="/assessments.html#pricing">Compare services</a></div>
+</main>
+<footer class="arl-site-footer"><div class="arl-site-shell arl-site-footer-inner"><div><a class="arl-site-brand" href="/">AgentRiskLayer</a><p>Human-led security engineering.</p></div><nav class="arl-site-footer-nav" aria-label="Footer"><a href="/about.html">About</a><a href="/risk-library.html">Risk library</a><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/cyber-investigations.html">Cyber Investigations</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html">Research</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">Contact</a><button type="button" id="analytics-settings" class="analytics-settings" aria-controls="analytics-consent" aria-expanded="false" hidden>Analytics settings</button></nav></div></footer>
+<section id="analytics-consent" class="analytics-consent" aria-labelledby="analytics-title" hidden>
+  <h2 id="analytics-title">Optional website analytics</h2>
+  <p>With your permission, Google Analytics helps us measure visits, Guardian download clicks and successful assessment requests. No advertising tracking. You can refuse or change your choice at any time in Analytics settings. <a href="/privacy.html#analytics">Privacy details</a>.</p>
+  <div class="analytics-actions">
+    <button type="button" id="analytics-accept" class="button ghost">Allow analytics</button>
+    <button type="button" id="analytics-reject" class="button ghost">Reject analytics</button>
+  </div>
+  <p id="analytics-message" role="status"></p>
+</section>
+<script src="/analytics.js?v=2" defer></script>
+
+</body></html>

@@ -134,3 +134,13 @@
 @media(max-width:900px){.arl-page .hero,.arl-page .tech-hero{grid-template-columns:1fr;padding:48px 0;gap:28px}.arl-page .arl-visual-card{max-width:620px;width:100%;margin:auto}.arl-feature-hero{grid-template-columns:1fr;gap:24px}.arl-feature-hero .arl-hero-illustration{max-width:620px;margin:auto}.arl-page .section{padding-block:54px}.arl-page .home-hero.arl-feature-hero{padding:48px 0}}
 @media(max-width:620px){.arl-page .hero h1,.arl-page .tech-intro h1,.arl-page .service-title,.arl-page .home-hero h1{font-size:clamp(2.25rem,9vw,3.1rem)}.arl-page .section{padding-block:42px}.arl-page .legal{padding:24px 20px;margin:24px auto 42px}.arl-legal-illustration{width:112px;margin:0 0 12px 12px}.arl-page .process li{padding:15px}.arl-home .home-card .arl-product-illustration{max-height:none}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+/* Service guides and contextual reading links */
+.arl-guide,.arl-insight{max-width:820px;width:min(calc(100% - 40px),820px);margin:clamp(2rem,5vw,4rem) auto;overflow-wrap:anywhere}
+.arl-guide h1{font-size:clamp(2rem,5vw,3.6rem);line-height:1.1;letter-spacing:-.04em}
+.arl-insight h2{font-size:clamp(1.35rem,3vw,1.85rem);line-height:1.2}
+.arl-guide .arl-insight{width:100%;border-top:1px solid var(--line);padding-top:1.5rem;margin:2rem auto}
+.arl-insight p,.arl-guide .lede{color:var(--muted);font-size:1.08rem}
+.arl-insight a,.arl-guide .lede a{color:var(--brand);text-decoration:underline;text-underline-offset:.18em}
+.arl-guide .actions{flex-wrap:wrap}
+.arl-guardian article{min-width:0}.arl-guardian code{white-space:normal;overflow-wrap:anywhere}

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>AI Agent, Web Security &amp; Cyber Investigations | AgentRiskLayer</title>
-  <meta name="description" content="Independent AI agent security, website security and phishing investigations. Human-led assessments, evidence-based analysis and authorised remediation.">
+  <title>AgentRiskLayer | AI Agent Security Assessments UK</title>
+  <meta name="description" content="London-based AI agent security assessments, website security reviews and phishing investigations. Compare fees, see sample findings and request a scope.">
   <meta name="robots" content="index,follow">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/navigation.css">
@@ -13,8 +13,8 @@
   <link rel="canonical" href="https://agentrisklayer.com/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="AgentRiskLayer">
-  <meta property="og:title" content="AI Agent, Web Security &amp; Cyber Investigations | AgentRiskLayer">
-  <meta property="og:description" content="Independent AI agent security, website security and phishing investigations. Human-led assessments, evidence-based analysis and authorised remediation.">
+  <meta property="og:title" content="AgentRiskLayer | AI Agent Security Assessments UK">
+  <meta property="og:description" content="London-based AI agent security assessments, website security reviews and phishing investigations. Compare fees, see sample findings and request a scope.">
   <meta property="og:url" content="https://agentrisklayer.com/">
   <script type="application/ld+json">
 {
@@ -22,6 +22,7 @@
   "@graph": [
     {
       "@type": "Organization",
+      "logo": "https://agentrisklayer.com/favicon.svg",
       "@id": "https://agentrisklayer.com/#organization",
       "name": "AgentRiskLayer",
       "url": "https://agentrisklayer.com/"
@@ -68,8 +69,8 @@
     <div class="shell home-hero home-hero-grid">
       <div>
         <p class="eyebrow">Independent security engineering</p>
-        <h1 id="home-hero-title">Security for AI<br>that <span>takes action.</span></h1>
-        <p class="lede">Independent AI agent security, website security and cyber investigations. Understand what your systems can access, which actions they can perform and where critical controls need strengthening. Human-led assessments, authorised remediation and evidence-backed retesting.</p>
+        <h1 id="home-hero-title">AI agent security<br><span>assessments.</span></h1>
+        <p class="lede">Based in London, we assess AI agents, review website security and investigate suspicious emails. Understand what your systems can access, which actions they can perform and where critical controls need strengthening. Human-led assessments, authorised remediation and evidence-backed retesting.</p>
         <div class="actions"><a class="button" href="/assessments.html">Explore AI security <span aria-hidden="true">&#8599;</span></a><a class="button ghost" href="/#request">Request an assessment</a></div>
         <div class="trustline"><span>Human-led</span><span>Authorised testing</span><span>Verifiable evidence</span></div>
       </div>
@@ -136,26 +137,26 @@
     <div class="home-section-head"><p class="eyebrow">Our approach</p><h2>Assess. Remediate. Verify.</h2></div>
     <div class="home-method"><div><strong>01 · Agree scope</strong><p>Define the target, permissions and test boundary.</p></div><div><strong>02 · Assess</strong><p>Collect and review evidence of actual behaviour or configuration.</p></div><div><strong>03 · Improve</strong><p>Apply separately agreed, authorised corrections.</p></div><div><strong>04 · Retest</strong><p>Verify affected controls and report residual limitations.</p></div></div>
     <p class="home-trust" id="trust">Evidence supports decisions; humans retain authority. A bounded assessment is not a certification or a guarantee of security. <a href="/technology.html">Explore our technology.</a></p>
-    <p class="home-help" id="questions">Find answers about scope and deliverables on <a href="/assessments.html#questions">AI Assessments</a> and <a href="/web-security.html#questions">Web Security</a>.</p>
+    <p class="home-help" id="questions">Meet <a href="/about.html">AgentRiskLayer</a>, view a <a href="/sample-report.html">sample report</a> or explore our <a href="/risk-library.html">AI agent risk library</a>. Find answers about scope and deliverables on <a href="/assessments.html#questions">AI Assessments</a> and <a href="/web-security.html#questions">Web Security</a>.</p>
   </section>
 <section class="band request-band" id="request"><div class="shell section request-wrap">
     <div><p class="eyebrow">Request an assessment</p><h2>Tell us what you want assessed.</h2><p>AI agent security, Secure Web Engineering or Cyber Investigations: we agree the scope before work begins. For website enquiries, include the public URL and preferred engagement. For investigation enquiries, provide a brief description only; do not include suspicious links, raw emails or attachments. Do not include passwords, API keys, access tokens, private keys or customer data.</p></div>
     <form id="requestForm" action="https://formspree.io/f/xjygkpwz" method="POST">
       <div class="form-grid">
         <label>Name<input name="name" required maxlength="120" autocomplete="name"></label>
-        <label>Company<input name="company" required maxlength="160" autocomplete="organization"></label>
+        <label>Company (optional)<input name="company" maxlength="160" autocomplete="organization"></label>
         <label>Email<input name="email" type="email" required maxlength="254" autocomplete="email"></label>
-        <label>System / agent / website / incident type<input name="systemName" required maxlength="160"></label>
+        <label>Service or system (optional)<input name="systemName" maxlength="160"></label>
       </div>
       <label>What does the system or website do, or what happened?<textarea name="useCase" required maxlength="1800" rows="4"></textarea></label>
-      <label>Relevant access, website features or incident context (no sensitive data)<textarea name="access" required maxlength="1800" rows="4"></textarea></label>
-      <label>What service or outcome do you need?<textarea name="concern" required maxlength="1800" rows="4"></textarea></label>
+      <label>Relevant access or context (optional, no sensitive data)<textarea name="access" maxlength="1800" rows="4"></textarea></label>
+      <label>Desired outcome (optional)<textarea name="concern" maxlength="1800" rows="4"></textarea></label>
       <button class="button" type="submit">Send assessment request</button>
-      <p class="fineprint" id="formStatus">Your request is sent directly to AgentRiskLayer through Formspree. Do not include secrets, credentials or customer data.</p>
+      <p class="fineprint" role="status" id="formStatus">Your request is sent directly to AgentRiskLayer through Formspree. Do not include secrets, credentials or customer data.</p>
     </form>
   </div></section>
 </main>
-<footer class="arl-site-footer"><div class="arl-site-shell arl-site-footer-inner"><div><a class="arl-site-brand" href="/">AgentRiskLayer</a><p>Human-led security engineering.</p></div><nav class="arl-site-footer-nav" aria-label="Footer"><a href="/" aria-current="page">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/cyber-investigations.html">Cyber Investigations</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html">Research</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">Contact</a><button type="button" id="analytics-settings" class="analytics-settings" aria-controls="analytics-consent" aria-expanded="false" hidden>Analytics settings</button></nav></div></footer>
+<footer class="arl-site-footer"><div class="arl-site-shell arl-site-footer-inner"><div><a class="arl-site-brand" href="/">AgentRiskLayer</a><p>Human-led security engineering.</p></div><nav class="arl-site-footer-nav" aria-label="Footer"><a href="/about.html">About</a><a href="/risk-library.html">Risk library</a><a href="/" aria-current="page">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/cyber-investigations.html">Cyber Investigations</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html">Research</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">Contact</a><button type="button" id="analytics-settings" class="analytics-settings" aria-controls="analytics-consent" aria-expanded="false" hidden>Analytics settings</button></nav></div></footer>
 <section id="analytics-consent" class="analytics-consent" aria-labelledby="analytics-title" hidden>
   <h2 id="analytics-title">Optional website analytics</h2>
   <p>With your permission, Google Analytics helps us measure visits, Guardian download clicks and successful assessment requests. No advertising tracking. You can refuse or change your choice at any time in Analytics settings. <a href="/privacy.html#analytics">Privacy details</a>.</p>

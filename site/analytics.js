@@ -149,6 +149,11 @@
   });
   w.addEventListener('storage',e=>{if(e.key===key||e.key===null)apply();});
   d.addEventListener('visibilitychange',()=>{if(d.visibilityState==='visible'&&choice()!=='granted'&&active)apply();});
+  // Fixed event names only. No URLs, form values or identifiers.
+  d.querySelectorAll('a[href$="#request"]').forEach(link=>{
+    link.addEventListener('click',()=>event('service_cta_click'));
+  });
+  d.querySelector('#requestForm')?.addEventListener('input',()=>event('enquiry_started'),{once:true});
   w.arlAnalytics=Object.freeze({recordLead:()=>event('generate_lead')});
   d.querySelector('[data-guardian-download]')?.addEventListener('click',()=>event('guardian_download_click'));
   apply();
