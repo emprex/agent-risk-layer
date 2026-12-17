@@ -387,6 +387,44 @@ test('Mail survives sync and reopening with its filing and read status', async t
     await call('moveLocalThread',{...target,folder:'spam'});
     await check();
     assert.equal((await state()).folder_key,'spam');
+
+    const {mergedMailConversation}=await import('../desktop/enkyron-mail-conversation.mjs');
+    const probe=()=>mergedMailConversation(pool,actor,{draft_id:draft,mailbox,check_reply:true},
+      {getToken:async()=>'test'});
+    raw.headers={};
+    assert.equal((await probe()).replied,false);
+    raw.headers={'In-Reply-To':parent};
+    raw.headers['Auto-Submitted']='auto-replied';
+    assert.equal((await probe()).replied,false);
+    delete raw.headers['Auto-Submitted'];
+    assert.deepEqual(await probe(),{replied:true,mailbox,draft_id:draft});
+    raw.to=[peer];
+    assert.equal((await probe()).replied,false);
+    await db.exec(`ALTER TABLE enkyron_mail_send_attempts ADD COLUMN id uuid DEFAULT gen_random_uuid();
+      CREATE TABLE enkyron_calendar_tasks(workspace_key text,task_id uuid,title text,due_at timestamptz,
+        completed_at timestamptz,crm_company_id uuid,notes text);
+      CREATE TABLE enkyron_calendar_events(workspace_key text,event_id uuid,title text,starts_at timestamptz,
+        ends_at timestamptz,timezone text,location text,notes text,crm_company_id uuid);`);
+    const {calendarList,calendarCreateTask,calendarCompleteTask}=await import('../desktop/enkyron-calendar.mjs');
+    const task={title:'Example',due_at:'2030-02-02T09:00:00Z',notes:[
+      'Source: ENKYRON saved sent message','Reference type: local saved-mail record','Folder: sent',
+      'Mailbox: support','Saved draft ID: '+draft,'Recipient: '+peer,'Subject: Review',
+      'Waiting for reply: v1'].join('\n')};
+    const list=who=>calendarList(pool,who,{start:'2030-01-01T00:00:00Z',
+      end:'2030-01-02T00:00:00Z',waiting_for_reply:true});
+    const saved=await calendarCreateTask(pool,actor,task);
+    await assert.rejects(calendarCreateTask(pool,actor,task),/Already waiting/);
+    await assert.rejects(calendarCreateTask(pool,'other',task),/unavailable/);
+    assert.deepEqual((await list('other')).waiting,[]);
+    assert.equal((await list(actor)).waiting[0].id,saved.id);
+    const degraded=await calendarList({query:(sql,args)=>{
+      if(sql.includes('JOIN enkyron_mail_send_attempts'))throw Error('optional Mail unavailable');
+      return pool.query(sql,args);
+    }},actor,{start:'2030-02-01T00:00:00Z',end:'2030-02-03T00:00:00Z',waiting_for_reply:true});
+    assert.equal(degraded.waiting_unavailable,true);
+    assert.equal(degraded.tasks[0].id,saved.id);
+    await calendarCompleteTask(pool,actor,{id:saved.id,completed:true});
+    assert.deepEqual((await list(actor)).waiting,[]);
   }
 });
 

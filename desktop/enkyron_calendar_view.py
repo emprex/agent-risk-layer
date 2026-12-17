@@ -94,6 +94,15 @@ def parse_task_mail_source(notes):
             "subject": subject[:200]}
 
 
+def waiting_source(row):
+    notes = row.get("notes") if isinstance(row, dict) else None
+    ref = parse_task_mail_source(notes)
+    if (ref and ref.get("source_kind") == "sent"
+            and notes.splitlines()[7:8] == ["Waiting for reply: v1"]):
+        return ref
+    return None
+
+
 class CalendarEntryDialog(QDialog):
     """Free-standing editor; no implicit mail send or meeting invitation."""
 
@@ -223,6 +232,8 @@ class CalendarEntryDialog(QDialog):
 class CalendarReminders(QDialog):
     """One non-modal reminder list. No calendar writes or external notifications."""
 
+    waitChanged = Signal()
+
     def __init__(self, calendar, bridge, settings=None):
         super().__init__(calendar)
         self.calendar_view = calendar
@@ -285,6 +296,47 @@ class CalendarReminders(QDialog):
         self.startup.start(2000)
         self.render()
 
+    def wait_status(self, mailbox, draft_id):
+        return self.settings.value(f"waiting/{mailbox}/{draft_id}", "", type=str)
+
+    def stop_wait(self, mailbox, draft_id, reason):
+        if (mailbox not in ("direction", "support") or not MAIL_SOURCE_UUID.fullmatch(str(draft_id))
+                or reason not in ("replied", "failed", "bounced", "suppressed", "complained")
+                or self.wait_status(mailbox, draft_id)):
+            return
+        self.settings.setValue(f"waiting/{mailbox}/{draft_id}", reason)
+        for key, (_, kind, row) in list(self.active.items()):
+            ref = waiting_source(row) if kind == "Task" else None
+            if ref and (ref["mailbox"], ref["draft_id"]) == (mailbox, draft_id):
+                del self.active[key]
+        self.render()
+        if not self.active:
+            self.hide()
+        self.waitChanged.emit()
+
+    def check_one_wait(self, rows):
+        # One read per cycle, rotating through active reminders. No task writes.
+        if getattr(self, "_checking_wait", False):
+            return
+        refs = [ref for row in rows if (ref := waiting_source(row))
+                and not self.wait_status(ref["mailbox"], ref["draft_id"])]
+        if not refs:
+            return
+        index = getattr(self, "_wait_index", 0) % len(refs)
+        self._wait_index = index + 1
+        ref = refs[index]
+        mailbox, draft_id = ref["mailbox"], ref["draft_id"]
+        self._checking_wait = True
+
+        def checked(data, error):
+            self._checking_wait = False
+            if (not self.stopped and not error and isinstance(data, dict)
+                    and data.get("replied") is True and data.get("mailbox") == mailbox
+                    and data.get("draft_id") == draft_id):
+                self.stop_wait(mailbox, draft_id, "replied")
+        self.bridge.call("mail-thread-conversation", payload={
+            "draft_id": draft_id, "mailbox": mailbox, "check_reply": True}, callback=checked)
+
     def reveal(self):
         self.showNormal()
         self.raise_()
@@ -314,8 +366,9 @@ class CalendarReminders(QDialog):
                 self.calendar_view.reminder_button.setText("Reminders · !")
                 return
             self.update_items(data, datetime.now(TZ))
+            self.check_one_wait(data.get("waiting", []))
         self.bridge.call("calendar-list", payload={
-            "start": (today - timedelta(days=7)).isoformat(),
+            "waiting_for_reply": True, "start": (today - timedelta(days=7)).isoformat(),
             "end": (today + timedelta(days=2)).isoformat()}, callback=received)
 
     def update_items(self, data, now):
@@ -329,6 +382,9 @@ class CalendarReminders(QDialog):
         for group, kind, field in (("tasks", "Task", "due_at"), ("events", "Appointment", "starts_at")):
             for row in data[group]:
                 if not isinstance(row, dict) or not row.get("id") or row.get("completed_at"):
+                    continue
+                ref = waiting_source(row) if kind == "Task" else None
+                if ref and self.wait_status(ref["mailbox"], ref["draft_id"]):
                     continue
                 stamp = self.calendar_view._local_stamp(row.get(field))
                 if not stamp or stamp.timestamp() < cutoff:
@@ -832,6 +888,9 @@ class MailCalendarView(QWidget):
     def open_editor(self, kind, prefill=None, edit_record=None, details_dialog=None):
         chosen_date = (QDate.currentDate() if prefill is not None
                        else self.calendar.selectedDate())
+        if kind == "task" and isinstance(prefill, dict) and "wait_days" in prefill:
+            day = datetime.now(TZ).date() + timedelta(days=prefill["wait_days"] or 1)
+            chosen_date = QDate(day.year, day.month, day.day)
         dialog = CalendarEntryDialog(chosen_date, kind, edit_record=edit_record)
         if kind in ("task", "event") and isinstance(prefill, dict):
             dialog.title_input.setText(
@@ -1142,6 +1201,14 @@ class MailDayPanel(QWidget):
             header.addWidget(add)
             layout.addLayout(header)
             layout.addWidget(target, 1)
+        self.wait_status = lambda mailbox, draft_id: ""
+        self.wait_header = QLabel("Waiting for reply")
+        self.waiting = DayList(self, "Task")
+        self.waiting.setAccessibleName("Waiting for reply")
+        self.waiting.setDragDropMode(self.waiting.DragDropMode.NoDragDrop)
+        self.waiting.setAcceptDrops(False)
+        layout.addWidget(self.wait_header)
+        layout.addWidget(self.waiting, 1)
         help_text = QLabel("Drag a conversation here, or drag a task to Calendar to schedule it.")
         help_text.setWordWrap(True)
         layout.addWidget(help_text)
@@ -1191,6 +1258,7 @@ class MailDayPanel(QWidget):
         self.sequence += 1
         self.events.clear()
         self.tasks.clear()
+        self.waiting.clear()
         super().hideEvent(event)
 
     def refresh(self):
@@ -1203,6 +1271,7 @@ class MailDayPanel(QWidget):
         self.status.setText("Loading My Day…")
         self.events.clear()
         self.tasks.clear()
+        self.waiting.clear()
 
         def received(data, error):
             if sequence != self.sequence or not self.isVisible():
@@ -1212,12 +1281,39 @@ class MailDayPanel(QWidget):
                 self.status.setText("Calendar unavailable")
                 return
             self.status.setText(start.strftime("Today · %a %d %b"))
+            count = 0
+            for row in data.get("waiting", []):
+                ref = waiting_source(row)
+                if not ref or row.get("completed_at"):
+                    continue
+                stamp = self.calendar._local_stamp(row.get("due_at"))
+                if not stamp:
+                    continue
+                reason = self.wait_status(ref["mailbox"], ref["draft_id"])
+                if reason:
+                    continue
+                overdue = stamp < datetime.now(TZ)
+                label = ("Overdue · " if overdue else "") + stamp.strftime("%d %b %H:%M")
+                item = QListWidgetItem(label + "\n" + ref["recipient"] + "\n" + ref["subject"])
+                item.setData(Qt.ItemDataRole.UserRole, row)
+                item.setToolTip("Open task to edit, complete or view the original email")
+                if overdue:
+                    item.setForeground(Qt.GlobalColor.darkRed)
+                self.waiting.addItem(item)
+                count += 1
+            self.wait_header.setText(f"Waiting for reply ({count})" + (" · first 300" if data.get("waiting_more") else ""))
+            if data.get("waiting_unavailable"):
+                self.waiting.addItem("Reply tracking unavailable")
+            elif not count:
+                self.waiting.addItem("No active reply reminders")
             for target, key, field, empty in (
                     (self.events, "events", "starts_at", "No appointments today"),
                     (self.tasks, "tasks", "due_at", "No open tasks due today")):
                 entries = []
                 for row in data[key]:
                     if not isinstance(row, dict) or row.get("completed_at"):
+                        continue
+                    if key == "tasks" and waiting_source(row) and "waiting" in data and not data.get("waiting_more"):
                         continue
                     stamp = self.calendar._local_stamp(row.get(field))
                     finish = self.calendar._local_stamp(row.get("ends_at")) if key == "events" else None
@@ -1233,7 +1329,7 @@ class MailDayPanel(QWidget):
                     item = QListWidgetItem(empty)
                     item.setFlags(Qt.ItemFlag.NoItemFlags)
                     target.addItem(item)
-        self.bridge.call("calendar-list", payload={"start": start.isoformat(),
+        self.bridge.call("calendar-list", payload={"waiting_for_reply": True, "start": start.isoformat(),
                                                  "end": end.isoformat()}, callback=received)
 
 

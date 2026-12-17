@@ -1858,6 +1858,7 @@ class MailInboxView(QWidget):
     eventFromMailRequested = Signal(str, str, str)
     taskFromMailRequested = Signal(str, str, str)
     taskFromSavedMailRequested = Signal(dict)
+    waitForReplyRequested = Signal(dict, int)
     localTicketLinkRequested = Signal(str, str)
     attachmentRequested = Signal(str, str)
     attachmentOpenRequested = Signal(str, str, str, str, int)
@@ -2401,6 +2402,11 @@ class MailInboxView(QWidget):
             "QToolButton:hover {background:#e5f3f5;}"
             "QToolButton::menu-button {width:22px; border-left:1px solid #c7d7df;}")
         self.followup_task_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.wait_menu = QMenu(self.followup_task_button)
+        self.wait_menu.addSection("Waiting for reply")
+        for title, days in (("Tomorrow", 1), ("In 3 days", 3), ("In 7 days", 7), ("Custom date…", 0)):
+            self.wait_menu.addAction(title).triggered.connect(
+                lambda checked=False, offset=days: self._request_wait(offset))
         self.calendar_menu = QMenu(self.followup_task_button)
         self.calendar_menu.addAction("Create follow-up task…").triggered.connect(
             self._request_followup_task)
@@ -4576,6 +4582,10 @@ class MailInboxView(QWidget):
                 return True
             if item.data(Qt.ItemDataRole.UserRole) != ("local-sent", index):
                 continue
+            if self.thread_list.currentItem() is item:
+                self._show_saved_task_action()
+                if record.get("_delivery_event") in ("failed", "bounced", "complained", "suppressed", "scheduled"):
+                    self.respond_tools.setEnabled(False)
             recipient = str(record.get("recipient_email") or "Recipient not set")[:120]
             subject = str(record.get("subject") or "(No subject)")[:300]
             date = _display_date(self._mail_time(record)[1])
@@ -4653,6 +4663,7 @@ class MailInboxView(QWidget):
         follow_up_ready = (
             kind == "sent" and isinstance(record, dict)
             and record.get("outcome") == "accepted"
+            and record.get("_delivery_event") not in ("failed", "bounced", "complained", "suppressed", "scheduled")
             and bool(record.get("draft_id"))
             and bool(record.get("recipient_email"))
             and record.get("mailbox_key") in self._mailboxes
@@ -5094,11 +5105,26 @@ class MailInboxView(QWidget):
             "recipient": str(record.get("recipient_email") or "")[:254],
         }
 
+    def _request_wait(self, days):
+        context = self._saved_task_context()
+        if context and context["source"] == "local-sent":
+            record = self.items[context["row"]]
+            if record.get("outcome") == "accepted" and record.get("_delivery_event") in ("delivered", "opened", "clicked"):
+                self.waitForReplyRequested.emit(context, days)
+
     def _show_saved_task_action(self):
         context = self._saved_task_context()
         if context is None:
             return
-        self.followup_task_button.setMenu(None)
+        track = context["source"] == "local-sent"
+        if track:
+            record = self.items[context["row"]]
+            self.wait_menu.setEnabled(record.get("outcome") == "accepted" and
+                                      record.get("_delivery_event") in ("delivered", "opened", "clicked"))
+        self.followup_task_button.setMenu(self.wait_menu if track else None)
+        self.followup_task_button.setToolTip(
+            "Use the arrow to track a delivered email in My Day → Waiting for reply"
+            if track else "Create a Calendar task")
         self.followup_task_button.setText(
             "Create follow-up task…" if context["kind"] == "sent"
             else "Create task…")

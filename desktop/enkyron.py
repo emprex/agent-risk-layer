@@ -2032,6 +2032,7 @@ class EnkyronWindow(QMainWindow):
                 box, thread, subject, appointment=True))
         self.mail_inbox.taskFromMailRequested.connect(
             self.open_mail_followup_task)
+        self.mail_inbox.waitForReplyRequested.connect(self.open_saved_mail_followup_task)
         self.mail_inbox.taskFromSavedMailRequested.connect(
             self.open_saved_mail_followup_task)
         self.mail_inbox.replySubmitRequested.connect(
@@ -2504,6 +2505,8 @@ class EnkyronWindow(QMainWindow):
         self.mail_day = MailDayPanel(self.mail_inbox, self.calendar_view, self.bridge)
         self.mail_inbox.install_day_panel(self.mail_day)
         self.calendar_reminders = CalendarReminders(self.calendar_view, self.bridge)
+        self.mail_day.wait_status = self.calendar_reminders.wait_status
+        self.calendar_reminders.waitChanged.connect(self.mail_day.refresh)
         self.pages.addWidget(self.calendar_view)
         # ENK-08: internal planning Mission Board; audited edits are schema-gated.
         self.mission_board = MissionBoardView()
@@ -4852,7 +4855,7 @@ class EnkyronWindow(QMainWindow):
             "event" if appointment else "task",
             prefill=mail_entry_prefill(mailbox, thread_id, subject, appointment))
 
-    def open_saved_mail_followup_task(self, context):
+    def open_saved_mail_followup_task(self, context, days=None):
         """Prepare a task from a stable saved-mail record, with human review."""
         if not isinstance(context, dict):
             return
@@ -4861,6 +4864,15 @@ class EnkyronWindow(QMainWindow):
                 or self.mail_inbox.followup_task_button.isHidden()):
             return
 
+        if days is not None:
+            if days not in (0, 1, 3, 7) or live["source"] != "local-sent":
+                return
+            record = self.mail_inbox.items[live["row"]]
+            if record.get("_delivery_event") not in ("delivered", "opened", "clicked"):
+                return
+            if self.calendar_reminders.wait_status(live["mailbox"], live["draft_id"]):
+                QMessageBox.information(self, "Waiting for reply", "Tracking stopped. Check the conversation first.")
+                return
         kind = live["kind"]
         subject = " ".join(live["subject"].split())[:150]
         recipient = " ".join(live["recipient"].split())[:254]
@@ -4878,10 +4890,14 @@ class EnkyronWindow(QMainWindow):
             "Saved draft ID: " + live["draft_id"],
             "Recipient: " + recipient,
             "Subject: " + subject,
-            "",
+            "Waiting for reply: v1" if days is not None else "",
             "Follow-up instructions:",
         ])
 
+        if days is not None:
+            self.calendar_view.open_editor("task", prefill={
+                "title": ("Waiting for reply: " + subject)[:200], "notes": notes, "wait_days": days})
+            return
         self.navigation.setCurrentRow(4)
         self.calendar_view.view_picker.setCurrentIndex(2)
         self.calendar_view.calendar.setSelectedDate(QDate.currentDate())
@@ -6088,6 +6104,8 @@ class EnkyronWindow(QMainWindow):
             if verified:
                 record.pop("_verification_unavailable", None)
                 record["_delivery_event"] = event
+                if event in ("bounced", "failed", "suppressed", "complained") and hasattr(self, "calendar_reminders"):
+                    self.calendar_reminders.stop_wait(record.get("mailbox_key"), draft_id, event)
                 status = ("✓ Delivered" if event == "delivered"
                           else "× " + event.capitalize()
                           if event in ("bounced", "failed", "suppressed", "complained")
@@ -6613,7 +6631,8 @@ class EnkyronWindow(QMainWindow):
         if reference != ("local-sent", index):
             return
         sent = self.mail_sent_items[index]
-        if not isinstance(sent, dict) or sent.get("outcome") != "accepted":
+        if (not isinstance(sent, dict) or sent.get("outcome") != "accepted"
+                or sent.get("_delivery_event") in ("failed", "bounced", "complained", "suppressed", "scheduled")):
             return
         mailbox = sent.get("mailbox_key")
         recipient = str(sent.get("recipient_email") or "").strip()
@@ -6650,7 +6669,8 @@ class EnkyronWindow(QMainWindow):
                 or not 0 <= index < len(self.mail_sent_items)):
             return
         sent = self.mail_sent_items[index]
-        if (sent.get("draft_id") != ctx["draft_id"]
+        if (sent.get("_delivery_event") in ("failed", "bounced", "complained", "suppressed", "scheduled")
+                or sent.get("draft_id") != ctx["draft_id"]
                 or sent.get("recipient_email") != ctx["recipient"]
                 or sent.get("mailbox_key") != ctx["mailbox"]):
             return

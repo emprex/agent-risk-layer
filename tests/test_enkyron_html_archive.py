@@ -313,6 +313,80 @@ class ArchivedReader(unittest.TestCase):
             self.assertTrue(view.show_messages(row["mailbox"], row["id"], [dict(text="Example")]))
             self.assertEqual(view.provider_spam_warning.isHidden(), i != 0)
 
+    def test_waiting_menu_dates_and_bounce(self):
+        from datetime import datetime, timedelta
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from desktop.enkyron import EnkyronWindow
+        from desktop.enkyron_calendar_view import MailCalendarView, TZ, waiting_source
+        view, rows = self._hover_view()
+        view.activate_local_folder("sent")
+        record = dict(draft_id=rows[0]["id"], mailbox_key="direction", outcome="accepted",
+                      recipient_email="test@example.org", subject="Review", _delivery_event="delivered")
+        view.show_local_records("sent", [record])
+        view.thread_list.setCurrentRow(0)
+        view.show_local_record_preview("sent", 0, "Hello", "Example")
+        calendar = MailCalendarView()
+        self.addCleanup(calendar.close)
+        self.addCleanup(calendar.close_editors)
+        owner = SimpleNamespace(mail_inbox=view, calendar_view=calendar, calendar_reminders=Mock())
+        owner.calendar_reminders.wait_status.return_value = ""
+        view.waitForReplyRequested.connect(lambda context, days:
+            EnkyronWindow.open_saved_mail_followup_task(owner, context, days))
+        self.assertIs(view.followup_task_button.menu(), view.wait_menu)
+        view.wait_menu.actions()[2].trigger()
+        self.assertEqual(len(calendar._dialogs), 1)
+        editor = calendar._dialogs[0]
+        self.assertEqual(editor.date_input.date().toPython(), datetime.now(TZ).date() + timedelta(days=3))
+        self.assertEqual(waiting_source(dict(notes=editor.notes_input.toPlainText()))["draft_id"], record["draft_id"])
+        record["_delivery_event"] = "bounced"
+        view.update_local_sent_delivery(0, "Bounced")
+        self.assertFalse(view.respond_tools.isEnabled())
+        view._request_wait(1)
+        self.assertEqual(len(calendar._dialogs), 1)
+
+    def test_waiting_panel_and_verified_reply_only_pause_tracked_reminder(self):
+        from datetime import datetime, timedelta
+        import tempfile
+        from unittest.mock import Mock
+        from PySide6.QtCore import QSettings
+        from desktop.enkyron_calendar_view import CalendarReminders, MailCalendarView, MailDayPanel, TZ
+        view, rows = self._hover_view()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        calendar, bridge = MailCalendarView(), Mock()
+        self.addCleanup(calendar.close)
+        reminders = CalendarReminders(calendar, bridge, QSettings(directory.name+"/test.ini", QSettings.Format.IniFormat))
+        self.addCleanup(reminders.stop)
+        reminders.popups.setChecked(False)
+        panel = MailDayPanel(view, calendar, bridge)
+        panel.wait_status = reminders.wait_status
+        self.addCleanup(panel.close)
+        panel.show()
+        now = datetime.now(TZ)
+        draft = rows[0]["id"]
+        task = dict(id=draft, title="Wait", due_at=(now-timedelta(minutes=1)).isoformat(),
+                    notes="Source: ENKYRON saved sent message\nReference type: local saved-mail record\n"
+                          "Folder: sent\nMailbox: direction\nSaved draft ID: "+draft+
+                          "\nRecipient: test@example.org\nSubject: Review\nWaiting for reply: v1")
+        ordinary = dict(task, id=rows[1]["id"], notes=task["notes"].split("Waiting for reply")[0])
+        data = dict(waiting=[task], events=[], tasks=[task, ordinary])
+        bridge.call.call_args.kwargs["callback"](data, None)
+        self.assertIn("Overdue", panel.waiting.item(0).text())
+        reminders.update_items(data, now)
+        self.assertEqual(len(reminders.active), 2)
+        reminders.check_one_wait([task])
+        callback = bridge.call.call_args.kwargs["callback"]
+        callback(dict(replied=True, draft_id=draft, mailbox="support"), None)
+        self.assertEqual(len(reminders.active), 2)
+        callback(dict(replied=True, draft_id=draft, mailbox="direction"), None)
+        reminders.update_items(data, now)
+        self.assertEqual(len(reminders.active), 1)
+        panel.refresh()
+        bridge.call.call_args.kwargs["callback"](data, None)
+        self.assertEqual(panel.wait_header.text(), "Waiting for reply (0)")
+        self.assertFalse(any("send" in c.args[0] for c in bridge.call.call_args_list))
+
     def _hover_view(self):
         self.app = QApplication.instance() or QApplication([])
         view = MailInboxView()

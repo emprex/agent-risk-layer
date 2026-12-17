@@ -82,7 +82,29 @@ export async function calendarList(pool,actor,input={}){
     // Keep the existing Calendar usable and report the missing projection.
     followupsAvailable=false;
   }
+  let waiting;
+  if(input.waiting_for_reply===true){
+    try{
+      waiting=(await pool.query(
+        `SELECT t.task_id AS id,t.title,t.due_at,t.notes,t.completed_at
+         FROM enkyron_calendar_tasks t
+         JOIN enkyron_mail_send_attempts s ON s.workspace_key=t.workspace_key
+           AND 'Saved draft ID: '||s.draft_id::text=split_part(t.notes,chr(10),5)
+           AND 'Mailbox: '||s.mailbox_key=split_part(t.notes,chr(10),4)
+         WHERE t.workspace_key=$1 AND t.completed_at IS NULL AND t.due_at IS NOT NULL
+           AND split_part(t.notes,chr(10),8)='Waiting for reply: v1'
+           AND s.outcome='accepted' AND EXISTS (SELECT 1 FROM enkyron_local_mail_access a
+               WHERE a.workspace_key=t.workspace_key AND a.mailbox_key=s.mailbox_key
+                 AND a.role='organization_owner_l5' AND a.can_read)
+         ORDER BY t.due_at,t.task_id LIMIT 301`,[key])).rows;
+    }catch{
+      // The optional Mail view must never prevent ordinary Calendar reminders.
+      waiting=null;
+    }
+  }
   return {
+    ...(waiting?{waiting:waiting.slice(0,300),waiting_more:waiting.length>300}:{}),
+    ...(waiting===null?{waiting_unavailable:true}:{}),
     events:events.rows,tasks:tasks.rows,
     company_followups:followups.rows.slice(0,200),
     company_followups_more:followups.rows.length>200,
@@ -121,6 +143,25 @@ export async function calendarCreateTask(pool,actor,input){
   const client=await pool.connect();
   try{
     await client.query('BEGIN');
+    const lines=notes.split('\n');
+    if(lines[7]==='Waiting for reply: v1'&&lines[0]==='Source: ENKYRON saved sent message'){
+      const draft=lines[4].slice('Saved draft ID: '.length);
+      if(!due||!UUID.test(draft)||lines[4]!=='Saved draft ID: '+draft)
+        throw Error('Invalid reply reminder');
+      const sent=await client.query(
+        `SELECT s.id FROM enkyron_mail_send_attempts s
+         WHERE s.workspace_key=$1 AND s.draft_id=$2 AND s.outcome='accepted'
+         AND 'Mailbox: '||s.mailbox_key=$3 AND EXISTS (SELECT 1 FROM enkyron_local_mail_access a
+           WHERE a.workspace_key=s.workspace_key AND a.mailbox_key=s.mailbox_key
+             AND a.role='organization_owner_l5' AND a.can_read) FOR UPDATE`,
+        [key,draft,lines[3]]);
+      if(!sent.rows.length)throw Error('Saved sent message unavailable');
+      const prior=await client.query(
+        `SELECT task_id FROM enkyron_calendar_tasks WHERE workspace_key=$1 AND completed_at IS NULL
+         AND split_part(notes,chr(10),5)=$2 AND split_part(notes,chr(10),8)='Waiting for reply: v1'`,
+        [key,lines[4]]);
+      if(prior.rows.length)throw Error('Already waiting for this reply. Edit the existing task in My Day.');
+    }
     await client.query(
       'INSERT INTO enkyron_calendar_tasks(workspace_key,task_id,title,due_at,notes) '+
       'VALUES($1,$2,$3,$4,$5)',[key,id,title,due,notes]

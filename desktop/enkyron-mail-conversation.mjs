@@ -222,7 +222,7 @@ async function inboxConversation(pool,actor,input){
     return base;
   }
 }
-async function sentConversation(pool,actor,input){
+async function sentConversation(pool,actor,input,getToken){
   const key=owner(actor);
   const draftId=uuid(input.draft_id);
 
@@ -243,6 +243,32 @@ async function sentConversation(pool,actor,input){
   const account=mailbox(row.mailbox_key);
   await permission(pool,key,account);
   const correspondent=address(row.recipient_email);
+  if(input.check_reply===true){
+    if(!correspondent||!topic(row.subject)||account!==input.mailbox)return {replied:false};
+    const candidates=(await pool.query(
+      `SELECT message_id AS id,sender,recipients,subject,created_at FROM enkyron_mail_local_messages
+       WHERE workspace_key=$1 AND mailbox_key=$2
+         AND lower(regexp_replace(subject,'^(RE:[[:space:]]*)+','','i'))=$3
+       ORDER BY created_at DESC LIMIT 30`,[key,account,topic(row.subject)])).rows;
+    const peers=candidates.filter(m=>address(m.sender)===correspondent&&
+      Date.parse(m.created_at)>Date.parse(row.recorded_at)&&
+      Array.isArray(m.recipients)&&m.recipients.some(to=>address(to)===address(MAILBOXES.get(account))));
+    if(!peers.length)return {replied:false};
+    const token=await getToken();
+    const parent=await sentIdentity(token,row,account);
+    if(!parent)return {replied:false};
+    for(const m of peers.slice(0,2)){
+      if(!UUID.test(m.id))continue;
+      const raw=await get(token,'/emails/receiving/'+m.id);
+      if(Object.entries(raw?.headers??{}).some(([name,value])=>
+        name.toLowerCase()==='auto-submitted'&&String(value).trim().toLowerCase()!=='no'))continue;
+      if(raw?.id===m.id&&address(raw.from)===correspondent&&topic(raw.subject)===topic(row.subject)&&
+         Array.isArray(raw.to)&&raw.to.some(to=>address(to)===address(MAILBOXES.get(account)))&&
+         referencesFromHeaders(raw.headers).includes(parent))
+        return {replied:true,draft_id:draftId,mailbox:account};
+    }
+    return {replied:false};
+  }
   // A native reply may have an exact durable filing link even when the
   // conversation has returned to Inbox. Do not depend on subject guessing.
   try{
@@ -312,11 +338,11 @@ async function sentConversation(pool,actor,input){
   }
 }
 
-export async function mergedMailConversation(pool,actor,input){
+export async function mergedMailConversation(pool,actor,input,{getToken=credentials}={}){
   if(!input||typeof input!=='object'||Array.isArray(input))
     throw Error('Invalid conversation request');
   if(input.draft_id!==undefined)
-    return sentConversation(pool,actor,input);
+    return sentConversation(pool,actor,input,getToken);
   return inboxConversation(pool,actor,input);
 }
 
