@@ -139,3 +139,64 @@ test('scheduled submission binds UTC time and files, never starts an immediate f
   assert.equal(result.followup,undefined);
   assert.deepEqual(requests,[{...prepareProfessionalMailPayload(draft),scheduled_at:input.scheduled_at}]);
 });
+
+test('Scheduled intersects grants, rejects stale changes, verifies writes and never resends', async () => {
+  const {mailScheduled}=await import('../desktop/enkyron-mail-service.mjs');
+  const stamp=n=>new Date(Date.now()+n*3600000).toISOString();
+  const id='12345678-1234-4234-8234-123456789abc';
+  const row={draft_id:draft.id,provider_message_id:id,recipient_email:draft.recipient_email,
+    mailbox_key:'direction',subject:draft.subject};
+  const message={id,subject:row.subject,to:[row.recipient_email],
+    from:prepareProfessionalMailPayload(draft).from,last_event:'scheduled',scheduled_at:stamp(2)};
+  let write=true, lose=false;
+  const calls=[];
+  const pool={async query(sql,args){
+    assert.equal(args[0],'local:tester');
+    if(sql.includes('FROM enkyron_local_mail_access'))return {rows:[{role:'organization_owner_l5',
+      mailbox_key:'direction',can_read:true,can_send:write}]};
+    assert.deepEqual(args[1],['direction']);
+    assert.ok(sql.includes("s.outcome='accepted'"));
+    return {rows:[row]};
+  }};
+  const run=input=>mailScheduled(pool,'tester',input,{
+    credentialsLoader:async()=>({mailboxes:{direction:true},credentialProvider:async()=>'test'}),
+    fetchImpl:async(url,options)=>{
+      const method=options.method;
+      calls.push(method);
+      assert.equal(options.redirect,'error');
+      const result=data=>({ok:true,json:async()=>data});
+      if(url.includes('?limit='))return result({has_more:false,data:[message,{...message,id:draft.id}]});
+      assert.equal(url,'https://api.resend.com/emails/'+id+(method==='POST'?'/cancel':''));
+      if(method==='GET')return result({...message});
+      if(method==='PATCH')message.scheduled_at=JSON.parse(options.body).scheduled_at;
+      if(method==='POST')message.last_event='canceled';
+      if(lose)throw Error('lost acknowledgement');
+      return result({id});
+    }});
+  const list=()=>run({action:'list',mailbox:'all'});
+  const page=await list();
+  assert.equal(page.items.length,1);
+  assert.equal(page.items[0].draft_id,draft.id);
+  const change={action:'reschedule',mailbox:'direction',draft_id:draft.id,confirmed:true,
+    expected_at:message.scheduled_at,scheduled_at:stamp(4)};
+  await assert.rejects(run({...change,confirmed:false}),/Review/);
+  write=false;
+  assert.equal((await list()).items[0].can_manage,false);
+  await assert.rejects(run(change),/permission/);
+  write=true;
+  await assert.rejects(run({...change,expected_at:stamp(3)}),/changed/);
+  assert.ok(calls.every(m=>m==='GET'));
+  assert.deepEqual(await run(change),{verified:true});
+  assert.deepEqual(calls.slice(-3),['GET','PATCH','GET']);
+  assert.equal(message.scheduled_at,change.scheduled_at);
+  await assert.rejects(run(change),/changed/);
+  const cancel={action:'cancel',mailbox:'direction',draft_id:draft.id,expected_at:message.scheduled_at,confirmed:true};
+  assert.deepEqual(await run(cancel),{verified:true});
+  assert.deepEqual(calls.slice(-3),['GET','POST','GET']);
+  assert.equal((await list()).items.length,0);
+  await assert.rejects(run(cancel),/changed/);
+  message.last_event='scheduled';
+  lose=true;
+  assert.deepEqual(await run(cancel),{verified:false});
+  assert.equal(calls.filter(m=>m==='POST').length,2);
+});

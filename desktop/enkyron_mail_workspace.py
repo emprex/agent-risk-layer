@@ -218,6 +218,7 @@ def _folder_icon(key):
     paths = {
         "inbox": [[(2,10),(5,3),(15,3),(18,10),(18,16),(2,16),(2,10),(7,10),(8,12),(12,12),(13,10),(18,10)]],
         "sent": [[(2,8),(18,2),(13,18),(9,11),(2,8)],[(9,11),(18,2)]],
+        "scheduled": [[(6,2),(14,2),(18,6),(18,14),(14,18),(6,18),(2,14),(2,6),(6,2)],[(10,5),(10,10),(14,12)]],
         "drafts": [[(3,13),(13,3),(17,7),(7,17),(2,18),(3,13)],[(11,5),(15,9)]],
         "archive": [[(2,3),(18,3),(18,7),(2,7),(2,3)],[(4,7),(4,17),(16,17),(16,7)],[(8,11),(12,11)]],
         "spam": [[(10,2),(19,17),(1,17),(10,2)],[(10,7),(10,11)],[(10,13),(10,14)]],
@@ -640,7 +641,7 @@ class MailFolderTree(QTreeWidget):
             return None
         destination = item.data(0, Qt.ItemDataRole.UserRole)
         if (not isinstance(destination, str)
-                or destination in ("sent", "drafts", "hidden")
+                or destination in ("sent", "drafts", "scheduled", "hidden")
                 or destination == data["source"]):
             return None
         return data["mailbox"], data["thread_id"], destination
@@ -1859,6 +1860,7 @@ class MailInboxView(QWidget):
     taskFromMailRequested = Signal(str, str, str)
     taskFromSavedMailRequested = Signal(dict)
     waitForReplyRequested = Signal(dict, int)
+    scheduledRequested = Signal()
     localTicketLinkRequested = Signal(str, str)
     attachmentRequested = Signal(str, str)
     attachmentOpenRequested = Signal(str, str, str, str, int)
@@ -3555,7 +3557,13 @@ class MailInboxView(QWidget):
         selected = None
         favorites = self._favorites()
         self.pin_folder.setText("Remove from Favorites" if current in favorites else "Add to Favorites")
-        for folder in sorted(self.local_folders, key=lambda f: not isinstance(f, dict) or f.get("key") not in favorites):
+        # Virtual, never offered as a move or drop destination.
+        visible = list(self.local_folders)
+        for i, entry in enumerate(visible):
+            if isinstance(entry, dict) and entry.get("key") == "sent":
+                visible.insert(i + 1, {"key": "scheduled", "name": "Scheduled"})
+                break
+        for folder in sorted(visible, key=lambda f: not isinstance(f, dict) or f.get("key") not in favorites):
             if not isinstance(folder, dict):
                 continue
             key = folder.get("key")
@@ -3651,6 +3659,10 @@ class MailInboxView(QWidget):
     def activate_local_folder(self, folder):
         """Navigate with one folder tree, with no secondary Sent/Drafts pages."""
         if not self.local_mode or not isinstance(folder, str):
+            return
+        if folder == "scheduled":
+            self._restore_local_folder_selection()
+            self.scheduledRequested.emit()
             return
         keys = {f.get("key") for f in self.local_folders if isinstance(f, dict)}
         if folder not in keys:
@@ -4543,6 +4555,8 @@ class MailInboxView(QWidget):
             return "✓ Delivered", "#146846", "#dff5ea"
         if event in ("failed", "bounced", "suppressed", "complained"):
             return "× " + event.capitalize(), "#a42636", "#fce5e8"
+        if event in ("canceled", "cancelled"):
+            return "Cancelled", "#496479", "#edf3f7"
         if event in ("delivery_delayed", "scheduled"):
             return ("Delivery delayed" if event == "delivery_delayed" else "Scheduled"), "#86530b", "#fff1d6"
         if record.get("outcome") != "accepted":
@@ -4584,7 +4598,7 @@ class MailInboxView(QWidget):
                 continue
             if self.thread_list.currentItem() is item:
                 self._show_saved_task_action()
-                if record.get("_delivery_event") in ("failed", "bounced", "complained", "suppressed", "scheduled"):
+                if record.get("_delivery_event") in ("failed", "bounced", "complained", "suppressed", "scheduled", "canceled", "cancelled"):
                     self.respond_tools.setEnabled(False)
             recipient = str(record.get("recipient_email") or "Recipient not set")[:120]
             subject = str(record.get("subject") or "(No subject)")[:300]
@@ -4663,7 +4677,7 @@ class MailInboxView(QWidget):
         follow_up_ready = (
             kind == "sent" and isinstance(record, dict)
             and record.get("outcome") == "accepted"
-            and record.get("_delivery_event") not in ("failed", "bounced", "complained", "suppressed", "scheduled")
+            and record.get("_delivery_event") not in ("failed", "bounced", "complained", "suppressed", "scheduled", "canceled", "cancelled")
             and bool(record.get("draft_id"))
             and bool(record.get("recipient_email"))
             and record.get("mailbox_key") in self._mailboxes

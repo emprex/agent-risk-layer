@@ -300,3 +300,53 @@ class OutreachSignature(unittest.TestCase):
         self.assertEqual(final.args[0], "mail-send-draft")
         self.assertEqual(final.kwargs["payload"]["scheduled_at"], stamp)
         self.assertEqual(final.kwargs["payload"]["confirmation_sha256"], "a"*64)
+
+    def test_scheduled_folder_requires_explicit_confirmation(self):
+        from unittest.mock import Mock
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QTableWidget, QMessageBox, QPushButton
+        from desktop.enkyron import GuardedCompanyWindow
+        from desktop.enkyron_mail_workspace import MailInboxView
+        window = EnkyronWindow.__new__(EnkyronWindow)
+        QMainWindow.__init__(window)
+        self.addCleanup(window.deleteLater)
+        view = window.mail_inbox = MailInboxView()
+        self.addCleanup(view.close)
+        view.set_local_mode()
+        view.set_owner_mailboxes(dict(mailboxes=[dict(key=k,address=k+'@example.org') for k in ('direction','support')]))
+        window.bridge = Mock()
+        view.scheduledRequested.connect(window.open_scheduled_mail)
+        row = dict(draft_id="33333333-3333-4333-8333-333333333333", mailbox="direction",
+                   subject="Example", recipient="test@example.org", can_manage=True,
+                   scheduled_at="2030-06-01T09:00:00.000Z")
+        def show(dialog):
+            dialog.show()
+            self.app.processEvents()
+            initial = window.bridge.call.call_args
+            self.assertEqual(initial.args[0], "mail-scheduled")
+            self.assertEqual(initial.kwargs["payload"]["action"], "list")
+            initial.kwargs["callback"](dict(items=[row], after=None), None)
+            table = dialog.findChild(QTableWidget)
+            self.assertIn("10:00 BST", table.item(0, 0).text())
+            table.selectRow(0)
+            buttons = {b.text():b for b in dialog.findChildren(QPushButton)}
+            with patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.No):
+                buttons["Cancel delivery…"].click()
+            window.bridge.call.assert_called_once()
+            with patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Yes):
+                buttons["Cancel delivery…"].click()
+            command = window.bridge.call.call_args.kwargs
+            self.assertEqual(command["payload"]["expected_at"], row["scheduled_at"])
+            self.assertEqual(command["payload"]["action"], "cancel")
+            self.assertFalse(buttons["Reschedule…"].isEnabled())
+            command["callback"](dict(verified=True), None)
+            self.assertEqual(window.bridge.call.call_args.kwargs["payload"]["action"], "list")
+            return 0
+        tree = view.folder_tree
+        entry = next(tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
+                     if tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole) == "scheduled")
+        with patch.object(GuardedCompanyWindow, "exec", show):
+            view.select_local_folder(entry, 0)
+        self.assertEqual(window.bridge.call.call_count, 3)
+        self.assertEqual(view.selected_folder, "inbox")
+        self.assertNotIn("scheduled", [r["key"] for r in view.local_folders])

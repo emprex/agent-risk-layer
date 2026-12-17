@@ -2009,6 +2009,7 @@ class EnkyronWindow(QMainWindow):
         )
         self.mail_inbox.refreshRequested.connect(self.sync_local_mail)
         self.mail_inbox.mailboxChanged.connect(self.load_local_mail)
+        self.mail_inbox.scheduledRequested.connect(self.open_scheduled_mail)
         self.mail_inbox.folderChanged.connect(
             lambda _folder: self.load_local_mail(self.mail_inbox.selected_mailbox)
         )
@@ -6075,7 +6076,7 @@ class EnkyronWindow(QMainWindow):
                      if isinstance(data, dict) else "unknown")
             if event not in ("delivered", "bounced", "failed",
                              "suppressed", "complained", "sent", "queued",
-                             "opened", "clicked", "delivery_delayed", "scheduled", "unknown"):
+                             "opened", "clicked", "delivery_delayed", "scheduled", "canceled", "cancelled", "unknown"):
                 event = "unknown"
             item = self.mail_sent_table.item(row, 3)
             if item:
@@ -6632,7 +6633,7 @@ class EnkyronWindow(QMainWindow):
             return
         sent = self.mail_sent_items[index]
         if (not isinstance(sent, dict) or sent.get("outcome") != "accepted"
-                or sent.get("_delivery_event") in ("failed", "bounced", "complained", "suppressed", "scheduled")):
+                or sent.get("_delivery_event") in ("failed", "bounced", "complained", "suppressed", "scheduled", "canceled", "cancelled")):
             return
         mailbox = sent.get("mailbox_key")
         recipient = str(sent.get("recipient_email") or "").strip()
@@ -6669,7 +6670,7 @@ class EnkyronWindow(QMainWindow):
                 or not 0 <= index < len(self.mail_sent_items)):
             return
         sent = self.mail_sent_items[index]
-        if (sent.get("_delivery_event") in ("failed", "bounced", "complained", "suppressed", "scheduled")
+        if (sent.get("_delivery_event") in ("failed", "bounced", "complained", "suppressed", "scheduled", "canceled", "cancelled")
                 or sent.get("draft_id") != ctx["draft_id"]
                 or sent.get("recipient_email") != ctx["recipient"]
                 or sent.get("mailbox_key") != ctx["mailbox"]):
@@ -21278,11 +21279,164 @@ class EnkyronWindow(QMainWindow):
             raise ValueError("Choose a time between two minutes and 30 days ahead.")
         return instant.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
+    def open_scheduled_mail(self):
+        """Virtual folder, independent of the current conversation and draft."""
+        account = self.mail_inbox.selected_mailbox
+        if account not in ("direction", "support", "all"):
+            return
+        dialog = GuardedCompanyWindow(self)
+        dialog.setWindowTitle("ENKYRON · Scheduled")
+        dialog.resize(930, 480)
+        layout = QVBoxLayout(dialog)
+        status = QLabel()
+        status.setWordWrap(True)
+        status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(status)
+        table = QTableWidget(0, 4)
+        table.setHorizontalHeaderLabels(["London time", "Mailbox", "To", "Subject"])
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.verticalHeader().hide()
+        table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        table.setColumnWidth(0, 214)
+        table.setColumnWidth(2, 245)
+        layout.addWidget(table)
+        tools = QHBoxLayout()
+        refresh, more = QPushButton("Refresh"), QPushButton("Load older…")
+        change, cancel = QPushButton("Reschedule…"), QPushButton("Cancel delivery…")
+        close = QPushButton("Close")
+        for button in (refresh, more, change, cancel, close):
+            button.setAutoDefault(False)
+            tools.addWidget(button)
+            if button is more:
+                tools.addStretch()
+        layout.addLayout(tools)
+        records = {}
+        state = {"busy": False, "writing": False, "after": None, "closed": False, "changed": False}
+        dialog.close_guard = lambda: not state["writing"]
+
+        def selected():
+            item = table.item(table.currentRow(), 0)
+            return records.get(item.data(Qt.ItemDataRole.UserRole)) if item else None
+
+        def controls():
+            enabled = not state["busy"]
+            allowed = enabled and bool((selected() or {}).get("can_manage"))
+            change.setEnabled(allowed)
+            cancel.setEnabled(allowed)
+            refresh.setEnabled(enabled)
+            more.setVisible(bool(state["after"]))
+            more.setEnabled(enabled)
+            close.setEnabled(not state["writing"])
+            table.setEnabled(enabled)
+
+        def load(after=None, notice=""):
+            if state["closed"] or state["busy"]:
+                return
+            state["busy"] = True
+            if not after:
+                state["after"] = None
+                records.clear()
+                table.setRowCount(0)
+            controls()
+            status.setText(notice + "Checking scheduled deliveries with Resend…")
+            def loaded(result, error):
+                if state["closed"] or not dialog.isVisible():
+                    return
+                state["busy"] = False
+                if error or not isinstance(result, dict) or not isinstance(result.get("items"), list):
+                    status.setText(notice + "Schedule unavailable. Refresh to check again.")
+                    controls()
+                    return
+                state["after"] = result.get("after")
+                for row in result["items"]:
+                    records[row["draft_id"]] = row
+                table.setRowCount(0)
+                for row in sorted(records.values(), key=lambda r: r["scheduled_at"]):
+                    n = table.rowCount()
+                    table.insertRow(n)
+                    for col, value in enumerate((self.schedule_label(row["scheduled_at"]),
+                                                 row["mailbox"], row["recipient"], row["subject"])):
+                        item = QTableWidgetItem(value)
+                        item.setData(Qt.ItemDataRole.UserRole, row["draft_id"])
+                        table.setItem(n, col, item)
+                table.setCurrentCell(-1, -1)
+                status.setText(notice + f"{len(records)} scheduled · {account} · London time" +
+                               (" · More history available. Load older to check earlier submissions."
+                                if state["after"] else ""))
+                controls()
+            payload = {"action": "list", "mailbox": account}
+            if after:
+                payload["after"] = after
+            self.bridge.call("mail-scheduled", payload=payload, callback=loaded)
+
+        def modify(action):
+            row = selected()
+            if state["busy"] or not row or not row["can_manage"]:
+                return
+            payload = {"action": action, "mailbox": row["mailbox"], "draft_id": row["draft_id"],
+                       "expected_at": row["scheduled_at"], "confirmed": True}
+            summary = ("Mailbox: " + row["mailbox"] + "\nTo: " + row["recipient"] +
+                       "\nSubject: " + row["subject"] + "\nScheduled: " + self.schedule_label(row["scheduled_at"]))
+            title = "Cancel scheduled delivery?"
+            if action == "reschedule":
+                stamp = self.pick_mail_schedule(dialog, row["scheduled_at"])
+                if not stamp or stamp == row["scheduled_at"]:
+                    return
+                payload["scheduled_at"] = stamp
+                title = "Change delivery time?"
+                summary += "\nNew time: " + self.schedule_label(stamp)
+            box = QMessageBox(dialog)
+            box.setTextFormat(Qt.TextFormat.PlainText)
+            box.setWindowTitle(title)
+            box.setText(title + "\n\n" + summary)
+            box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            box.setDefaultButton(QMessageBox.StandardButton.No)
+            if box.exec() != QMessageBox.StandardButton.Yes:
+                return
+            state.update(busy=True, writing=True)
+            controls()
+            status.setText("Verifying the current schedule with Resend…")
+            def completed(result, error):
+                if state["closed"]:
+                    return
+                state.update(busy=False, writing=False, changed=True)
+                if error or not isinstance(result, dict) or result.get("verified") is not True:
+                    records.clear()
+                    table.setRowCount(0)
+                    state["after"] = None
+                    status.setText("Change unverified. Refresh and check Resend before any further action. No automatic retry.")
+                    controls()
+                    return
+                load(notice="Delivery cancelled. " if action == "cancel" else "Delivery rescheduled. ")
+            self.bridge.call("mail-scheduled", payload=payload, callback=completed)
+
+        table.itemSelectionChanged.connect(controls)
+        refresh.clicked.connect(lambda: load())
+        more.clicked.connect(lambda: load(state["after"]))
+        change.clicked.connect(lambda: modify("reschedule"))
+        cancel.clicked.connect(lambda: modify("cancel"))
+        close.clicked.connect(dialog.reject)
+        controls()
+        QTimer.singleShot(0, load)
+        dialog.exec()
+        state["closed"] = True
+        dialog.deleteLater()
+        if (state["changed"] and self.mail_inbox.selected_folder == "sent"
+                and not self.mail_inbox.reply_editor.isVisible()):
+            self.load_mail_sent()
+
     def choose_mail_schedule(self):
         if not self.crm_mail_send.isEnabled() or not self.crm_mail_save.isEnabled():
             return
-        picker = QDialog(self.crm_draft_dialog)
-        picker.setWindowTitle("Send later")
+        stamp = self.pick_mail_schedule(self.crm_draft_dialog)
+        if stamp:
+            self.request_mail_send(scheduled_at=stamp)
+
+    def pick_mail_schedule(self, parent, current=None):
+        picker = QDialog(parent)
+        picker.setWindowTitle("Reschedule" if current else "Send later")
         layout = QFormLayout(picker)
         tomorrow = datetime.now(ZoneInfo("Europe/London")).date() + timedelta(days=1)
         day = QDateEdit(picker)
@@ -21292,6 +21446,10 @@ class EnkyronWindow(QMainWindow):
         clock = QTimeEdit(picker)
         clock.setDisplayFormat("HH:mm")
         clock.setTime(QTime(9, 0))
+        if current:
+            local = datetime.fromisoformat(current.replace("Z", "+00:00")).astimezone(ZoneInfo("Europe/London"))
+            day.setDate(QDate(local.year, local.month, local.day))
+            clock.setTime(QTime(local.hour, local.minute))
         layout.addRow("Date", day)
         layout.addRow("London time", clock)
         layout.addRow(QLabel("Choose a time 2 minutes to 30 days ahead.\n"
@@ -21308,8 +21466,8 @@ class EnkyronWindow(QMainWindow):
             except ValueError as error:
                 QMessageBox.warning(picker, "Schedule", str(error))
                 continue
-            self.request_mail_send(scheduled_at=stamp)
-            break
+            return stamp
+        return None
 
     def request_mail_send(self, *, scheduled_at=None):
         """Human-approved send of the exact saved draft revision."""
@@ -21466,7 +21624,7 @@ class EnkyronWindow(QMainWindow):
                          "Resend accepted the message. Delivery is not confirmed.")
             if result.get("scheduled_at"):
                 QMessageBox.information(self, "Scheduled with Resend",
-                    self.schedule_label(result["scheduled_at"]) + "\nDelivery pending. Manage this email in Resend.")
+                    self.schedule_label(result["scheduled_at"]) + "\nDelivery pending. Manage this email in Mail → Scheduled.")
                 return
             followup = result.get("followup")
             if draft_id and not (

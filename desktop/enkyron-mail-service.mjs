@@ -324,7 +324,7 @@ export async function mailCheckProviderStatus(pool,actor,draftId,{
   const event=typeof record.last_event==='string'
     ?record.last_event.slice(0,48):'unknown';
   const allowed=['sent','delivered','bounced','complained','opened',
-    'clicked','failed','suppressed','delivery_delayed','scheduled'];
+    'clicked','failed','suppressed','delivery_delayed','scheduled','canceled','cancelled'];
   return {verified:true,provider_message_id:row.provider_message_id,
     last_event:allowed.includes(event)?event:'unknown',
     note:'Provider status describes Resend tracking, not a confirmed human read.'};
@@ -720,4 +720,94 @@ export async function mailReplyDraft(pool,actor,input,{
        (followup.updated?'CRM seven-day follow-up updated.':
         'CRM follow-up not changed; review the linked opportunity.')
       :'Reply outcome uncertain. Do not resend without reviewing the provider.'};
+}
+
+// The virtual Scheduled folder intersects Resend metadata with accepted
+// workspace records. Provider identifiers for mutations come only from SQL.
+function pendingTime(email){
+  if(email?.last_event!=='scheduled'||typeof email.scheduled_at!=='string')return null;
+  const at=Date.parse(email.scheduled_at);
+  return at>Date.now()?new Date(at).toISOString():null;
+}
+function sameScheduledMessage(email,row){
+  const sender=String(email?.from||'').trim();
+  const address=sender.match(/<([^<>]+)>$/)?.[1]||sender;
+  return email?.id===row.provider_message_id&&email.subject===row.subject&&
+    address.toLowerCase()===MAILBOXES.get(row.mailbox_key)?.toLowerCase()&&
+    Array.isArray(email.to)&&email.to[0]?.toLowerCase()===row.recipient_email.toLowerCase();
+}
+
+export async function mailScheduled(pool,actor,input,{
+  fetchImpl=globalThis.fetch,credentialsLoader=loadPrivateResendConfig
+}={}){
+  const key=workspace(actor),change=input?.action!=='list';
+  if(!['list','cancel','reschedule'].includes(input?.action))
+    throw Error('Invalid schedule operation');
+  if(change){
+    if(input.confirmed!==true||typeof input.draft_id!=='string'||!UUID.test(input.draft_id)||!MAILBOXES.has(input.mailbox)
+        ||typeof input.expected_at!=='string'||!(Date.parse(input.expected_at)>Date.now()))
+      throw Error('Review the current scheduled email first');
+    if(input.action==='reschedule'){
+      if(!input.scheduled_at||input.scheduled_at===input.expected_at)throw Error('Choose a different delivery time');
+      validateSchedule(input.scheduled_at);
+    }else if(input.scheduled_at!==undefined)throw Error('Unexpected cancellation time');
+  }else if(input.after!==undefined&&(typeof input.after!=='string'||!UUID.test(input.after)))throw Error('Invalid schedule cursor');
+  const grants=(await mailAccess(pool,actor)).mailboxes.filter(m=>m.can_read&&
+    (!change||m.can_send)&&(input.mailbox==='all'||m.key===input.mailbox));
+  if(!grants.length)throw Error('Mailbox permission unavailable');
+  const cfg=await credentialsLoader(),token=await cfg.credentialProvider();
+  const accounts=grants.filter(m=>cfg.mailboxes?.[m.key]).map(m=>m.key);
+  if(!token||!accounts.length)throw Error('Resend access unavailable');
+  const signal=AbortSignal.timeout(12000);
+  async function request(path,method='GET',body){
+    const response=await fetchImpl('https://api.resend.com/emails'+path,{
+      method,redirect:'error',signal,
+      headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},
+      ...(body?{body:JSON.stringify(body)}:{})
+    });
+    if(!response.ok)throw Error('Schedule request unavailable');
+    return response.json();
+  }
+  const select=`SELECT s.draft_id,s.mailbox_key,s.provider_message_id,s.recipient_email,d.subject
+    FROM enkyron_mail_send_attempts s JOIN enkyron_crm_mail_drafts d
+    ON d.workspace_key=s.workspace_key AND d.id=s.draft_id
+    WHERE s.workspace_key=$1 AND s.mailbox_key=ANY($2::text[]) AND s.outcome='accepted' AND `;
+  if(!change){
+    const page=await request('?limit=100'+(input.after?'&after='+input.after:''));
+    if(!Array.isArray(page?.data)||page.data.length>100||typeof page.has_more!=='boolean')
+      throw Error('Incomplete schedule page');
+    const after=page.has_more?page.data.at(-1)?.id:null;
+    if(page.has_more&&(!UUID.test(after)||after===input.after))throw Error('Invalid next page');
+    const pending=new Map(page.data.filter(m=>pendingTime(m)&&UUID.test(m.id)).map(m=>[m.id,m]));
+    const rows=pending.size?(await pool.query(select+'s.provider_message_id::text=ANY($3::text[])',
+      [key,accounts,[...pending.keys()]])).rows:[];
+    const items=[];
+    for(const row of rows){
+      const email=pending.get(row.provider_message_id);
+      const scheduled_at=pendingTime(email);
+      if(!scheduled_at||!sameScheduledMessage(email,row))continue;
+      items.push({draft_id:row.draft_id,mailbox:row.mailbox_key,recipient:row.recipient_email,
+        subject:row.subject,scheduled_at,can_manage:grants.some(g=>g.key===row.mailbox_key&&g.can_send)});
+    }
+    return {items,after};
+  }
+  const rows=(await pool.query(select+'s.draft_id=$3',[key,accounts,input.draft_id])).rows;
+  const row=rows[0];
+  if(rows.length!==1||!UUID.test(row.provider_message_id)||row.mailbox_key!==input.mailbox)
+    throw Error('Scheduled message unavailable');
+  const path='/'+row.provider_message_id;
+  const current=await request(path);
+  if(!sameScheduledMessage(current,row)||pendingTime(current)!==input.expected_at)
+    throw Error('Scheduled message changed. Refresh before continuing.');
+  const cancel=input.action==='cancel';
+  if(!cancel)validateSchedule(input.scheduled_at);
+  // A lost response may follow a successful change. Never replay a write.
+  try{
+    const ack=cancel?await request(path+'/cancel','POST'):
+      await request(path,'PATCH',{scheduled_at:input.scheduled_at});
+    if(ack?.id!==row.provider_message_id)return {verified:false};
+    const fresh=await request(path);
+    return {verified:sameScheduledMessage(fresh,row)&&(cancel?
+      ['canceled','cancelled'].includes(fresh.last_event):pendingTime(fresh)===input.scheduled_at)};
+  }catch{return {verified:false};}
 }
