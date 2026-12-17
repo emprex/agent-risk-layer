@@ -2320,6 +2320,20 @@ class MailInboxView(QWidget):
         self.body.setReadOnly(True)
         self.body.setPlainText("")
         right_layout.addWidget(self.body, 1)
+        self.pdf_tools = QWidget()
+        pages = QHBoxLayout(self.pdf_tools)
+        pages.setContentsMargins(0, 0, 0, 0)
+        self.pdf_previous = QPushButton("Previous")
+        self.pdf_next = QPushButton("Next")
+        self.pdf_page = QLabel()
+        self.pdf_previous.clicked.connect(lambda: self._pdf_turn(-1))
+        self.pdf_next.clicked.connect(lambda: self._pdf_turn(1))
+        pages.addStretch()
+        pages.addWidget(self.pdf_previous)
+        pages.addWidget(self.pdf_page)
+        pages.addWidget(self.pdf_next)
+        pages.addStretch()
+        right_layout.addWidget(self.pdf_tools)
         self.attachment_image_scroll = QScrollArea()
         self.attachment_image_scroll.setWidgetResizable(True)
         self.attachment_image_label = QLabel()
@@ -2435,7 +2449,8 @@ class MailInboxView(QWidget):
         self.attachment_back_button = QPushButton("← Back to email")
         self.attachment_back_button.setObjectName("enkyronMailBackFromAttachment")
         self.attachment_back_button.clicked.connect(self._back_from_attachment)
-        self.attachment_back_button.hide()
+        self._attachment_previous = None
+        self._end_attachment()
         reply_toolbar.addWidget(self.attachment_back_button)
         reply_toolbar.addStretch()
         right_layout.addLayout(reply_toolbar)
@@ -4106,7 +4121,7 @@ class MailInboxView(QWidget):
         self.ticket_link_button.hide()
         self.followup_task_button.hide()
         self.attachment_button.hide()
-        self.attachment_back_button.hide()
+        self._end_attachment()
         self.attachment_image_label.clear()
         self.attachment_image_scroll.hide()
         self.body.show()
@@ -4631,7 +4646,7 @@ class MailInboxView(QWidget):
         self.provider_spam_warning.hide()
         self._attachment_snapshot = messages[:50]
         self._attachment_previous = None
-        self.attachment_back_button.hide()
+        self._end_attachment()
         self.attachment_image_label.clear()
         self.attachment_image_scroll.hide()
         self.body.show()
@@ -4930,7 +4945,7 @@ class MailInboxView(QWidget):
         self.ticket_link_button.hide()
         self.followup_task_button.hide()
         self.attachment_button.hide()
-        self.attachment_back_button.hide()
+        self._end_attachment()
         self.attachment_image_label.clear()
         self.attachment_image_scroll.hide()
         self.body.show()
@@ -5310,6 +5325,64 @@ class MailInboxView(QWidget):
             pass
         menu.exec(self.body.mapToGlobal(pos))
 
+    def _end_attachment(self):
+        self.attachment_back_button.hide()
+        self.attachment_request = None
+        self.pdf_tools.hide()
+        self._pdf_data = None
+
+    def show_attachment_pdf_inline(self, filename, raw):
+        """Rasterise one bounded page in memory. No links or system opener."""
+        self.pdf_tools.hide()
+        self._pdf_data = None
+        if (not isinstance(raw, bytes) or not raw.startswith(b"%PDF-")
+                or len(raw) > 10485760):
+            return self._pdf_failed(filename)
+        self._pdf_data = (filename, raw, 0)
+        return self._pdf_turn(0)
+
+    def _pdf_turn(self, delta):
+        if not self._pdf_data:
+            return False
+        filename, raw, index = self._pdf_data
+        page = index + delta
+        buf = QBuffer()
+        buf.setData(QByteArray(raw))
+        if not buf.open(QIODevice.OpenModeFlag.ReadOnly):
+            return self._pdf_failed(filename)
+        reader = QImageReader(buf, b"pdf")
+        reader.setAutoDetectImageFormat(False)
+        count = reader.imageCount()
+        if not 0 <= page < count or (page and not reader.jumpToImage(page)):
+            return self._pdf_failed(filename)
+        size = reader.size()
+        if size.isEmpty():
+            return self._pdf_failed(filename)
+        width = min(1800, max(480, self.attachment_image_scroll.width() - 28))
+        size.scale(width, 2600, Qt.AspectRatioMode.KeepAspectRatio)
+        if size.isEmpty():
+            return self._pdf_failed(filename)
+        reader.setScaledSize(size)
+        image = reader.read()
+        if image.isNull():
+            return self._pdf_failed(filename)
+        self._pdf_data = (filename, raw, page)
+        self.meta.setText("PDF · Read-only preview · Not scanned")
+        self.attachment_image_label.setPixmap(QPixmap.fromImage(image))
+        self.body.hide()
+        self.attachment_image_scroll.show()
+        self.attachment_image_scroll.verticalScrollBar().setValue(0)
+        self.pdf_previous.setEnabled(page > 0)
+        self.pdf_next.setEnabled(page + 1 < count)
+        self.pdf_page.setText(f"Page {page + 1} of {count}")
+        self.pdf_tools.show()
+        return True
+
+    def _pdf_failed(self, filename):
+        self.show_attachment_inline(filename,
+            "PDF preview unavailable. Go back to the email and choose Attachments → Save as…")
+        return False
+
     def show_attachment_image_inline(self, filename, raw):
         """Display PNG/JPEG in the existing reading pane."""
         if not isinstance(raw, bytes) or len(raw) > 10485760:
@@ -5345,7 +5418,8 @@ class MailInboxView(QWidget):
                 max_width, Qt.TransformationMode.SmoothTransformation
             )
 
-        if not self.attachment_back_button.isVisible():
+        if self._attachment_previous is None:
+            self._attachment_scroll = self.body.verticalScrollBar().value()
             self._attachment_previous = (
                 self.body.toHtml(),
                 self.subject.text(),
@@ -5353,7 +5427,7 @@ class MailInboxView(QWidget):
             )
 
         self.subject.setText(str(filename)[:240])
-        self.meta.setText("Image attachment · read-only preview")
+        self.meta.setText("Image · Read-only preview · Not scanned")
         self.attachment_image_label.setPixmap(
             QPixmap.fromImage(picture)
         )
@@ -5366,11 +5440,14 @@ class MailInboxView(QWidget):
         return True
 
     def show_attachment_inline(self, filename, text):
-        if not self.attachment_back_button.isVisible():
+        if self._attachment_previous is None:
+            self._attachment_scroll = self.body.verticalScrollBar().value()
             self._attachment_previous = (
                 self.body.toHtml(), self.subject.text(), self.meta.text())
         self.subject.setText(filename[:240])
-        self.meta.setText("Text attachment · read-only preview")
+        self.pdf_tools.hide()
+        self._pdf_data = None
+        self.meta.setText("Attachment · Read-only preview · Not scanned")
         self.attachment_image_scroll.hide()
         self.attachment_image_label.clear()
         self.body.show()
@@ -5387,13 +5464,14 @@ class MailInboxView(QWidget):
         if previous:
             html, subject, meta = previous
             self.body.setHtml(html)
+            self.body.verticalScrollBar().setValue(self._attachment_scroll)
             self.subject.setText(subject)
             self.meta.setText(meta)
         self._attachment_previous = None
         self.attachment_image_label.clear()
         self.attachment_image_scroll.hide()
         self.body.show()
-        self.attachment_back_button.hide()
+        self._end_attachment()
         self.attachment_button.setVisible(self.local_mode and any(
             isinstance(m, dict) and (m.get("attachment_count") or m.get("attachment_previews"))
             for m in self._attachment_snapshot))
@@ -5874,7 +5952,7 @@ class MailInboxView(QWidget):
                                      "<img" in str(m.get("html_inert") or "").lower())
             for m in messages[:50]))
         self._attachment_previous = None
-        self.attachment_back_button.hide()
+        self._end_attachment()
         self.attachment_image_label.clear()
         self.attachment_image_scroll.hide()
         self.body.show()

@@ -3316,15 +3316,15 @@ class EnkyronWindow(QMainWindow):
             callback=received)
 
     def save_mail_attachment_as(
-            self, mailbox, thread_id, message_id, filename, size):
+            self, mailbox, thread_id, message_id, filename, size, attachment_id=None):
         if str(filename).lower().endswith((".md", ".txt")):
             return self.save_mail_text_attachment_as(
-                mailbox, thread_id, message_id, filename, size)
+                mailbox, thread_id, message_id, filename, size, attachment_id)
         return self.save_mail_binary_attachment_as(
-            mailbox, thread_id, message_id, filename, size)
+            mailbox, thread_id, message_id, filename, size, attachment_id)
 
     def save_mail_binary_attachment_as(
-            self, mailbox, thread_id, message_id, filename, size):
+            self, mailbox, thread_id, message_id, filename, size, attachment_id=None):
         if (mailbox != self.mail_inbox.current_thread_mailbox
                 or thread_id != self.mail_inbox.current_thread_id
                 or not str(filename).lower().endswith(
@@ -3372,6 +3372,7 @@ class EnkyronWindow(QMainWindow):
                 r for r in rows
                 if isinstance(r, dict)
                 and r.get("message_id") == message_id
+                and (attachment_id is None or r.get("attachment_id") == attachment_id)
                 and r.get("filename") == filename
                 and str(r.get("size")) == str(size)
                 and r.get("state") in (
@@ -3385,8 +3386,14 @@ class EnkyronWindow(QMainWindow):
                 return
 
             def downloaded(result, failure):
+                if (mailbox != self.mail_inbox.current_thread_mailbox
+                        or thread_id != self.mail_inbox.current_thread_id):
+                    return
                 if (failure or not isinstance(result, dict)
                         or result.get("available") is not True
+                        or result.get("mailbox") != mailbox
+                        or result.get("thread_id") != thread_id
+                        or result.get("size") != size
                         or result.get("attachment_id") !=
                            matches[0].get("attachment_id")):
                     QMessageBox.warning(
@@ -3451,7 +3458,7 @@ class EnkyronWindow(QMainWindow):
         }, callback=ready)
 
     def save_mail_text_attachment_as(
-            self, mailbox, thread_id, message_id, filename, size):
+            self, mailbox, thread_id, message_id, filename, size, attachment_id=None):
         """Save a user-selected text attachment to a user-selected local path."""
         if (mailbox != self.mail_inbox.current_thread_mailbox
                 or thread_id != self.mail_inbox.current_thread_id
@@ -3508,6 +3515,7 @@ class EnkyronWindow(QMainWindow):
                 item for item in items
                 if isinstance(item, dict)
                 and item.get("message_id") == message_id
+                and (attachment_id is None or item.get("attachment_id") == attachment_id)
                 and item.get("filename") == filename
                 and str(item.get("size")) == str(size)
                 and item.get("state") in (
@@ -3525,6 +3533,9 @@ class EnkyronWindow(QMainWindow):
                     return
                 if (failure or not isinstance(result, dict)
                         or result.get("available") is not True
+                        or result.get("mailbox") != mailbox
+                        or result.get("thread_id") != thread_id
+                        or result.get("size") != size
                         or result.get("attachment_id") != ref.get("attachment_id")
                         or not isinstance(result.get("text"), str)):
                     QMessageBox.warning(
@@ -3631,15 +3642,18 @@ class EnkyronWindow(QMainWindow):
                 Path(path).unlink(missing_ok=True)
             return False
 
-    def open_mail_attachment_inline(self, mailbox, thread_id, message_id, filename, size):
+    def open_mail_attachment_inline(self, mailbox, thread_id, message_id, filename, size, attachment_id=None):
         """Single-click preview in the existing Mail reading pane."""
         if (mailbox != self.mail_inbox.current_thread_mailbox
                 or thread_id != self.mail_inbox.current_thread_id):
             return
+        request = object()
+        self.mail_inbox.attachment_request = request
         self.mail_inbox.show_attachment_inline(filename, "Loading attachment…")
 
         def options_loaded(data, error):
-            if (mailbox != self.mail_inbox.current_thread_mailbox
+            if (self.mail_inbox.attachment_request is not request
+                    or mailbox != self.mail_inbox.current_thread_mailbox
                     or thread_id != self.mail_inbox.current_thread_id):
                 return
             rows = data.get("items") if isinstance(data, dict) else None
@@ -3649,6 +3663,7 @@ class EnkyronWindow(QMainWindow):
                 return
             matches = [r for r in rows if isinstance(r, dict)
                        and r.get("message_id") == message_id
+                       and (attachment_id is None or r.get("attachment_id") == attachment_id)
                        and r.get("filename") == filename
                        and str(r.get("size")) == str(size)
                        and r.get("state") in (
@@ -3665,12 +3680,16 @@ class EnkyronWindow(QMainWindow):
                          else "mail-attachment-preview")
 
             def preview_loaded(result, failure):
-                if (mailbox != self.mail_inbox.current_thread_mailbox
+                if (self.mail_inbox.attachment_request is not request
+                        or mailbox != self.mail_inbox.current_thread_mailbox
                         or thread_id != self.mail_inbox.current_thread_id):
                     return
 
                 if (failure or not isinstance(result, dict)
                         or result.get("available") is not True
+                        or result.get("mailbox") != mailbox
+                        or result.get("thread_id") != thread_id
+                        or result.get("size") != size
                         or result.get("attachment_id") !=
                            ref.get("attachment_id")):
                     code = (
@@ -3711,17 +3730,7 @@ class EnkyronWindow(QMainWindow):
                     return
 
                 if filename.lower().endswith(".pdf"):
-                    if self._open_mail_pdf_with_system(filename, raw):
-                        self.mail_inbox.show_attachment_inline(
-                            filename,
-                            "PDF opened in the default Debian reader.\\n"
-                            "Use Back to email to return to the message."
-                        )
-                    else:
-                        self.mail_inbox.show_attachment_inline(
-                            filename,
-                            "Unable to open PDF in the default Debian reader."
-                        )
+                    self.mail_inbox.show_attachment_pdf_inline(filename, raw)
                 elif not self.mail_inbox.show_attachment_image_inline(
                         filename, raw):
                     self.mail_inbox.show_attachment_inline(
@@ -4267,28 +4276,25 @@ class EnkyronWindow(QMainWindow):
                 return
 
             items = data.get("items")
-            if (isinstance(items, list) and len(items) == 1
-                    and isinstance(items[0], dict)
-                    and str(items[0].get("filename") or "").lower()
-                    .endswith((".md", ".txt"))):
-                self.preview_mail_attachment_text(
-                    mailbox, thread_id, items[0])
+            if not isinstance(items, list) or not items:
+                QMessageBox.information(self, "Attachments", "No saved attachment references.")
                 return
 
             dialog = self.independent_work_window(
-                "ENKYRON · Received attachments · " + mailbox, (750, 380), (480, 300))
+                "ENKYRON · Received attachments · " + mailbox, (800, 400), (600, 300))
             layout=QVBoxLayout(dialog)
             label=QLabel(
-                "Retrieve a selected file into NEMORYTH quarantine. "
-                "Retrieved does NOT mean scanned or safe to open."
+                "Preview or save a selected file. Attachments have not been scanned. "
+                "Use quarantine for files you do not trust."
             )
             label.setWordWrap(True)
             layout.addWidget(label)
             choices=QListWidget()
-            for rec in data.get("items",[]):
+            for index, rec in enumerate(items, 1):
                 if not isinstance(rec,dict):
                     continue
-                item=QListWidgetItem("{} · {} bytes · {}".format(
+                item=QListWidgetItem("{}. {} · {} bytes · {}".format(
+                    index,
                     str(rec.get("filename") or "Unnamed file")[:160],
                     str(rec.get("size") or "unknown"),
                     str(rec.get("state") or "metadata_only")
@@ -4304,6 +4310,10 @@ class EnkyronWindow(QMainWindow):
             close.clicked.connect(dialog.reject)
             actions.addWidget(close)
             actions.addStretch()
+            preview = QPushButton("Preview")
+            export = QPushButton("Save as…")
+            actions.addWidget(preview)
+            actions.addWidget(export)
             save=QPushButton("Retrieve to quarantine")
             actions.addWidget(save)
             layout.addLayout(actions)
@@ -4313,8 +4323,51 @@ class EnkyronWindow(QMainWindow):
                 item=choices.currentItem()
                 return item.data(Qt.ItemDataRole.UserRole) if item else None
 
+            def reference(rec):
+                if not isinstance(rec, dict) or rec.get("state") not in (
+                        "metadata_only", "quarantined_unscanned"):
+                    return None
+                name = rec.get("filename")
+                mid, aid = rec.get("message_id"), rec.get("attachment_id")
+                if (not isinstance(name, str) or not isinstance(mid, str) or len(mid) != 36
+                        or not isinstance(aid, str) or not aid):
+                    return None
+                try:
+                    size = int(rec.get("size"))
+                except (ValueError, TypeError, OverflowError):
+                    return None
+                if ((name.lower().endswith((".txt", ".md")) and 0 <= size <= 1048576)
+                        or (name.lower().endswith((".pdf", ".png", ".jpg", ".jpeg"))
+                            and 4 <= size <= 10485760)):
+                    return mailbox, thread_id, mid, name, size, aid
+                return None
+
+            def use_file(open_preview):
+                args = reference(selected())
+                if busy["value"] or not args:
+                    return
+                if (mailbox != self.mail_inbox.current_thread_mailbox
+                        or thread_id != self.mail_inbox.current_thread_id):
+                    status.setText("Return to the original conversation first.")
+                    return
+                if open_preview:
+                    dialog.accept()
+                    self.open_mail_attachment_inline(*args)
+                else:
+                    self.save_mail_attachment_as(*args)
+
+            preview.clicked.connect(lambda: use_file(True))
+            export.clicked.connect(lambda: use_file(False))
+            choices.itemDoubleClicked.connect(lambda *_: use_file(True))
+
             def refresh():
                 rec=selected()
+                allowed = bool(reference(rec))
+                preview.setEnabled(allowed and not busy["value"])
+                export.setEnabled(allowed and not busy["value"])
+                if not busy["value"]:
+                    status.setText("Double-click to preview." if allowed else
+                        "Preview and Save as support text up to 1 MiB and PDF, PNG or JPEG up to 10 MiB.")
                 save.setEnabled(
                     not busy["value"] and isinstance(rec,dict)
                     and rec.get("state")=="metadata_only")
@@ -4382,60 +4435,6 @@ class EnkyronWindow(QMainWindow):
         self.bridge.call("mail-attachment-options",payload={
             "mailbox":mailbox,"thread_id":thread_id
         },callback=loaded)
-
-    def preview_mail_attachment_text(self, mailbox, thread_id, record):
-        """Open a small plain-text attachment directly from Resend."""
-        if (mailbox != self.mail_inbox.current_thread_mailbox
-                or thread_id != self.mail_inbox.current_thread_id):
-            return
-
-        dialog = self.independent_work_window(
-            "ENKYRON · Attachment · " + mailbox, (920, 650), (480, 300))
-        layout = QVBoxLayout(dialog)
-
-        title = QLabel(str(record.get("filename") or "Attachment")[:180])
-        title.setTextFormat(Qt.TextFormat.PlainText)
-        title.setWordWrap(True)
-        layout.addWidget(title)
-
-        body = QPlainTextEdit()
-        body.setReadOnly(True)
-        body.setPlainText("Opening attachment…")
-        layout.addWidget(body, 1)
-
-        close = QPushButton("Close")
-        close.clicked.connect(dialog.accept)
-        layout.addWidget(close)
-
-        def received(data, error):
-            if not dialog.isVisible():
-                return
-
-            if (error or not isinstance(data, dict)
-                    or data.get("available") is not True
-                    or data.get("mailbox") != mailbox
-                    or data.get("thread_id") != thread_id
-                    or data.get("attachment_id") != record.get("attachment_id")
-                    or not isinstance(data.get("text"), str)):
-                body.setPlainText(
-                    "Unable to open this attachment.\\n" + str(
-                        error or "Invalid attachment response"))
-                return
-
-            body.setPlainText(data["text"])
-
-        self.bridge.call(
-            "mail-attachment-preview",
-            payload={
-                "mailbox": mailbox,
-                "thread_id": thread_id,
-                "message_id": record.get("message_id"),
-                "attachment_id": record.get("attachment_id"),
-                "confirmed": True
-            },
-            callback=received
-        )
-        dialog.show()
 
     def open_mail_ticket_link(self, mailbox, thread_id):
         """Review and link one existing exact ticket; no automatic identity matching."""
