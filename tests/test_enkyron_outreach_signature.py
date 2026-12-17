@@ -250,3 +250,53 @@ class OutreachSignature(unittest.TestCase):
                                     body_text=call.kwargs["payload"]["body_text"])
         self.assertEqual(sum(run[2] == "png" for run in reopened.crm_mail_body.runs()), 1)
         self.assertFalse(reopened.crm_draft_dialog.autosave.isActive())
+
+    def test_schedule_london_boundaries(self):
+        from datetime import datetime, timezone
+        utc = EnkyronWindow.schedule_utc
+        now = datetime(2027, 3, 20, tzinfo=timezone.utc)
+        self.assertEqual(utc(datetime(2027, 3, 21, 9), now), "2027-03-21T09:00:00.000Z")
+        self.assertEqual(utc(datetime(2027, 3, 29, 9), now), "2027-03-29T08:00:00.000Z")
+        for date in [datetime(2027, 3, 28, 1, 30), datetime(2027, 10, 31, 1, 30)]:
+            with self.assertRaisesRegex(ValueError, "clock change"):
+                utc(date, now)
+        for date in [datetime(2027, 3, 19), datetime(2027, 4, 21)]:
+            with self.assertRaisesRegex(ValueError, "30 days"):
+                utc(date, now)
+
+    def test_schedule_requires_review_and_preserves_exact_time(self):
+        from unittest.mock import Mock
+        from PySide6.QtWidgets import QDialog, QPushButton
+        window = self.open_editor()
+        window.bridge = Mock()
+        window.mail_provider_ready = True
+        dialog = window.crm_draft_dialog
+        button = dialog.findChild(QPushButton, "enkyronMailSchedule")
+        with patch.object(QDialog, "exec", return_value=QDialog.DialogCode.Rejected):
+            button.click()
+            window.bridge.call.assert_not_called()
+        with patch.object(QDialog, "exec", return_value=QDialog.DialogCode.Accepted):
+            button.click()
+        call = window.bridge.call.call_args
+        self.assertEqual(call.args[0], "crm-mail-create")
+        saved = dict(id="33333333-3333-4333-8333-333333333333", revision=1)
+        call.kwargs["callback"](saved, None)
+        review = window.bridge.call.call_args
+        self.assertEqual(review.args[0], "mail-professional-review")
+        stamp = review.kwargs["payload"]["scheduled_at"]
+        self.assertIn("09:00", window.schedule_label(stamp))
+        data = dict(draft_id=saved["id"], revision=1, confirmation_sha256="a"*64,
+                    payload={"from":"sender@example.org", "to":["test@example.org"], "cc":[], "bcc":[],
+                             "text":"Example", "subject":"Example", "scheduled_at":stamp,
+                             "scheduled_files":[{"filename":"example.pdf"}]})
+        with patch.object(QDialog, "exec", return_value=QDialog.DialogCode.Rejected):
+            review.kwargs["callback"](data, None)
+        self.assertEqual(window.bridge.call.call_count, 2)
+        self.assertTrue(window.crm_mail_send.isEnabled())
+        window.request_mail_send(scheduled_at=stamp)
+        with patch.object(QDialog, "exec", return_value=QDialog.DialogCode.Accepted):
+            window.bridge.call.call_args.kwargs["callback"](data, None)
+        final = window.bridge.call.call_args
+        self.assertEqual(final.args[0], "mail-send-draft")
+        self.assertEqual(final.kwargs["payload"]["scheduled_at"], stamp)
+        self.assertEqual(final.kwargs["payload"]["confirmation_sha256"], "a"*64)

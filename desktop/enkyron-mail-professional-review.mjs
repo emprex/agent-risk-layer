@@ -1,6 +1,7 @@
 // M03-I: exact, read-only professional send review, local operator only.
 // No provider request or send attempt is made by this module.
-import {prepareProfessionalMailPayload,professionalPayloadFingerprint}
+import {outgoingAttachmentsForDraft} from './enkyron-mail-outgoing.mjs';
+import {prepareProfessionalMailPayload,professionalPayloadFingerprint,validateSchedule,scheduleDetails}
   from './enkyron-mail-professional-payload.mjs';
 import {OWNER_MAILBOXES} from './enkyron-owner-mail-access.mjs';
 
@@ -12,6 +13,7 @@ export function validateProfessionalReviewRequest(input){
       typeof input.draft_id!=='string'||!UUID.test(input.draft_id)||
       !Number.isSafeInteger(input.expected_revision)||input.expected_revision<1)
     throw new Error('CRM exact professional draft and revision required');
+  validateSchedule(input.scheduled_at);
   return {draftId:input.draft_id,revision:input.expected_revision};
 }
 
@@ -52,6 +54,10 @@ export async function reviewProfessionalSendDraft(pool,actor,input){
     const payload=prepareProfessionalMailPayload(row,input.styles);
     if(payload.from!==MAILBOXES.get(row.mailbox_key))
       throw new Error('CRM sender identity mismatch');
+    if(input.scheduled_at!==undefined){
+      payload.scheduled_at=input.scheduled_at;
+      payload.scheduled_files=scheduleDetails(await outgoingAttachmentsForDraft(draftId));
+    }
     const confirmation_sha256=professionalPayloadFingerprint(payload);
     await client.query('COMMIT');
     return {draft_id:draftId,revision,payload,confirmation_sha256,

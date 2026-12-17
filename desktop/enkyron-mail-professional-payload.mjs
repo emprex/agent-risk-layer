@@ -66,6 +66,10 @@ export function professionalPayloadFingerprint(payload){
 
   if (payload.html !== undefined) normalized.html = payload.html;
   if (payload.attachments !== undefined) normalized.attachments = payload.attachments;
+  if(payload.scheduled_at!==undefined){
+    normalized.scheduled_at=payload.scheduled_at;
+    normalized.scheduled_files=payload.scheduled_files;
+  }
   return createHash('sha256')
     .update(JSON.stringify(normalized))
     .digest('hex');
@@ -136,4 +140,18 @@ export function formatMailText(text, runs, attachments=[]) {
     end = b;
   }
   return html + plain(text.slice(end)) + '</div>';
+}
+
+// Only canonical UTC instants from the explicit scheduling review are accepted.
+export function validateSchedule(value,now=Date.now()){
+  if(value===undefined)return;
+  const at=typeof value==='string'?Date.parse(value):NaN;
+  if(!Number.isFinite(at)||new Date(at).toISOString()!==value||
+     at-now<60000||at-now>30*86400000)
+    throw Error('Choose a UTC delivery time from one minute to 30 days ahead');
+}
+
+export function scheduleDetails(files){
+  return files.map(({filename,content})=>({filename,
+    sha256:createHash('sha256').update(content,'base64').digest('hex')}));
 }

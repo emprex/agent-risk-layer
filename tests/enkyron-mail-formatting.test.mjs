@@ -107,3 +107,35 @@ test('mock thread transport delivers the same inline PNG and plain fallback as t
     confirmation_sha256:review.confirmation_sha256},options);
   assert.deepEqual(requests,[review.provider_request]);
 });
+
+test('scheduled submission binds UTC time and files, never starts an immediate follow-up', async () => {
+  const client = {release(){}, async query(sql) {
+    if (sql.includes('FROM enkyron_crm_mail_drafts')) return {rows:[draft]};
+    if (sql.includes('SELECT can_send')) return {rows:[{can_send:true}]};
+    return {rows:[]};
+  }};
+  const pool = {connect:async()=>client, query:client.query};
+  const stamp = mins => new Date(Date.now()+mins*60000).toISOString();
+  const input = {draft_id:draft.id,expected_revision:2,scheduled_at:stamp(60)};
+  for(const bad of [null,'tomorrow','',stamp(-1),stamp(31*1440)])
+    await assert.rejects(reviewProfessionalSendDraft(pool,'tester',{...input,scheduled_at:bad}),/UTC delivery/);
+  const review = await reviewProfessionalSendDraft(pool,'tester',input);
+  const {professionalPayloadFingerprint} = await import('../desktop/enkyron-mail-professional-payload.mjs');
+  assert.notEqual(review.confirmation_sha256,professionalPayloadFingerprint({...review.payload,
+    scheduled_files:[{filename:'extra.pdf',sha256:'0'.repeat(64)}]}));
+  const requests=[];
+  const options = {
+    credentialsLoader:async()=>({mailboxes:{direction:true},credentialProvider:async()=>'mock'}),
+    fetchImpl:async(_,init)=>{requests.push(JSON.parse(init.body));return {ok:true,json:async()=>({id:draft.id})};}
+  };
+  const send = fields => mailSendDraft(pool,'tester',{...input,confirmed:true,recipient_verified:true,
+    confirmation_sha256:review.confirmation_sha256,...fields},options);
+  await assert.rejects(send({confirmation_sha256:null}),/exact review/);
+  await assert.rejects(send({scheduled_at:stamp(120)}),/reviewed content/);
+  await assert.rejects(send({scheduled_at:undefined}),/reviewed content/);
+  assert.equal(requests.length,0);
+  const result = await send({});
+  assert.equal(result.scheduled_at,input.scheduled_at);
+  assert.equal(result.followup,undefined);
+  assert.deepEqual(requests,[{...prepareProfessionalMailPayload(draft),scheduled_at:input.scheduled_at}]);
+});

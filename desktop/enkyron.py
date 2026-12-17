@@ -16,13 +16,13 @@ from decimal import Decimal, InvalidOperation
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QProcess, QTimer, Qt, QSize, QUrl, QSaveFile, QIODevice, QSettings
+from PySide6.QtCore import QDate, QTime, QProcess, QTimer, Qt, QSize, QUrl, QSaveFile, QIODevice, QSettings
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QFileDialog,
     QInputDialog,
-    QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QSpinBox, QDateEdit, QTabWidget,
+    QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QSpinBox, QDateEdit, QTimeEdit, QTabWidget,
     QTableWidget, QTableWidgetItem, QAbstractItemView, QHeaderView, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -20262,6 +20262,11 @@ class EnkyronWindow(QMainWindow):
         self.crm_mail_save.clicked.connect(lambda: self.save_mail_draft())
         self.crm_mail_save.setVisible(not read_only)
         buttons.addWidget(self.crm_mail_save)
+        if not read_only and not draft.get("_m03_reply_copy_only"):
+            schedule = QPushButton("Send later…")
+            schedule.setObjectName("enkyronMailSchedule")
+            schedule.clicked.connect(self.choose_mail_schedule)
+            buttons.addWidget(schedule)
         self.crm_mail_send = QPushButton("Send email…")
         self.crm_mail_send.setObjectName("enkyronMailSend")
         self.crm_mail_send.setVisible(not read_only)
@@ -20873,7 +20878,7 @@ class EnkyronWindow(QMainWindow):
             return
         self.save_mail_draft(automatic=True)
 
-    def save_mail_draft(self, send_after=False, *, automatic=False):
+    def save_mail_draft(self, send_after=False, *, automatic=False, scheduled_at=None):
         dialog = self.crm_draft_dialog
         if not dialog or not dialog.isVisible() or not self.crm_draft_context:
             return
@@ -20906,7 +20911,7 @@ class EnkyronWindow(QMainWindow):
             self.crm_mail_send.setEnabled(True)
             warn(dialog, "Formatting limit", "Check missing images or reduce formatting (4 images, 300 styles).")
             return
-        professional = self._m03_professional_editor(groups) or (send_after and bool(styles))
+        professional = self._m03_professional_editor(groups) or (send_after and (bool(styles) or scheduled_at is not None))
         if professional and not groups["to_recipients"]:
             warn(
                 dialog, "Recipient missing",
@@ -21034,7 +21039,8 @@ class EnkyronWindow(QMainWindow):
                 })
                 if professional:
                     context["m03_professional_loaded"] = True
-                    self._m03_review_professional_mail(data["id"],data["revision"])
+                    self._m03_review_professional_mail(data["id"],data["revision"],
+                        **({"scheduled_at": scheduled_at} if scheduled_at else {}))
                 else:
                     self.submit_mail_send(data["id"],data["revision"])
                 return
@@ -21061,7 +21067,7 @@ class EnkyronWindow(QMainWindow):
         else:
             self.bridge.call(command, payload=payload, callback=received)
 
-    def _m03_review_professional_mail(self, draft_id, revision):
+    def _m03_review_professional_mail(self, draft_id, revision, *, scheduled_at=None):
         """Review exactly the saved DB revision, never an editable UI approximation."""
         dialog = self.crm_draft_dialog
         if not dialog or not dialog.isVisible():
@@ -21084,6 +21090,7 @@ class EnkyronWindow(QMainWindow):
             sha = data.get("confirmation_sha256") if isinstance(data, dict) else None
             valid = (
                 not error and isinstance(payload, dict)
+                and payload.get("scheduled_at") == scheduled_at
                 and data.get("draft_id") == draft_id
                 and data.get("revision") == revision
                 and isinstance(sha, str)
@@ -21106,9 +21113,18 @@ class EnkyronWindow(QMainWindow):
             review.resize(770, 600)
             layout = QVBoxLayout(review)
             layout.addWidget(QLabel(
+                "Check recipients, BCC, attachments and delivery time before scheduling."
+                if scheduled_at else
                 "Verify every recipient, especially hidden BCC, and the FULL body. "
                 "SEND transmits this exact saved revision."
             ))
+            if scheduled_at:
+                review.setWindowTitle("Review scheduled email")
+                details = QLabel("Schedule for " + self.schedule_label(scheduled_at)
+                    + "\nAttachments: " + (", ".join(f["filename"] for f in payload["scheduled_files"]) or "None"))
+                details.setTextFormat(Qt.TextFormat.PlainText)
+                details.setWordWrap(True)
+                layout.addWidget(details)
             rendered = QPlainTextEdit(review)
             rendered.setReadOnly(True)
             rendered.setPlainText(
@@ -21142,6 +21158,9 @@ class EnkyronWindow(QMainWindow):
             buttons = QHBoxLayout()
             cancel = QPushButton("Cancel — do not send", review)
             approve = QPushButton("SEND THIS EXACT EMAIL", review)
+            if scheduled_at:
+                cancel.setText("Cancel")
+                approve.setText("Schedule email")
             approve.setAutoDefault(False)
             approve.setDefault(False)
             buttons.addWidget(cancel)
@@ -21153,14 +21172,21 @@ class EnkyronWindow(QMainWindow):
             if review.exec() != QDialog.DialogCode.Accepted:
                 lock_editor(False)
                 return
-            self.submit_mail_send(draft_id, revision, confirmation_sha256=sha)
+            if (scheduled_at and datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
+                    < datetime.now(timezone.utc) + timedelta(minutes=1)):
+                lock_editor(False)
+                QMessageBox.warning(dialog, "Time expired", "Choose a later time. Nothing was submitted.")
+                return
+            self.submit_mail_send(draft_id, revision, confirmation_sha256=sha,
+                                  **({"scheduled_at": scheduled_at} if scheduled_at else {}))
 
         self.bridge.call("mail-professional-review", payload={
+            **({"scheduled_at": scheduled_at} if scheduled_at else {}),
             **({"styles": self.crm_mail_body.saved_runs} if self.crm_mail_body.saved_runs else {}),
             "draft_id": draft_id, "expected_revision": revision,
         }, callback=received)
 
-    def refresh_mail_send_readiness(self, dialog, mailbox):
+    def refresh_mail_send_readiness(self, dialog, mailbox, *, scheduled_at=None):
         """Check actual local configuration when the Mail page has not loaded."""
         if getattr(dialog, "_mail_send_status_pending", False):
             return
@@ -21212,11 +21238,60 @@ class EnkyronWindow(QMainWindow):
             # backend independently rechecks permission, config and exact draft.
             # Do not mark the Mail page loaded or start inbox polling here.
             self.mail_provider_ready = True
-            self.request_mail_send()
+            self.request_mail_send(scheduled_at=scheduled_at)
 
         self.bridge.call("mail-status", callback=received)
 
-    def request_mail_send(self):
+    @staticmethod
+    def schedule_label(stamp):
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(
+            ZoneInfo("Europe/London")).strftime("%a %d %b %Y, %H:%M %Z (London)")
+
+    @staticmethod
+    def schedule_utc(wall, now):
+        zone = ZoneInfo("Europe/London")
+        first = wall.replace(tzinfo=zone, fold=0)
+        if first.utcoffset() != first.replace(fold=1).utcoffset():
+            raise ValueError("Choose a time outside the London clock change.")
+        instant = first.astimezone(timezone.utc)
+        if not timedelta(minutes=2) <= instant - now <= timedelta(days=30):
+            raise ValueError("Choose a time between two minutes and 30 days ahead.")
+        return instant.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    def choose_mail_schedule(self):
+        if not self.crm_mail_send.isEnabled() or not self.crm_mail_save.isEnabled():
+            return
+        picker = QDialog(self.crm_draft_dialog)
+        picker.setWindowTitle("Send later")
+        layout = QFormLayout(picker)
+        tomorrow = datetime.now(ZoneInfo("Europe/London")).date() + timedelta(days=1)
+        day = QDateEdit(picker)
+        day.setCalendarPopup(True)
+        day.setDisplayFormat("ddd dd MMM yyyy")
+        day.setDate(QDate(tomorrow.year, tomorrow.month, tomorrow.day))
+        clock = QTimeEdit(picker)
+        clock.setDisplayFormat("HH:mm")
+        clock.setTime(QTime(9, 0))
+        layout.addRow("Date", day)
+        layout.addRow("London time", clock)
+        layout.addRow(QLabel("Choose a time 2 minutes to 30 days ahead.\n"
+                             "Resend handles delivery even if ENKYRON is closed."))
+        cancel = QPushButton("Cancel")
+        proceed = QPushButton("Review schedule…")
+        cancel.clicked.connect(picker.reject)
+        proceed.clicked.connect(picker.accept)
+        layout.addRow(cancel, proceed)
+        while picker.exec() == QDialog.DialogCode.Accepted:
+            try:
+                stamp = self.schedule_utc(datetime.combine(day.date().toPython(), clock.time().toPython()),
+                                          datetime.now(timezone.utc))
+            except ValueError as error:
+                QMessageBox.warning(picker, "Schedule", str(error))
+                continue
+            self.request_mail_send(scheduled_at=stamp)
+            break
+
+    def request_mail_send(self, *, scheduled_at=None):
         """Human-approved send of the exact saved draft revision."""
         dialog = self.crm_draft_dialog
         ctx = self.crm_draft_context or {}
@@ -21237,7 +21312,7 @@ class EnkyronWindow(QMainWindow):
                 dialog, "Invalid recipient list", str(error)
             )
             return
-        if self._m03_professional_editor(groups) or self.crm_mail_body.runs():
+        if scheduled_at or self._m03_professional_editor(groups) or self.crm_mail_body.runs():
             if ctx.get("m03_reply_copy_only"):
                 QMessageBox.information(
                     dialog, "Thread sending unavailable",
@@ -21252,10 +21327,10 @@ class EnkyronWindow(QMainWindow):
                     "Enter To, Subject and Body before reviewing this email.")
                 return
             if not self.mail_provider_ready:
-                self.refresh_mail_send_readiness(dialog, self.crm_mail_from.currentData())
+                self.refresh_mail_send_readiness(dialog, self.crm_mail_from.currentData(), scheduled_at=scheduled_at)
                 return
             self.crm_mail_send.setEnabled(False)
-            self.save_mail_draft(send_after=True)
+            self.save_mail_draft(send_after=True, scheduled_at=scheduled_at)
             return
         if ctx.get("m03_reply_copy_only"):
             QMessageBox.information(
@@ -21298,7 +21373,7 @@ class EnkyronWindow(QMainWindow):
         else:
             self.submit_mail_send(ctx["id"],ctx["revision"])
 
-    def submit_mail_send(self,draft_id,revision,confirmation_sha256=None):
+    def submit_mail_send(self,draft_id,revision,confirmation_sha256=None, *, scheduled_at=None):
         dialog=self.crm_draft_dialog
         if not dialog or not dialog.isVisible():
             return
@@ -21316,6 +21391,8 @@ class EnkyronWindow(QMainWindow):
             "draft_id": draft_id, "expected_revision": revision,
             "recipient_verified": True, "confirmed": True,
         }
+        if scheduled_at:
+            payload["scheduled_at"] = scheduled_at
         if confirmation_sha256 is not None:
             payload["confirmation_sha256"] = confirmation_sha256
             if self.crm_mail_body.saved_runs:
@@ -21367,6 +21444,10 @@ class EnkyronWindow(QMainWindow):
         else:
             notice = str(result.get("notice") or
                          "Resend accepted the message. Delivery is not confirmed.")
+            if result.get("scheduled_at"):
+                QMessageBox.information(self, "Scheduled with Resend",
+                    self.schedule_label(result["scheduled_at"]) + "\nDelivery pending. Manage this email in Resend.")
+                return
             followup = result.get("followup")
             if draft_id and not (
                     isinstance(followup, dict) and followup.get("updated") is True):

@@ -21,7 +21,7 @@ const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const EMAIL=/^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/;
 import {
   prepareProfessionalMailPayload,
-  professionalPayloadFingerprint
+  professionalPayloadFingerprint,validateSchedule,scheduleDetails
 } from './enkyron-mail-professional-payload.mjs';
 
 const MAILBOXES=new Map(OWNER_MAILBOXES.map(x=>[x.key,x.address]));
@@ -336,6 +336,9 @@ export function validateMailSendRequest(input){
       ||!Number.isSafeInteger(input.expected_revision)||input.expected_revision<1
       ||input.recipient_verified!==true||input.confirmed!==true)
     throw new Error('CRM explicit recipient and send confirmation required');
+  validateSchedule(input.scheduled_at);
+  if(input.scheduled_at!==undefined&&!input.confirmation_sha256)
+    throw Error('Scheduled email requires an exact review');
   const confirmationSha256=input.confirmation_sha256??null;
   if(confirmationSha256!==null &&
       (typeof confirmationSha256!=='string' ||
@@ -407,6 +410,7 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
       text:draft.body_text
     };
 
+    const attachedFiles=await outgoingAttachmentsForDraft(draftId);
     if(confirmationSha256){
       // The draft row is already locked FOR UPDATE.
       // Re-read all recipient groups inside the same transaction.
@@ -425,6 +429,10 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
         ...stored
       },input.styles);
 
+      if(input.scheduled_at!==undefined){
+        request.scheduled_at=input.scheduled_at;
+        request.scheduled_files=scheduleDetails(attachedFiles);
+      }
       if(request.from!==from ||
          professionalPayloadFingerprint(request)!==confirmationSha256)
         throw new Error(
@@ -432,7 +440,8 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
         );
     }
     const attemptId=randomUUID(),idempotency=randomUUID();
-    const attachedFiles=await outgoingAttachmentsForDraft(draftId);
+    delete request.scheduled_files;
+    validateSchedule(request.scheduled_at);
     if(attachedFiles.length)request.attachments=[...(request.attachments||[]),...attachedFiles];
     const hash=createHash('sha256').update(JSON.stringify(request)).digest('hex');
     await client.query(
@@ -473,6 +482,11 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
     'provider_message_id=$3,completed_at=NOW() WHERE id=$1',
     [prepared.attemptId,outcome,providerId]
   );
+  if(providerId&&prepared.request.scheduled_at){
+    const scheduled_at=prepared.request.scheduled_at;
+    return {outcome,provider_message_id:providerId,scheduled_at,
+      notice:'Resend accepted the schedule for '+scheduled_at+'. Delivery is pending.'};
+  }
   const followup=outcome==='accepted'
     ?await syncProviderAcceptedFollowup(pool,actor,draftId):
     {updated:false,reason:'provider_outcome_uncertain'};
