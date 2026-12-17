@@ -13,7 +13,7 @@ else:
     from enkyron_mail_html import archive_text, safe_mail_html, _mail_image_url
 
 from PySide6.QtCore import QEvent, QPersistentModelIndex, QTimer, QSettings, QSignalBlocker, Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
-from PySide6.QtGui import QPen, QTextImageFormat, QTextCharFormat, QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QPen, QTextImageFormat, QTextCharFormat, QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
     QSizePolicy, QLayout, QStyledItemDelegate, QStyle, QTextEdit, QDialog, QFormLayout, QAbstractItemView, QSlider, QTabBar, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -1752,6 +1752,66 @@ class ReplyWindow(QDialog):
         super().keyPressEvent(event)
 
 
+class DeliveryNotice(QFrame):
+    """Explain the selected submission without interpreting an email or retrying it."""
+    guidance = {
+        "bounced": "Delivery rejected. In Resend, open the email and choose Bounced → See Details before retrying.",
+        "failed": "Sending failed. Check the email event in Resend before retrying.",
+        "suppressed": "Resend blocked this delivery. Check the suppression reason before contacting this address.",
+        "complained": "A spam complaint was reported. Do not follow up with this recipient.",
+        "delivery_delayed": "Delivery is delayed. Wait for the final status to avoid sending a duplicate.",
+    }
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("enkyronDeliveryNotice")
+        self.setStyleSheet("QFrame#enkyronDeliveryNotice {background:#fff6e3; border-radius:6px;}"
+                           "QLabel {color:#704815;} QPushButton {padding:5px 8px;}")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 6, 8, 6)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.note.setTextFormat(Qt.TextFormat.PlainText)
+        row.addWidget(self.note, 1)
+        self.copy_id = QPushButton("Copy email ID")
+        self.copy_id.clicked.connect(self._copy_id)
+        row.addWidget(self.copy_id)
+        self.dashboard = QPushButton("Resend Emails ↗")
+        self.dashboard.setToolTip("Open the Resend dashboard in your browser")
+        self.dashboard.clicked.connect(self._open_dashboard)
+        row.addWidget(self.dashboard)
+        self.clear()
+
+    def clear(self):
+        self.provider_id = ""
+        self.note.clear()
+        self.copy_id.setToolTip("")
+        self.hide()
+
+    def present(self, record):
+        self.clear()
+        guidance = self.guidance.get(record.get("_delivery_event"))
+        if not guidance or record.get("_verification_unavailable"):
+            return
+        provider_id = record.get("provider_message_id")
+        if isinstance(provider_id, str) and _MAIL_UUID.fullmatch(provider_id):
+            self.provider_id = provider_id
+        self.copy_id.setVisible(bool(self.provider_id))
+        self.copy_id.setToolTip(self.provider_id)
+        self.copy_id.setText("Copy email ID")
+        self.note.setText(guidance)
+        self.show()
+
+    def _copy_id(self):
+        if self.provider_id and self.isVisible():
+            QGuiApplication.clipboard().setText(self.provider_id)
+            self.copy_id.setText("ID copied")
+
+    def _open_dashboard(self):
+        if self.isVisible() and not QDesktopServices.openUrl(QUrl("https://resend.com/emails")):
+            self.note.setText("Could not open your browser. Visit https://resend.com/emails.")
+
+
 class MailInboxView(QWidget):
     """Compact Inbox with an empty state, searchable list and reading pane."""
 
@@ -2221,6 +2281,8 @@ class MailInboxView(QWidget):
         message_info.addWidget(self.delivery_badge)
         message_info.addWidget(self.reader_actions)
         right_layout.addLayout(message_info)
+        self.delivery_notice = DeliveryNotice()
+        right_layout.addWidget(self.delivery_notice)
         self.find_bar = QFrame()
         find_row = QHBoxLayout(self.find_bar)
         find_row.setContentsMargins(0, 0, 0, 0)
@@ -4051,6 +4113,7 @@ class MailInboxView(QWidget):
         self.count.setText("0 conversations")
         self.subject.setText("Select a message")
         self.delivery_badge.hide()
+        self.delivery_notice.clear()
         self.meta.setText("")
         self.body.setPlainText(explanation)
         self.reader_stack.setCurrentIndex(0)
@@ -4468,6 +4531,8 @@ class MailInboxView(QWidget):
             return "✓ Delivered", "#146846", "#dff5ea"
         if event in ("failed", "bounced", "suppressed", "complained"):
             return "× " + event.capitalize(), "#a42636", "#fce5e8"
+        if event in ("delivery_delayed", "scheduled"):
+            return ("Delivery delayed" if event == "delivery_delayed" else "Scheduled"), "#86530b", "#fff1d6"
         if record.get("outcome") != "accepted":
             return "Submission uncertain", "#86530b", "#fff1d6"
         if record.get("_verification_unavailable"):
@@ -4477,8 +4542,10 @@ class MailInboxView(QWidget):
     def _show_delivery(self, record):
         label, ink, bg = self._sent_status(record)
         self.delivery_badge.setText(label)
-        self.delivery_badge.setToolTip("Delivery confirmed by Resend" if record.get("_delivery_event") == "delivered"
-                                       else "Delivery not confirmed. Check the status before resending.")
+        self.delivery_notice.present(record)
+        self.delivery_badge.setToolTip(self.delivery_notice.note.text() or (
+            "Delivery confirmed by Resend" if record.get("_delivery_event") == "delivered"
+            else "Delivery not confirmed. Check the status before resending."))
         self.delivery_badge.setStyleSheet(
             f"color:{ink}; background:{bg}; padding:4px 8px; border-radius:5px; font-weight:600;")
         self.delivery_badge.show()
@@ -4498,6 +4565,8 @@ class MailInboxView(QWidget):
                     and item.data(Qt.ItemDataRole.UserRole) ==
                     (record.get("mailbox_key"), record.get("reply_thread_id"))):
                 self._sent_reply_line(item, index)
+                if self.thread_list.currentItem() is item and not self.delivery_badge.isHidden():
+                    self._show_delivery(record)
                 return True
             if item.data(Qt.ItemDataRole.UserRole) != ("local-sent", index):
                 continue
@@ -4536,7 +4605,7 @@ class MailInboxView(QWidget):
         self.body.show()
         self.body.reset_remote_images()
         self.body.setHtml(format_mail_message_cards(messages, thread_subject=self.subject.text()))
-        self.delivery_badge.hide()
+        self._show_delivery(self.items[index])
         self.meta.setText(
             "{} messages · Sent + Inbox · Verified conversation".format(
                 len(messages[:50]))
@@ -4843,6 +4912,7 @@ class MailInboxView(QWidget):
         self.subject.setText("Select a message")
         self.body.clear()
         self.delivery_badge.hide()
+        self.delivery_notice.clear()
         self.meta.setText("")
         self.reader_stack.setCurrentIndex(0)
         if not current or self.connection_state != "connected" or not self._mailboxes:
@@ -5567,6 +5637,19 @@ class MailInboxView(QWidget):
             return None
         return row
 
+    def selected_sent_submission(self):
+        """Return the latest outbound index linked to this exact Sent thread."""
+        row = self._reader_selection()
+        if row is None or self.selected_folder != "sent":
+            return None
+        index = row.data(Qt.ItemDataRole.UserRole + 3)
+        if isinstance(index, int) and 0 <= index < len(self.items):
+            record = self.items[index]
+            if (record.get("mailbox_key"), record.get("reply_thread_id")) == (
+                    self.current_thread_mailbox, self.current_thread_id):
+                return index
+        return None
+
     def _reader_record(self):
         row = self._reader_selection()
         if row is None:
@@ -5747,6 +5830,9 @@ class MailInboxView(QWidget):
             self.body.reset_remote_images()
             self.body.setPlainText("No messages in this conversation.")
         row = self._reader_selection()
+        submission = self.selected_sent_submission()
+        if submission is not None:
+            self._show_delivery(self.items[submission])
         self.reader_actions.setVisible(bool(messages) and row is not None)
         if not messages or row is None:
             self._restore_panes()

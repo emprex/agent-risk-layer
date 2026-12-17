@@ -1569,6 +1569,116 @@ class ArchivedReader(unittest.TestCase):
         self.assertNotIn('<img', cards)
         self.assertIn('&lt;private&gt;',cards)
 
+    def test_delivery_notice_verified_only_and_stale_callbacks(self):
+        from unittest.mock import Mock
+        from desktop.enkyron import EnkyronWindow
+        from desktop.enkyron_mail_workspace import DeliveryNotice
+        from PySide6.QtWidgets import QTableWidget, QTableWidgetItem
+        view, rows = self._hover_view()
+        view.activate_local_folder("sent")
+        records = [dict(draft_id=row['id'], mailbox_key=row['mailbox'], outcome='accepted',
+                        recipient_email='test@example.org', subject='Test',
+                        provider_message_id=row['id']) for row in rows]
+        view.show_local_records("sent", records)
+        view.thread_list.setCurrentRow(0)
+        view.show_local_record_preview("sent", 0, "Sample", "To: test@example.org")
+        notice = view.delivery_notice
+        self.assertTrue(notice.isHidden())
+        owner = Mock(mail_sent_items=records, mail_sent_verifying=False,
+                     mail_sent_generation=1, mail_sent_verified_rows=set(),
+                     mail_sent_table=QTableWidget(2, 4), mail_inbox=view)
+        owner.mail_sent_table.setItem(0, 3, QTableWidgetItem())
+
+        def request():
+            owner.mail_sent_verification_queue = [0]
+            owner.mail_sent_verified_rows.clear()
+            EnkyronWindow._verify_next_sent_mail(owner)
+            self.assertEqual(owner.bridge.call.call_args.args,
+                             ('mail-provider-status', records[0]['draft_id']))
+            return owner.bridge.call.call_args.kwargs['callback']
+
+        provider = records[0]['provider_message_id']
+        def respond(event, ident=provider):
+            request()(dict(verified=True, last_event=event, provider_message_id=ident), None)
+
+        for event in DeliveryNotice.guidance:
+            respond(event)
+            self.assertTrue(notice.isVisible())
+            self.assertTrue(notice.note.text())
+        respond('bounced')
+        self.assertIn("See Details", notice.note.text())
+        with patch('desktop.enkyron_mail_workspace.QGuiApplication') as gui, \
+                patch('desktop.enkyron_mail_workspace.QDesktopServices') as desktop:
+            desktop.openUrl.assert_not_called()
+            notice.copy_id.click()
+            gui.clipboard.return_value.setText.assert_called_once_with(provider)
+            notice.dashboard.click()
+            self.assertEqual(desktop.openUrl.call_args.args[0].toString(), 'https://resend.com/emails')
+        respond('bounced', records[1]['provider_message_id'])
+        self.assertTrue(notice.isHidden())
+        self.assertEqual(view.delivery_badge.text(), 'Delivery unverified')
+        respond('delivery_delayed')
+        self.assertEqual(view.delivery_badge.text(), 'Delivery delayed')
+        respond('delivered')
+        self.assertTrue(notice.isHidden())
+        self.assertFalse(notice.provider_id)
+        callback = request()
+        view.thread_list.setCurrentRow(1)
+        view.show_local_record_preview("sent", 1, "Other", "To: other@example.org")
+        callback(dict(verified=True, last_event='bounced', provider_message_id=provider), None)
+        self.assertTrue(notice.isHidden())
+        self.assertEqual(view.body.toPlainText(), "Other")
+        view.thread_list.setCurrentRow(0)
+        view.show_local_record_preview("sent", 0, "Sample", "To: test@example.org")
+        self.assertEqual(notice.provider_id, provider)
+        callback = request()
+        owner.mail_sent_generation += 1
+        callback(dict(verified=True, last_event='delivered', provider_message_id=provider), None)
+        self.assertEqual(notice.provider_id, provider)
+        view.activate_local_folder("inbox")
+        self.assertTrue(notice.isHidden())
+        self.assertFalse(notice.provider_id)
+
+    def test_older_sent_lookup_uses_current_record_and_serial_queue(self):
+        from unittest.mock import Mock
+        from desktop.enkyron import EnkyronWindow
+        item = dict(provider_message_id="test", draft_id="local")
+        owner = Mock(mail_sent_items=[{} for _ in range(15)] + [item],
+                     mail_sent_verified_rows=set(), _verifying_sent_row=None,
+                     mail_sent_verification_queue=[1, 2])
+        check = EnkyronWindow._prioritize_sent_check
+        check(owner, 15, dict(item))
+        owner._verify_next_sent_mail.assert_not_called()
+        check(owner, 15, item)
+        self.assertEqual(owner.mail_sent_verification_queue, [15, 1, 2])
+        owner._verifying_sent_row = 15
+        check(owner, 15, item)
+        owner._verifying_sent_row = None
+        owner.mail_sent_verified_rows.add(15)
+        check(owner, 15, item)
+        owner._verify_next_sent_mail.assert_called_once_with()
+
+    def test_sent_reply_notice_bound_to_latest_submission(self):
+        view, rows = self._hover_view()
+        view.activate_local_folder("sent")
+        thread = rows[0]['id']
+        sent = dict(mailbox_key='direction', reply_thread_id=thread, outcome='accepted',
+                    provider_message_id='invalid', _delivery_event='failed')
+        view.show_local_records('sent', [sent], conversations=[dict(rows[0], folder_key='sent')])
+        view.thread_list.setCurrentRow(0)
+        self.assertTrue(view.show_messages('direction', thread, [dict(text='Reply')]))
+        self.assertTrue(view.delivery_notice.isVisible())
+        self.assertTrue(view.delivery_notice.copy_id.isHidden())
+        sent['_delivery_event'] = 'delivered'
+        self.assertTrue(view.update_local_sent_delivery(0, 'Delivered'))
+        self.assertTrue(view.delivery_notice.isHidden())
+        view.show_local_records('sent', [sent])
+        view.thread_list.setCurrentRow(0)
+        sent['_delivery_event'] = 'suppressed'
+        self.assertTrue(view.show_local_sent_conversation(
+            0, 'direction', thread, [dict(text='Request'), dict(text='Reply')]))
+        self.assertIn('suppression', view.delivery_notice.note.text())
+
     def test_sent_badge_follows_verification_not_selection_order(self):
         from desktop.enkyron_mail_workspace import ConversationDelegate, MailComposer
         app = QApplication.instance() or QApplication([])

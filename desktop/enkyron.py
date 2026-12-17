@@ -3259,6 +3259,9 @@ class EnkyronWindow(QMainWindow):
                 return
             if self.mail_inbox.show_messages(
                     mailbox, thread_id, data.get("items") or []):
+                submission = self.mail_inbox.selected_sent_submission()
+                if submission is not None:
+                    self._prioritize_sent_check(submission, self.mail_inbox.items[submission])
                 self.load_mail_company_link(mailbox, thread_id)
                 self.load_mail_ticket_links(mailbox, thread_id)
         def cached(data,error):
@@ -6005,6 +6008,17 @@ class EnkyronWindow(QMainWindow):
                 self.mail_sent_verification_queue.insert(0, row)
             self._verify_next_sent_mail()
 
+    def _prioritize_sent_check(self, index, record):
+        """Include older selected replies in the same serial, read-only lookup queue."""
+        if (not 0 <= index < len(self.mail_sent_items) or self.mail_sent_items[index] is not record
+                or not record.get("provider_message_id") or not record.get("draft_id")
+                or index in self.mail_sent_verified_rows or index == self._verifying_sent_row):
+            return
+        if index in self.mail_sent_verification_queue:
+            self.mail_sent_verification_queue.remove(index)
+        self.mail_sent_verification_queue.insert(0, index)
+        self._verify_next_sent_mail()
+
     def _verify_next_sent_mail(self):
         if (not hasattr(self, "mail_sent_items")
                 or self.mail_sent_verifying
@@ -6015,7 +6029,8 @@ class EnkyronWindow(QMainWindow):
                 0 <= row < len(self.mail_sent_items)):
             self._verify_next_sent_mail()
             return
-        draft_id = self.mail_sent_items[row].get("draft_id")
+        record = self.mail_sent_items[row]
+        draft_id = record.get("draft_id")
         if not draft_id:
             self.mail_sent_verified_rows.add(row)
             self._verify_next_sent_mail()
@@ -6033,20 +6048,26 @@ class EnkyronWindow(QMainWindow):
                 return
             self.mail_sent_verifying = False
             self._verifying_sent_row = None
+            if row >= len(self.mail_sent_items) or self.mail_sent_items[row] is not record:
+                self._verify_next_sent_mail()
+                return
             self.mail_sent_verified_rows.add(row)
+            verified = (not error and isinstance(data, dict) and data.get("verified") is True
+                        and bool(record.get("provider_message_id"))
+                        and data.get("provider_message_id") == record["provider_message_id"])
             event = (str(data.get("last_event") or "unknown")
                      if isinstance(data, dict) else "unknown")
             if event not in ("delivered", "bounced", "failed",
                              "suppressed", "complained", "sent", "queued",
-                             "opened", "clicked", "unknown"):
+                             "opened", "clicked", "delivery_delayed", "scheduled", "unknown"):
                 event = "unknown"
             item = self.mail_sent_table.item(row, 3)
             if item:
-                if error or not isinstance(data, dict) or not data.get("verified"):
+                if not verified:
                     item.setText("?")
                     item.setForeground(QColor("#9b6b24"))
                     item.setToolTip(
-                        str(error or (data or {}).get("notice")
+                        str(error or (data.get("notice") if isinstance(data, dict) else None)
                             or "Delivery could not be verified.")[:400]
                     )
                 else:
@@ -6064,17 +6085,19 @@ class EnkyronWindow(QMainWindow):
                         item.setToolTip(
                             "Resend event: {}. Delivery not confirmed.".format(event)
                         )
-            if not (error or not isinstance(data, dict) or not data.get("verified")):
-                self.mail_sent_items[row]["_delivery_event"] = event
+            if verified:
+                record.pop("_verification_unavailable", None)
+                record["_delivery_event"] = event
                 status = ("✓ Delivered" if event == "delivered"
                           else "× " + event.capitalize()
                           if event in ("bounced", "failed", "suppressed", "complained")
                           else "· " + event + " (not confirmed)")
             else:
-                self.mail_sent_items[row]["_verification_unavailable"] = True
+                record.pop("_delivery_event", None)
+                record["_verification_unavailable"] = True
                 status = ("? Submission uncertain — no provider ID"
-                          if self.mail_sent_items[row].get("outcome") == "uncertain"
-                          and not self.mail_sent_items[row].get("provider_message_id")
+                          if record.get("outcome") == "uncertain"
+                          and not record.get("provider_message_id")
                           else "? Delivery not verified")
             self.mail_inbox.update_local_sent_delivery(row, status)
             self._verify_next_sent_mail()
@@ -6927,14 +6950,7 @@ class EnkyronWindow(QMainWindow):
             return
         address = str(item.get("recipient_email") or "Not set")[:254]
         if kind == "sent":
-            # Prioritize a selected older message within the existing serial verifier.
-            if (item.get("provider_message_id") and item.get("draft_id")
-                    and index not in self.mail_sent_verified_rows
-                    and index != self._verifying_sent_row):
-                if index in self.mail_sent_verification_queue:
-                    self.mail_sent_verification_queue.remove(index)
-                self.mail_sent_verification_queue.insert(0, index)
-                self._verify_next_sent_mail()
+            self._prioritize_sent_check(index, item)
             # The live badge is refreshed even if verification finishes after the preview.
             note = ""
         else:
