@@ -1,0 +1,86 @@
+name: IndexNow
+on:
+  push:
+    branches: [lightweight-static-site]
+    paths:
+      - 'site/**.html'
+      - 'site/sitemap.xml'
+      - '.github/workflows/arl-indexnow.yml'
+permissions: {}
+jobs:
+  notify:
+    if: github.repository == 'emprex/agent-risk-layer' && !github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BEFORE: ${{ github.event.before }}
+      AFTER: ${{ github.sha }}
+    steps:
+      - name: Compare public pages and wait for Render
+        shell: bash
+        run: |
+          set -eu
+          git init -q
+          git fetch --no-tags --depth=1 https://github.com/emprex/agent-risk-layer.git "$BEFORE" "$AFTER"
+          python3 - <<'PY'
+          import json, os, re, subprocess, time, urllib.request, urllib.error
+          import xml.etree.ElementTree as ET
+
+          host = 'agentrisklayer.com'
+          base = 'https://' + host
+          before, after = os.environ['BEFORE'], os.environ['AFTER']
+
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+
+          def pages(ref):
+              sitemap = ET.fromstring(git('show', ref + ':site/sitemap.xml'))
+              result = {}
+              for loc in sitemap.findall('.//{*}loc'):
+                  url = loc.text.strip()
+                  if not url.startswith(base + '/'):
+                      continue
+                  path = url[len(base):]
+                  if not re.fullmatch(r'/[A-Za-z0-9_./-]*', path) or '..' in path or '//' in path:
+                      continue
+                  result[url] = 'site' + path + ('index.html' if path.endswith('/') else '')
+              return result
+
+          old, new = pages(before), pages(after)
+          tree = set(git('ls-tree', '-r', '--name-only', after, 'site').decode().splitlines())
+          changed = set(git('diff', '--no-renames', '--name-only', before, after, '--', 'site').decode().splitlines())
+          pending = {url: git('show', after + ':' + path) for url, path in new.items()
+                     if path in tree and (path in changed or url not in old)}
+          pending.update({url: None for url, path in old.items() if url not in new and path in changed and path not in tree})
+          if not pending:
+              print('No public page changes to submit.')
+              raise SystemExit(0)
+
+          key, = [p[5:-4] for p in tree if re.fullmatch(r'site/[a-zA-Z0-9-]{32}\.txt', p)]
+          key_url = base + '/' + key + '.txt'
+          pending[key_url] = key.encode()
+          urls = sorted(set(pending) - {key_url})
+          deadline = time.monotonic() + 420
+          while pending and time.monotonic() < deadline:
+              for url, expected in list(pending.items()):
+                  try:
+                      with urllib.request.urlopen(url, timeout=10) as r:
+                          if r.status == 200 and r.geturl() == url and r.read() == expected:
+                              del pending[url]
+                  except urllib.error.HTTPError as err:
+                      if expected is None and err.code in (404, 410):
+                          del pending[url]
+                  except OSError:
+                      pass
+              if pending:
+                  time.sleep(15)
+          if pending:
+              raise SystemExit('Deployment not confirmed. Check Render and rerun this job.')
+          payload = json.dumps(dict(host=host, key=key, urlList=urls)).encode()
+          req = urllib.request.Request('https://api.indexnow.org/indexnow', data=payload,
+                                       headers={'Content-Type': 'application/json; charset=utf-8'})
+          with urllib.request.urlopen(req, timeout=30) as response:
+              print(len(urls), 'changed URLs. IndexNow HTTP', response.status)
+              if response.status not in (200, 202):
+                  raise SystemExit('Unexpected IndexNow response')
+          PY
