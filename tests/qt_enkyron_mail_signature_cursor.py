@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QMessageBox
-from desktop.enkyron_mail_workspace import MailComposer, SignatureButton
+from desktop.enkyron_mail_workspace import MailComposer, SignatureButton, MailSignatures
 from qt_enkyron_mail_structured import APP, fill, tables, drain_deferred_deletes
 
 
@@ -20,11 +20,13 @@ class SignatureCursorTests(unittest.TestCase):
             fill(tables(editor)[0], [['Cell A', 'Cell B']])
             button = SignatureButton(editor)
             button.start('direction', 'new', automatic=False)
-            # Unexpected interactive paths fail immediately rather than hanging
-            # a headless runner. Successful insertion must need no dialog.
+            self.assertEqual(MailSignatures.profile('direction', 'new')[0],
+                             'Synthetic name\nSynthetic company')
+            # A saved, unchanged signature needs no dialog. Unexpected UI
+            # paths fail immediately instead of hanging the headless runner.
             with patch.object(QMessageBox, 'information', side_effect=AssertionError('Unexpected signature information dialog')), \
                  patch.object(QMessageBox, 'warning', side_effect=AssertionError('Unexpected signature warning dialog')), \
-                 patch.object(button, '_settings', side_effect=AssertionError('Configured signature was not found')):
+                 patch.object(MailSignatures, 'configure', side_effect=AssertionError('Unexpected signature configuration')):
                 button._insert_saved('direction', 'new')
                 self.assertIn('Synthetic name\nSynthetic company', editor.toPlainText())
                 self.assertIsNone(editor.textCursor().currentTable())
