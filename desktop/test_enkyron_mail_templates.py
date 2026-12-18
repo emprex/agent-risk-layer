@@ -1,9 +1,19 @@
 import tempfile
 import unittest
 from pathlib import Path
-from desktop.enkyron_mail_templates import TemplateLibrary, render_text
+from desktop.enkyron_mail_templates import TemplateLibrary, render_text, render_styled
 
 class TemplateTests(unittest.TestCase):
+    def test_dynamic_style_offsets(self):
+        token = "{{recipient_name}}"
+        text = token + "!"
+        runs = [[0, len(token), 1, 0, 0, 0]]
+        rendered, styles = render_styled(text, runs, {"recipient_name": "Alice"})
+        self.assertEqual(rendered, "Alice!")
+        self.assertEqual(styles, [[0, 5, 1, 0, 0, 0]])
+        with self.assertRaises(ValueError):
+            render_styled(text, [[0, 2, 1, 0, 0, 0]], {"recipient_name": "Alice"})
+
     def test_lifecycle(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "templates.json"
