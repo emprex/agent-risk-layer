@@ -22,7 +22,8 @@ async function records(pool,actor,input,exact=false) {
     'SELECT q.message_id::text AS message_id,'+
     'q.attachment_id::text AS attachment_id,'+
     'q.original_filename AS filename,q.declared_size AS size,'+
-    'q.safety_state AS state '+
+    'm.created_at AS message_date,q.safety_state AS state,'+
+    "CASE WHEN q.safety_state='quarantined_unscanned' THEN q.content_sha256 END AS digest "+
     'FROM enkyron_mail_attachment_quarantine q '+
     'JOIN enkyron_mail_local_messages m '+
     'ON m.workspace_key=q.workspace_key '+

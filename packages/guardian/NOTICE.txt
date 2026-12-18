@@ -1,0 +1,7 @@
+ARL Guardian v0.3.0-rc.6
+
+Copyright (c) 2026 AGENTRISKLAYER LTD.
+Author / Founder: Guillaume Strohecker.
+All rights reserved.
+
+Public-preview pre-release package. All rights reserved.

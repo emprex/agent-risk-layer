@@ -16,10 +16,15 @@ def _m05_outgoing_folder(key):
 def list_outgoing(key):
     folder = _m05_outgoing_folder(key)
     manifest = folder/'manifest.json'
-    if not manifest.exists(): return []
     if folder.is_symlink() or manifest.is_symlink():
         raise ValueError('Unsafe attachment storage')
-    data = json.loads(manifest.read_text(encoding='utf-8'))
+    if not folder.exists(): return []
+    if not manifest.is_file():
+        raise ValueError('Attachment manifest missing or unreadable. Check the original files.')
+    return _manifest_items(manifest.read_text(encoding='utf-8'))
+
+def _manifest_items(raw):
+    data = json.loads(raw)
     items = data.get('files') if isinstance(data,dict) else None
     if not isinstance(items,list) or len(items)>8:
         raise ValueError('Invalid attachment manifest')
@@ -85,6 +90,11 @@ def add_outgoing(key, paths):
     except Exception:
         for file in created:
             file.unlink(missing_ok=True)
+        if not (folder/'manifest.json').exists():
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
         raise
     return items
 
@@ -117,3 +127,70 @@ def discard_new_outgoing(key):
         if folder.exists() and not folder.is_symlink():
             import shutil
             shutil.rmtree(folder)
+
+
+def copy_outgoing(source_key, new_key):
+    """Copy verified attachment bytes to a fresh unsent draft; retain originals."""
+    if not new_key.startswith('new-') or source_key == new_key:
+        raise ValueError('Expected a fresh attachment destination')
+    dest = _m05_outgoing_folder(new_key)
+    if dest.exists() or dest.is_symlink():
+        raise ValueError('Attachment destination already exists')
+    _, verified = verified_outgoing(source_key)
+    if not verified:
+        return
+    dest.mkdir(parents=True, mode=0o700)
+    try:
+        copied = []
+        for ident, name, content in verified:
+            fd = os.open(dest/(ident+'.blob'), os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600)
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(content)
+            copied.append({'id':ident,'filename':name,'size':len(content),'sha256':hashlib.sha256(content).hexdigest()})
+        _write(new_key, copied)
+    except Exception:
+        discard_new_outgoing(new_key)
+        raise
+
+
+def verified_outgoing(key):
+    """Read a staged manifest and verify every file before reuse."""
+    source = _m05_outgoing_folder(key)
+    # Match the sender: only an absent directory means no attachments.
+    try:
+        directory = source.lstat()
+    except FileNotFoundError:
+        return [], []
+    if not stat.S_ISDIR(directory.st_mode):
+        raise ValueError('Unsafe attachment folder')
+    try:
+        fd = os.open(source/'manifest.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ValueError('Invalid attachment manifest')
+            raw = handle.read(8193)
+        if len(raw) > 8192:
+            raise ValueError('Attachment manifest exceeds 8192 bytes')
+        items = _manifest_items(raw.decode('utf-8'))
+    except OSError as error:
+        raise ValueError('Attachment manifest missing or unreadable. Check the original files.') from error
+    if not items:
+        return [], []
+    total = 0
+    verified = []
+    for item in items:
+        ident, name = item['id'], item['filename']
+        if not re.fullmatch(r'[a-f0-9]{32}', ident) or not isinstance(name, str) or Path(name).name != name or Path(name).suffix.lower() not in FORMATS or len(name)>160 or any(ord(c)<32 for c in name):
+            raise ValueError('Invalid saved attachment')
+        blob = source / (ident + '.blob')
+        fd = os.open(blob, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 10*1024*1024 or info.st_size != item['size']:
+                raise ValueError('Invalid saved attachment size')
+            content = handle.read(10*1024*1024+1)
+        total += len(content)
+        if total > MAX_TOTAL or len(content) != info.st_size or hashlib.sha256(content).hexdigest() != item['sha256']:
+            raise ValueError('Saved attachment integrity check failed')
+        verified.append((uuid.uuid4().hex, name, content))
+    return items, verified

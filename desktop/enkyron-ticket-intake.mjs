@@ -1,5 +1,6 @@
 // ENKYRON Client Desk — local intake and ticket lifecycle.
 // The existing ARL ticket schema is authoritative. Intake never launches an assessment.
+import {storeFiles} from './enkyron-ticket-files.mjs';
 import { randomUUID } from 'node:crypto';
 import { boundedSearch } from './enkyron-contract.mjs';
 
@@ -197,7 +198,8 @@ export async function createDeskTicket(pool, data, actor, options={}) {
       "(id,ticket_id,event_type,detail,actor) VALUES ($1,$2,'created',$3,$4)",
       [uuid(),id,'Local '+input.source+' intake; no assessment created',operator]
     );
-    return {id, ticket_number:number, status:'new', source:input.source};
+    const attachments=options.files ? {attachments:await storeFiles(client,id,options.files)} : {};
+    return {...attachments,id, ticket_number:number, status:'new', source:input.source};
   });
 }
 

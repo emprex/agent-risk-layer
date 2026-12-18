@@ -4,13 +4,14 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import pg from 'pg';
+import {ticketFiles} from './enkyron-ticket-files.mjs';
 import {listMailDocumentCandidates} from './enkyron-mail-document-candidates.mjs';
 import {linkAttachmentToDossier as saveMailDossier, validateDossierLink as validateMailDossier} from './enkyron-mail-document-dossier-links.mjs';
 import { resolveEnkyronDatabase, requireEnkyronUatCommand, requireEnkyronUatPayload, requireEnkyronUxPreviewCommand, verifyEnkyronUatDatabase } from './enkyron-uat-database.mjs';
 import { boundedSearch, noteInput, requireTicketId, verifiedMaster } from './enkyron-contract.mjs';
 import {archivedAssessmentReport} from './enkyron-final-report-reader.mjs';
 import { readEvidenceRegister, validatedEvidenceRequest } from './enkyron-evidence-register.mjs';
-import {readT05Qualification,previewT05Qualification,recordT05Qualification,validateT05Identity,validateT05Review} from './enkyron-t05-qualification.mjs';
+import {readT05Queue,readT05Qualification,previewT05Qualification,recordT05Qualification,recordT05SharedScope,validateT05SharedScopeRecord,validateT05Identity,validateT05Review} from './enkyron-t05-qualification.mjs';
 import { readKb001EvidenceIntegrity,validateKb001IntegrityRequest } from './enkyron-evidence-integrity.mjs';
 import {replayTicketSourceEvidence} from './enkyron-batch-source-replay.mjs';
 import {previewInitialMaster,recordInitialMaster} from './enkyron-master-initial.mjs';
@@ -19,8 +20,9 @@ import { listOpportunities, prospectOpportunity, createOpportunity, createCompan
 import { listActivityTimeline, recordActivity, validateActivity, requireOpportunityId } from './enkyron-crm-activities.mjs';
 import { listMailDrafts, readMailDraft, createMailDraft, updateMailDraft, validateDraftCreate, validateDraftUpdate } from './enkyron-crm-mail-drafts.mjs';
 import {suggestMailRecipients,recipientSearchTerm} from './enkyron-crm-mail-recipients.mjs';
+import {prepareProspectOutreach,validateOutreachRequest} from './enkyron-crm-outreach.mjs';
 import {recordManualSend,validateManualSend} from './enkyron-crm-mail-manual-sends.mjs';
-import {mailAccess,mailStatus,mailThreads,mailMessages,mailEmailDetails,mailSent,mailSendDraft,mailReplyDraft,mailThreadSendReview,validateMailReplyRequest,mailLinkSent,mailCheckProviderStatus,validateMailSendRequest,validateMailLinkRequest} from './enkyron-mail-service.mjs';
+import {mailAccess,mailStatus,mailThreads,mailMessages,mailEmailDetails,mailSent,mailScheduled,mailSendDraft,mailReplyDraft,mailThreadSendReview,validateMailReplyRequest,mailLinkSent,mailCheckProviderStatus,validateMailSendRequest,validateMailLinkRequest} from './enkyron-mail-service.mjs';
 import {planThreadReply} from './enkyron-mail-thread-recipients.mjs';
 import {reviewProfessionalSendDraft,validateProfessionalReviewRequest} from './enkyron-mail-professional-review.mjs';
 import { getSalesOverview } from './enkyron-crm-overview.mjs';
@@ -28,6 +30,7 @@ import { getSalesPipeline, getSalesPipelinePage, validatePipelinePageRequest } f
 import { getCompanyDossier } from './enkyron-crm-company-dossier.mjs';
 import { getCompanyHistoryPage } from './enkyron-crm-company-history.mjs';
 import { listCompanyFollowups, listUpcomingCompanyFollowups, createCompanyFollowup, updateCompanyFollowup, validateCompanyFollowupCreate, validateCompanyFollowupUpdate } from './enkyron-crm-company-followups.mjs';
+import {reviewOutreachFollowup,validateOutreachFollowupRequest} from './enkyron-crm-outreach-followup.mjs';
 import { recordQualificationReview, validateQualificationReview } from './enkyron-crm-qualification.mjs';
 import { listProposalDrafts, readProposalDraft, createProposalDraft, updateProposalDraft, validateProposalCreate, validateProposalUpdate } from './enkyron-crm-proposals.mjs';
 import { getCompanyProposalReadiness, validateCompanyProposalReadinessRequest } from './enkyron-crm-proposal-readiness.mjs';
@@ -45,13 +48,13 @@ import {readPersonalProfile,recordPersonalProfile,validatePersonalProfile} from 
 import {ownerMailAccessCard} from './enkyron-owner-mail-access.mjs';
 import {explainLocalError} from './enkyron-db-errors.mjs';
 import {explainMailOperationError} from './enkyron-mail-errors.mjs';
-import {localMailFolders,createLocalMailFolder,renameLocalMailFolder,deleteEmptyLocalMailFolder,localMailList,syncMailHeaders,
+import {withMailExcerpts,runInboxRule,ruleHistory,localMailFolders,createLocalMailFolder,renameLocalMailFolder,deleteEmptyLocalMailFolder,localMailList,syncMailHeaders,
   localMailMessages,fetchAndCacheThread,syncLocalMailBodies,moveLocalThread,localMailLabels,
   createLocalLabel,labelLocalThread,flagLocalThread,setLocalThreadRead,
   localMailCompanyLink,linkLocalMailCompany} from './enkyron-mail-local.mjs';
 import {listMailTicketLinks,listTicketMailLinks,linkMailTicket,validateMailTicketLink} from './enkyron-mail-ticket-links.mjs';
 import {mergedMailConversation} from './enkyron-mail-conversation.mjs';
-import {archiveNextMailBatch,mailArchiveStatus,readArchivedFullText} from './enkyron-mail-archive.mjs';
+import {archiveNextMailBatch,mailArchiveStatus,readArchivedFullText,prepareMailReader} from './enkyron-mail-archive.mjs';
 import {moveSavedMailRecord,listFiledSavedMail,clearTrashedLocalMail,validateRecordMove} from './enkyron-mail-record-filing.mjs';
 import {listDossierDocuments,listAttachmentDossierLinks} from './enkyron-mail-document-dossier-links.mjs';
 import {listAttachmentOptions,retrieveAttachmentToQuarantine,previewTextAttachment,previewBinaryAttachment} from './enkyron-mail-attachment-fetch.mjs';
@@ -71,6 +74,8 @@ import { listCompanyTickets, listLinkableTickets, ticketLinkedCompany, linkTicke
 import {listContactTickets,linkContactToTicket,validateContactTicketLink,requireContactId} from './enkyron-crm-contact-tickets.mjs';
 import {assessmentPreflight,linkOrCreateTicketAssessment,readLinkedAssessmentContext} from './enkyron-ticket-assessment.mjs';
 import {readTicketControlQueue,readTicketControlDetail,recordTicketControlApplicability,prepareTicketSourceReview} from './enkyron-ticket-controls.mjs';
+import {closeCanonicalControlDatabase} from './enkyron-control-db-lifecycle.mjs';
+import {prepareTicketApplicabilityBatch,recordTicketApplicabilityBatch} from './enkyron-control-batch.mjs';
 import {prepareTicketControlDossiers,readPreparedTicketControlQueue,collectTicketStaticCandidates} from './enkyron-control-preparation.mjs';
 import {recordKb001StaticEvidence,validateKb001EvidenceRecording} from './enkyron-static-evidence-handoff.mjs';
 import {previewStaticMetadataBatch,recordStaticMetadataBatchChunk,validateStaticMetadataBatchCommit} from './enkyron-static-metadata-batch.mjs';
@@ -118,12 +123,14 @@ function emit(payload) {
 }
 
 async function stdinJson(maxBytes=16000) {
-  let raw = '';
+  const chunks = [];
+  let size = 0;
   for await (const chunk of process.stdin) {
-    raw += chunk.toString('utf8');
-    if (Buffer.byteLength(raw, 'utf8') > maxBytes) throw new Error('Request exceeds size limit');
+    size += chunk.length;
+    if (size > maxBytes) throw new Error('Request exceeds size limit');
+    chunks.push(chunk);
   }
-  try { return JSON.parse(raw); }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch { throw new Error('Malformed note request'); }
 }
 
@@ -309,9 +316,21 @@ async function evidenceIntegrity(pool, request) {
   } finally { client.release(); }
 }
 
+async function attachmentInput(){
+  const chunks=[];
+  let size=0;
+  for await(const part of process.stdin){
+    size+=part.length;
+    if(size>14100000)throw Error('Request exceeds size limit');
+    chunks.push(part);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
 async function main() {
   const command = process.argv[2];
-  if (!['tickets', 'tickets-archived', 'tickets-mine', 'tickets-mine-archived', 'ticket', 'assessment-report-open', 'master', 'master-init-preview', 'master-init-record', 'note', 'evidence-register', 'evidence-integrity-read', 't05-read', 't05-preview', 't05-record', 'create-ticket', 'ticket-status', 'ticket-assignment', 'ticket-archive', 'ticket-triage-save', 'ticket-actions', 'ticket-action-save', 'ticket-scope-review', 'ticket-scope-save', 'assessment-preflight', 'assessment-link', 'assessment-context', 'control-queue', 'control-detail', 'control-applicability-save', 'source-review', 'control-preparation', 'static-candidate-collect', 'batch-source-replay', 'static-batch-preview', 'static-batch-commit', 'pilot-lab-handoff', 'static-candidate-record', 'crm-prospects', 'crm-companies', 'psa-board', 'psa-create-mission', 'psa-add-work-item', 'psa-update-work-item', 'psa-complete-work-item', 'psa-log-time', 'crm-contacts', 'crm-company-duplicates', 'crm-contact-duplicates', 'crm-create-company', 'crm-create-contact', 'crm-edit-company', 'crm-edit-contact', 'crm-record-changes', 'crm-contact-tickets', 'crm-privacy-requests', 'crm-record-privacy-request', 'crm-retention-reviews', 'crm-record-retention-review', 'crm-link-contact-ticket', 'crm-prospect-review', 'crm-prospect-link', 'crm-prospects-page', 'crm-company-tickets', 'crm-ticket-revocations', 'crm-ticket-reassignment-options', 'crm-ticket-reassign', 'crm-revoke-ticket-link', 'crm-ticket-options', 'crm-ticket-company', 'crm-link-ticket', 'crm-opportunities', 'crm-prospect-opportunity', 'crm-create-opportunity', 'crm-company-opportunity-create', 'crm-company-direct-opportunity-create', 'crm-correct-commercial-origin', 'crm-update-opportunity', 'crm-activity-timeline', 'crm-record-activity', 'crm-mail-drafts', 'mail-unsent-drafts', 'crm-mail-recipients', 'crm-mail-draft', 'crm-mail-create', 'crm-mail-update', 'crm-mail-manual-send', 'mail-status', 'mail-threads', 'mail-messages', 'mail-reply-preview', 'mail-thread-send-review', 'mail-sent', 'mail-professional-review', 'mail-send-draft', 'mail-reply-draft', 'mail-link-sent', 'mail-provider-status', 'mail-local-folders', 'mail-local-folder-create', 'mail-local-list', 'mail-local-company', 'mail-local-company-link', 'mail-local-ticket-links', 'mail-document-list', 'mail-document-links', 'mail-local-ticket-link', 'mail-ticket-conversations', 'mail-local-sync', 'mail-local-sync-bodies', 'mail-local-archive-sync', 'mail-archive-status','mail-attachment-options','mail-attachment-quarantine','mail-attachment-preview','mail-attachment-binary', 'mail-local-full-text', 'mail-local-messages','mail-thread-conversation', 'mail-local-fetch', 'mail-local-move', 'mail-record-move', 'mail-filed-records', 'mail-trash-clear', 'mail-local-read', 'mail-local-labels', 'mail-local-label-create', 'mail-local-label-assign', 'calendar-list', 'calendar-create', 'calendar-task-create', 'calendar-task-complete', 'calendar-task-read', 'calendar-task-update', 'crm-sales-overview', 'crm-sales-pipeline', 'crm-sales-pipeline-page', 'crm-company-dossier', 'crm-company-followups', 'crm-company-followups-upcoming', 'crm-company-followup-create', 'crm-company-followup-update', 'crm-company-csv', 'crm-csv-export-history', 'crm-csv-export-start', 'crm-csv-export-finish', 'crm-csv-import-check', 'crm-csv-import-commit', 'crm-record-qualification', 'crm-proposals', 'crm-proposal', 'crm-proposal-create', 'crm-proposal-update', 'crm-proposal-lines', 'crm-proposal-lines-save', 'crm-proposal-export', 'crm-sow-sources', 'crm-sow-draft', 'crm-sow-draft-save', 'crm-contract-reference-save', 'crm-tax-reviews', 'crm-tax-record', 'crm-own-profile', 'crm-own-profile-save', 'operator-profile', 'operator-profile-save', 'crm-buyer-review', 'crm-buyer-record', 'crm-commercial-terms', 'crm-commercial-record', 'crm-internal-review', 'crm-internal-decision', 'crm-billing-preparation', 'crm-billing-record', 'crm-invoice-drafts', 'crm-invoice-draft', 'crm-invoice-prepare', 'crm-invoice-record', 'crm-invoice-issue-review', 'crm-invoice-issue-record', 'crm-invoice-issue-preflight', 'crm-invoice-issue', 'crm-invoices-issued', 'crm-invoice-issued', 'crm-invoice-payment-record', 'crm-quote-issue-preflight', 'crm-quote-evidence-review', 'crm-quote-evidence-record', 'crm-quote-external-report', 'crm-quote-external-record', 'crm-service-catalog-list', 'crm-service-catalog-read', 'crm-service-catalog-create', 'crm-service-catalog-update', 'crm-company-history', 'crm-company-proposal-readiness', 'crm-company-proposal-create', 'crm-company-proposal-versions', 'crm-company-proposal-revise', 'mail-document-link', 'mail-document-candidates'].includes(command)) {
+  const fileCommand=['ticket-files-add','ticket-files-get','ticket-files-list','ticket-files-create'].includes(command);
+  if (!fileCommand && !['tickets', 'tickets-archived', 'tickets-mine', 'tickets-mine-archived', 'ticket', 'assessment-report-open', 'master', 'master-init-preview', 'master-init-record', 'note', 'evidence-register', 'evidence-integrity-read', 't05-queue', 't05-read', 't05-preview', 't05-record', 't05-shared-scope-record', 'create-ticket', 'ticket-status', 'ticket-assignment', 'ticket-archive', 'ticket-triage-save', 'ticket-actions', 'ticket-action-save', 'ticket-scope-review', 'ticket-scope-save', 'assessment-preflight', 'assessment-link', 'assessment-context', 'control-queue', 'control-detail', 'control-batch-preview', 'control-batch-advice', 'control-batch-save', 'control-applicability-save', 'source-review', 'control-preparation', 'static-candidate-collect', 'batch-source-replay', 'static-batch-preview', 'static-batch-commit', 'pilot-lab-handoff', 'static-candidate-record', 'crm-prospects', 'crm-companies', 'psa-board', 'psa-create-mission', 'psa-add-work-item', 'psa-update-work-item', 'psa-complete-work-item', 'psa-log-time', 'crm-contacts', 'crm-company-duplicates', 'crm-contact-duplicates', 'crm-create-company', 'crm-create-contact', 'crm-edit-company', 'crm-edit-contact', 'crm-record-changes', 'crm-contact-tickets', 'crm-privacy-requests', 'crm-record-privacy-request', 'crm-retention-reviews', 'crm-record-retention-review', 'crm-link-contact-ticket', 'crm-prospect-review', 'crm-prospect-link', 'crm-prospects-page', 'crm-company-tickets', 'crm-ticket-revocations', 'crm-ticket-reassignment-options', 'crm-ticket-reassign', 'crm-revoke-ticket-link', 'crm-ticket-options', 'crm-ticket-company', 'crm-link-ticket', 'crm-opportunities', 'crm-prospect-opportunity', 'crm-create-opportunity', 'crm-company-opportunity-create', 'crm-company-direct-opportunity-create', 'crm-correct-commercial-origin', 'crm-update-opportunity', 'crm-activity-timeline', 'crm-record-activity', 'crm-prepare-outreach', 'crm-mail-drafts', 'mail-unsent-drafts', 'crm-mail-recipients', 'crm-mail-draft', 'crm-mail-create', 'crm-mail-update', 'crm-mail-manual-send', 'mail-status', 'mail-scheduled', 'mail-threads', 'mail-messages', 'mail-reply-preview', 'mail-thread-send-review', 'mail-sent', 'mail-professional-review', 'mail-send-draft', 'mail-reply-draft', 'mail-link-sent', 'mail-provider-status', 'mail-local-folders', 'mail-local-folder-create', 'mail-local-folder-rename', 'mail-local-folder-delete', 'mail-local-flag', 'mail-local-list', 'mail-local-company', 'mail-local-company-link', 'mail-local-ticket-links', 'mail-document-list', 'mail-document-links', 'mail-local-ticket-link', 'mail-ticket-conversations', 'mail-local-sync', 'mail-local-sync-bodies', 'mail-local-archive-sync', 'mail-archive-status','mail-attachment-options','mail-attachment-quarantine','mail-attachment-preview','mail-attachment-binary', 'mail-local-full-text', 'mail-local-messages','mail-thread-conversation', 'mail-local-fetch', 'mail-rule-apply','mail-rule-preview','mail-rule-history','mail-local-move', 'mail-record-move', 'mail-filed-records', 'mail-trash-clear', 'mail-local-read', 'mail-local-labels', 'mail-local-label-create', 'mail-local-label-assign', 'calendar-list', 'calendar-create', 'calendar-task-create', 'calendar-task-complete', 'calendar-task-read', 'calendar-task-update', 'crm-sales-overview', 'crm-sales-pipeline', 'crm-sales-pipeline-page', 'crm-company-dossier', 'crm-company-followups', 'crm-company-followups-upcoming', 'crm-company-followup-create', 'crm-company-followup-update', 'crm-outreach-followup', 'crm-company-csv', 'crm-csv-export-history', 'crm-csv-export-start', 'crm-csv-export-finish', 'crm-csv-import-check', 'crm-csv-import-commit', 'crm-record-qualification', 'crm-proposals', 'crm-proposal', 'crm-proposal-create', 'crm-proposal-update', 'crm-proposal-lines', 'crm-proposal-lines-save', 'crm-proposal-export', 'crm-sow-sources', 'crm-sow-draft', 'crm-sow-draft-save', 'crm-contract-reference-save', 'crm-tax-reviews', 'crm-tax-record', 'crm-own-profile', 'crm-own-profile-save', 'operator-profile', 'operator-profile-save', 'crm-buyer-review', 'crm-buyer-record', 'crm-commercial-terms', 'crm-commercial-record', 'crm-internal-review', 'crm-internal-decision', 'crm-billing-preparation', 'crm-billing-record', 'crm-invoice-drafts', 'crm-invoice-draft', 'crm-invoice-prepare', 'crm-invoice-record', 'crm-invoice-issue-review', 'crm-invoice-issue-record', 'crm-invoice-issue-preflight', 'crm-invoice-issue', 'crm-invoices-issued', 'crm-invoice-issued', 'crm-invoice-payment-record', 'crm-quote-issue-preflight', 'crm-quote-evidence-review', 'crm-quote-evidence-record', 'crm-quote-external-report', 'crm-quote-external-record', 'crm-service-catalog-list', 'crm-service-catalog-read', 'crm-service-catalog-create', 'crm-service-catalog-update', 'crm-company-history', 'crm-company-proposal-readiness', 'crm-company-proposal-create', 'crm-company-proposal-versions', 'crm-company-proposal-revise', 'mail-document-link', 'mail-document-candidates'].includes(command)) {
     throw new Error('Unsupported desktop operation');
   }
   const arg = process.argv[3] || '';
@@ -332,18 +351,20 @@ async function main() {
   if (command === 'crm-csv-export-history') requireCompanyId(arg);
   if (['crm-proposal','crm-proposal-lines','crm-proposal-export','crm-sow-sources','crm-sow-draft','crm-tax-reviews','crm-buyer-review','crm-commercial-terms','crm-internal-review','crm-billing-preparation','crm-invoice-draft','crm-invoice-prepare','crm-invoice-issue-review','crm-invoice-issue-preflight','crm-invoice-issued','crm-quote-issue-preflight','crm-quote-evidence-review','crm-quote-external-report','crm-service-catalog-read'].includes(command) && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(arg)) throw new Error('Invalid CRM proposal ID');
   if (command === 'crm-ticket-company') requireTicketId(arg);
-  if (['ticket', 'assessment-report-open', 'master', 'master-init-preview', 'ticket-actions', 'ticket-scope-review', 'assessment-context', 'control-queue', 'source-review', 'control-preparation', 'static-candidate-collect', 'batch-source-replay', 'static-batch-preview'].includes(command)) requireTicketId(arg);
+  if (['ticket', 'assessment-report-open', 'master', 'master-init-preview', 'ticket-actions', 'ticket-scope-review', 'assessment-context', 't05-queue', 'control-queue', 'source-review', 'control-preparation', 'static-candidate-collect', 'batch-source-replay', 'static-batch-preview'].includes(command)) requireTicketId(arg);
   if (command === 'crm-prospect-review') requireProspectId(arg);
   if (command === 'crm-prospect-opportunity') requireProspectId(arg);
   if (command === 'crm-activity-timeline') requireOpportunityId(arg);
   if (command === 'crm-mail-draft' && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(arg)) throw new Error('Invalid CRM draft ID');
-  const payload = ['note', 'evidence-register', 'evidence-integrity-read', 't05-read', 't05-preview', 't05-record', 'create-ticket', 'ticket-status', 'ticket-assignment', 'ticket-archive', 'ticket-triage-save', 'ticket-action-save', 'ticket-scope-save', 'assessment-preflight', 'assessment-link', 'control-detail', 'control-applicability-save', 'static-candidate-record', 'static-batch-commit', 'pilot-lab-handoff', 'master-init-record', 'crm-company-opportunity-create', 'crm-company-direct-opportunity-create', 'crm-correct-commercial-origin', 'psa-create-mission', 'psa-add-work-item', 'psa-update-work-item', 'psa-complete-work-item', 'psa-log-time', 'crm-create-company', 'crm-create-contact', 'crm-company-duplicates', 'crm-contact-duplicates', 'crm-edit-company', 'crm-edit-contact', 'crm-prospect-link', 'crm-prospects-page', 'crm-sales-pipeline-page', 'crm-link-ticket', 'crm-revoke-ticket-link', 'crm-ticket-reassignment-options', 'crm-ticket-reassign', 'crm-link-contact-ticket', 'crm-record-privacy-request', 'crm-record-retention-review', 'crm-csv-export-start', 'crm-csv-export-finish', 'crm-csv-import-check', 'crm-csv-import-commit', 'crm-create-opportunity', 'crm-update-opportunity', 'crm-record-activity', 'crm-company-followup-create', 'crm-company-followup-update', 'crm-mail-create', 'crm-mail-update', 'crm-mail-manual-send', 'mail-threads', 'mail-messages', 'mail-reply-preview', 'mail-thread-send-review', 'mail-professional-review', 'mail-send-draft', 'mail-reply-draft', 'mail-link-sent', 'mail-local-folder-create', 'mail-local-list', 'mail-local-company', 'mail-local-company-link', 'mail-local-ticket-links', 'mail-document-list', 'mail-document-links', 'mail-local-ticket-link', 'mail-ticket-conversations', 'mail-local-sync', 'mail-local-sync-bodies', 'mail-local-archive-sync', 'mail-archive-status','mail-attachment-options','mail-attachment-quarantine','mail-attachment-preview','mail-attachment-binary', 'mail-local-full-text', 'mail-local-messages','mail-thread-conversation', 'mail-local-fetch', 'mail-local-move', 'mail-record-move', 'mail-filed-records', 'mail-trash-clear', 'mail-local-read', 'mail-local-label-create', 'mail-local-label-assign', 'calendar-list', 'calendar-create', 'calendar-task-create', 'calendar-task-complete', 'calendar-task-read', 'calendar-task-update', 'crm-record-qualification', 'crm-proposal-create', 'crm-proposal-update', 'crm-proposal-lines-save', 'crm-sow-draft-save', 'crm-contract-reference-save', 'crm-tax-record', 'crm-own-profile-save', 'operator-profile-save', 'crm-buyer-record', 'crm-commercial-record', 'crm-internal-decision', 'crm-billing-record', 'crm-invoice-record', 'crm-invoice-issue-record', 'crm-invoice-issue', 'crm-invoice-payment-record', 'crm-quote-evidence-record', 'crm-quote-external-record', 'crm-service-catalog-create', 'crm-service-catalog-update', 'crm-company-history', 'crm-company-proposal-create', 'crm-company-proposal-revise', 'mail-document-link', 'mail-document-candidates'].includes(command) ? await stdinJson(['crm-csv-import-check','crm-csv-import-commit'].includes(command) ? 350000 : ['mail-reply-preview','mail-thread-send-review','mail-reply-draft'].includes(command) ? 50000 : 16000) : null;
+  const payload = fileCommand ? await attachmentInput() : ['note', 'evidence-register', 'evidence-integrity-read', 't05-read', 't05-preview', 't05-record', 't05-shared-scope-record', 'create-ticket', 'ticket-status', 'ticket-assignment', 'ticket-archive', 'ticket-triage-save', 'ticket-action-save', 'ticket-scope-save', 'assessment-preflight', 'assessment-link', 'control-detail', 'control-batch-preview', 'control-batch-advice', 'control-batch-save', 'control-applicability-save', 'static-candidate-record', 'static-batch-commit', 'pilot-lab-handoff', 'master-init-record', 'crm-company-opportunity-create', 'crm-company-direct-opportunity-create', 'crm-correct-commercial-origin', 'psa-create-mission', 'psa-add-work-item', 'psa-update-work-item', 'psa-complete-work-item', 'psa-log-time', 'crm-create-company', 'crm-create-contact', 'crm-company-duplicates', 'crm-contact-duplicates', 'crm-edit-company', 'crm-edit-contact', 'crm-prospect-link', 'crm-prospects-page', 'crm-sales-pipeline-page', 'crm-link-ticket', 'crm-revoke-ticket-link', 'crm-ticket-reassignment-options', 'crm-ticket-reassign', 'crm-link-contact-ticket', 'crm-record-privacy-request', 'crm-record-retention-review', 'crm-csv-export-start', 'crm-csv-export-finish', 'crm-csv-import-check', 'crm-csv-import-commit', 'crm-create-opportunity', 'crm-update-opportunity', 'crm-record-activity', 'crm-company-followup-create', 'crm-company-followup-update', 'crm-outreach-followup', 'crm-prepare-outreach', 'crm-mail-create', 'crm-mail-update', 'crm-mail-manual-send', 'mail-scheduled', 'mail-threads', 'mail-messages', 'mail-reply-preview', 'mail-thread-send-review', 'mail-professional-review', 'mail-send-draft', 'mail-reply-draft', 'mail-link-sent', 'mail-local-folder-create', 'mail-local-folder-rename', 'mail-local-folder-delete', 'mail-local-flag', 'mail-local-list', 'mail-local-company', 'mail-local-company-link', 'mail-local-ticket-links', 'mail-document-list', 'mail-document-links', 'mail-local-ticket-link', 'mail-ticket-conversations', 'mail-local-sync', 'mail-local-sync-bodies', 'mail-local-archive-sync', 'mail-archive-status','mail-attachment-options','mail-attachment-quarantine','mail-attachment-preview','mail-attachment-binary', 'mail-local-full-text', 'mail-local-messages','mail-thread-conversation', 'mail-local-fetch', 'mail-rule-apply','mail-rule-preview','mail-rule-history','mail-local-move', 'mail-record-move', 'mail-filed-records', 'mail-trash-clear', 'mail-local-read', 'mail-local-label-create', 'mail-local-label-assign', 'calendar-list', 'calendar-create', 'calendar-task-create', 'calendar-task-complete', 'calendar-task-read', 'calendar-task-update', 'crm-record-qualification', 'crm-proposal-create', 'crm-proposal-update', 'crm-proposal-lines-save', 'crm-sow-draft-save', 'crm-contract-reference-save', 'crm-tax-record', 'crm-own-profile-save', 'operator-profile-save', 'crm-buyer-record', 'crm-commercial-record', 'crm-internal-decision', 'crm-billing-record', 'crm-invoice-record', 'crm-invoice-issue-record', 'crm-invoice-issue', 'crm-invoice-payment-record', 'crm-quote-evidence-record', 'crm-quote-external-record', 'crm-service-catalog-create', 'crm-service-catalog-update', 'crm-company-history', 'crm-company-proposal-create', 'crm-company-proposal-revise', 'mail-document-link', 'mail-document-candidates'].includes(command) ? await stdinJson(['mail-professional-review','mail-send-draft','mail-thread-send-review','mail-reply-draft'].includes(command) ? 3200000 : ['crm-csv-import-check','crm-csv-import-commit'].includes(command) ? 350000 : ['mail-reply-preview','mail-thread-send-review','mail-reply-draft','control-batch-preview','control-batch-advice','control-batch-save'].includes(command) ? 50000 :
+    ['mail-local-sync','mail-local-sync-bodies','mail-local-fetch'].includes(command) ? 32000 : 16000) : null;
   if (command === 'note') noteInput(payload);
   if (command === 'evidence-register') validatedEvidenceRequest(payload);
   if (command === 'evidence-integrity-read') validateKb001IntegrityRequest(payload);
   if (command === 't05-read') validateT05Identity(payload);
   if (command === 't05-preview') validateT05Review(payload);
   if (command === 't05-record') validateT05Review(payload,{commit:true});
+  if (command === 't05-shared-scope-record') validateT05SharedScopeRecord(payload);
   if (command === 'static-candidate-record') validateKb001EvidenceRecording(payload);
   if (command === 'static-batch-commit') validateStaticMetadataBatchCommit(payload);
    if (command === 'pilot-lab-handoff') validatePilotLabHandoff(payload);
@@ -379,8 +400,10 @@ async function main() {
   if (command === 'crm-correct-commercial-origin') validateOriginCorrection(payload);
   if (command === 'crm-update-opportunity') validateOpportunityUpdate(payload);
   if (command === 'crm-record-activity') validateActivity(payload);
+  if (command === 'crm-outreach-followup') validateOutreachFollowupRequest(payload);
   if (command === 'crm-company-followup-create') validateCompanyFollowupCreate(payload);
   if (command === 'crm-company-followup-update') validateCompanyFollowupUpdate(payload);
+  if (command === 'crm-prepare-outreach') validateOutreachRequest(payload);
   if (command === 'crm-mail-create') validateDraftCreate(payload);
   if (command === 'crm-mail-update') validateDraftUpdate(payload);
   if (command === 'mail-record-move') validateRecordMove(payload);
@@ -412,8 +435,12 @@ async function main() {
   if (command === 'crm-quote-external-record') validateQuoteExternalReport(payload);
   if (command === 'crm-service-catalog-create') validateServiceCatalog(payload);
   if (command === 'crm-service-catalog-update') validateServiceCatalog(payload, true);
-  const readOnly = !['psa-create-mission', 'psa-add-work-item', 'psa-update-work-item', 'psa-complete-work-item', 'psa-log-time', 'mail-local-company-link', 'mail-local-ticket-link','mail-attachment-quarantine', 'note', 't05-record', 'create-ticket', 'ticket-status', 'ticket-assignment', 'ticket-archive', 'ticket-triage-save', 'ticket-action-save', 'ticket-scope-save', 'assessment-link', 'control-applicability-save', 'static-candidate-record', 'static-batch-commit', 'pilot-lab-handoff', 'master-init-record', 'crm-company-opportunity-create', 'crm-company-direct-opportunity-create', 'crm-correct-commercial-origin', 'crm-create-company', 'crm-create-contact', 'crm-edit-company', 'crm-edit-contact', 'crm-prospect-link', 'crm-link-ticket', 'crm-revoke-ticket-link', 'crm-ticket-reassign', 'crm-link-contact-ticket', 'crm-record-privacy-request', 'crm-record-retention-review', 'crm-csv-export-start', 'crm-csv-export-finish', 'crm-csv-import-commit', 'crm-create-opportunity', 'crm-update-opportunity', 'crm-record-activity', 'crm-company-followup-create', 'crm-company-followup-update', 'crm-mail-create', 'crm-mail-update', 'crm-mail-manual-send', 'mail-send-draft', 'mail-reply-draft', 'mail-link-sent', 'mail-threads', 'mail-local-folder-create', 'mail-local-sync', 'mail-local-sync-bodies', 'mail-local-archive-sync', 'mail-local-fetch', 'mail-local-move', 'mail-record-move', 'mail-trash-clear', 'mail-local-read', 'mail-local-label-create', 'mail-local-label-assign', 'calendar-create', 'calendar-task-create', 'calendar-task-complete', 'calendar-task-update', 'crm-record-qualification', 'crm-proposal-create', 'crm-proposal-update', 'crm-proposal-lines-save', 'crm-sow-draft-save', 'crm-contract-reference-save', 'crm-tax-record', 'crm-own-profile-save', 'operator-profile-save', 'crm-buyer-record', 'crm-commercial-record', 'crm-internal-decision', 'crm-billing-record', 'crm-invoice-record', 'crm-invoice-issue-record', 'crm-invoice-issue', 'crm-invoice-payment-record', 'crm-quote-evidence-record', 'crm-quote-external-record', 'crm-service-catalog-create', 'crm-service-catalog-update', 'crm-company-proposal-create', 'crm-company-proposal-revise', 'mail-document-link'].includes(command);
+  const readOnly = command==='mail-scheduled' ? payload?.action==='list' : fileCommand ? ['ticket-files-get','ticket-files-list'].includes(command) : command === 'crm-outreach-followup' ? payload.confirmed !== true : !['psa-create-mission', 'psa-add-work-item', 'psa-update-work-item', 'psa-complete-work-item', 'psa-log-time', 'mail-local-company-link', 'mail-local-ticket-link','mail-attachment-quarantine', 'note', 't05-record', 't05-shared-scope-record', 'create-ticket', 'ticket-status', 'ticket-assignment', 'ticket-archive', 'ticket-triage-save', 'ticket-action-save', 'ticket-scope-save', 'assessment-link', 'control-batch-save', 'control-applicability-save', 'static-candidate-record', 'static-batch-commit', 'pilot-lab-handoff', 'master-init-record', 'crm-company-opportunity-create', 'crm-company-direct-opportunity-create', 'crm-correct-commercial-origin', 'crm-create-company', 'crm-create-contact', 'crm-edit-company', 'crm-edit-contact', 'crm-prospect-link', 'crm-link-ticket', 'crm-revoke-ticket-link', 'crm-ticket-reassign', 'crm-link-contact-ticket', 'crm-record-privacy-request', 'crm-record-retention-review', 'crm-csv-export-start', 'crm-csv-export-finish', 'crm-csv-import-commit', 'crm-create-opportunity', 'crm-update-opportunity', 'crm-record-activity', 'crm-company-followup-create', 'crm-company-followup-update', 'crm-mail-create', 'crm-mail-update', 'crm-mail-manual-send', 'mail-send-draft', 'mail-reply-draft', 'mail-link-sent', 'mail-threads', 'mail-local-folder-create', 'mail-local-folder-rename', 'mail-local-folder-delete', 'mail-local-flag', 'mail-local-sync', 'mail-local-sync-bodies', 'mail-local-archive-sync', 'mail-local-fetch', 'mail-rule-apply','mail-local-move', 'mail-record-move', 'mail-trash-clear', 'mail-local-read', 'mail-local-label-create', 'mail-local-label-assign', 'calendar-create', 'calendar-task-create', 'calendar-task-complete', 'calendar-task-update', 'crm-record-qualification', 'crm-proposal-create', 'crm-proposal-update', 'crm-proposal-lines-save', 'crm-sow-draft-save', 'crm-contract-reference-save', 'crm-tax-record', 'crm-own-profile-save', 'operator-profile-save', 'crm-buyer-record', 'crm-commercial-record', 'crm-internal-decision', 'crm-billing-record', 'crm-invoice-record', 'crm-invoice-issue-record', 'crm-invoice-issue', 'crm-invoice-payment-record', 'crm-quote-evidence-record', 'crm-quote-external-record', 'crm-service-catalog-create', 'crm-service-catalog-update', 'crm-company-proposal-create', 'crm-company-proposal-revise', 'mail-document-link'].includes(command);
   const dbTarget = resolveEnkyronDatabase();
+  if(command==='mail-scheduled'&&(dbTarget.uat||dbTarget.database!=='arl_local'||
+     process.env.ENKYRON_UX_PREVIEW_READ_ONLY==='1'))throw Error('Scheduling unavailable in preview');
+  if(fileCommand && (dbTarget.uat || dbTarget.database!=='arl_local' || process.env.ENKYRON_UX_PREVIEW_READ_ONLY==='1'))
+    throw Error('Unsupported ticket attachment environment');
   requireEnkyronUatCommand(dbTarget, command);
   // UX preview refuses unknown/write actions before a DB connection exists.
   requireEnkyronUxPreviewCommand(dbTarget, command);
@@ -427,6 +454,7 @@ async function main() {
       ? '-c default_transaction_read_only=on -c statement_timeout=8000'
       : '-c statement_timeout=8000 -c lock_timeout=3000'
   });
+  let result;
   try {
     await verifyEnkyronUatDatabase(pool, dbTarget);
     if(command==='psa-board'||PSA_LOCAL_WRITES.has(command)){
@@ -442,7 +470,9 @@ async function main() {
          identity?.actor!==os.userInfo().username||identity?.port!=='5432')
         throw new Error('PSA local database identity mismatch');
     }
-    const result =
+    result =
+      command === 'ticket-files-create' ? await createDeskTicket(pool,payload.ticket,os.userInfo().username,{files:payload.files}) :
+      fileCommand ? await ticketFiles(pool,command,payload) :
       command === 'tickets' ? await listDeskTickets(pool, arg, os.userInfo().username) :
       command === 'tickets-archived' ? await listDeskTickets(pool, arg, os.userInfo().username, {includeArchived:true}) :
       command === 'tickets-mine' ? await listDeskTickets(pool, arg, os.userInfo().username, {mineOnly:true}) :
@@ -469,6 +499,7 @@ async function main() {
       command === 'crm-company-history' ? await getCompanyHistoryPage(pool, payload, os.userInfo().username) :
       command === 'crm-company-followups' ? await listCompanyFollowups(pool, arg, os.userInfo().username) :
       command === 'crm-company-followups-upcoming' ? await listUpcomingCompanyFollowups(pool, os.userInfo().username) :
+      command === 'crm-outreach-followup' ? await reviewOutreachFollowup(pool, payload, os.userInfo().username) :
       command === 'crm-company-followup-create' ? await createCompanyFollowup(pool, payload, os.userInfo().username) :
       command === 'crm-company-followup-update' ? await updateCompanyFollowup(pool, payload, os.userInfo().username) :
       command === 'crm-company-csv' ? await readCompanyCsv(pool, arg, os.userInfo().username) :
@@ -562,6 +593,7 @@ async function main() {
       command === 'crm-sales-overview' ? await getSalesOverview(pool, os.userInfo().username) :
       command === 'crm-sales-pipeline' ? await getSalesPipeline(pool, os.userInfo().username) :
       command === 'crm-sales-pipeline-page' ? await getSalesPipelinePage(pool, payload, os.userInfo().username) :
+      command === 'crm-prepare-outreach' ? await prepareProspectOutreach(pool, payload, os.userInfo().username) :
       command === 'crm-mail-drafts' ? await listMailDrafts(pool, arg, os.userInfo().username) :
       command === 'mail-unsent-drafts' ? await listMailDrafts(pool, arg, os.userInfo().username,{unsentOnly:true}) :
        command === 'crm-mail-recipients' ? await suggestMailRecipients(pool, arg, os.userInfo().username) :
@@ -597,6 +629,9 @@ async function main() {
       command === 'mail-local-messages' ? await localMailMessages(pool,os.userInfo().username,payload) :
       command === 'mail-thread-conversation' ? await mergedMailConversation(pool,os.userInfo().username,payload) :
       command === 'mail-local-fetch' ? await fetchAndCacheThread(pool,os.userInfo().username,payload) :
+      command === 'mail-rule-preview' ? await runInboxRule(pool,os.userInfo().username,payload) :
+      command === 'mail-rule-apply' ? await runInboxRule(pool,os.userInfo().username,payload,true) :
+      command === 'mail-rule-history' ? await ruleHistory(pool,os.userInfo().username,payload) :
       command === 'mail-local-move' ? await moveLocalThread(pool,os.userInfo().username,payload) :
       command === 'mail-record-move' ? await moveSavedMailRecord(pool,os.userInfo().username,payload) :
       command === 'mail-filed-records' ? await listFiledSavedMail(pool,os.userInfo().username,payload) :
@@ -632,6 +667,7 @@ async function main() {
         });
       })() :
       command === 'mail-thread-send-review' ? await mailThreadSendReview(pool,os.userInfo().username,payload) :
+      command === 'mail-scheduled' ? await mailScheduled(pool,os.userInfo().username,payload) :
       command === 'mail-sent' ? await mailSent(pool,os.userInfo().username) :
       command === 'mail-professional-review' ? await reviewProfessionalSendDraft(pool,os.userInfo().username,payload) :
        command === 'mail-send-draft' ? await mailSendDraft(pool,os.userInfo().username,payload) :
@@ -662,15 +698,20 @@ async function main() {
       command === 'static-batch-commit' ? await recordStaticMetadataBatchChunk(pool, payload, os.userInfo().username) :
       command === 'pilot-lab-handoff' ? await recordPilotLabHandoff(pool, payload, os.userInfo().username, {masterReader:masterDetails}) :
       command === 'static-candidate-record' ? await recordKb001StaticEvidence(pool, payload, os.userInfo().username) :
+      command === 'control-batch-preview' ? await prepareTicketApplicabilityBatch(pool,payload,os.userInfo().username) :
+      command === 'control-batch-advice' ? await prepareTicketApplicabilityBatch(pool,payload,os.userInfo().username,{advice:true}) :
+      command === 'control-batch-save' ? await recordTicketApplicabilityBatch(pool,payload,os.userInfo().username) :
       command === 'control-detail' ? await readTicketControlDetail(pool, payload) :
       command === 'control-applicability-save' ? await recordTicketControlApplicability(pool, payload, os.userInfo().username) :
       command === 'master' ? await masterDetails(pool, arg) :
       command === 'master-init-preview' ? await previewInitialMaster(pool, arg, os.userInfo().username) :
       command === 'master-init-record' ? await recordInitialMaster(pool, payload, os.userInfo().username) :
       command === 'evidence-register' ? await evidenceRegister(pool, payload) :
+       command === 't05-queue' ? await readT05Queue(pool, arg, masterDetails) :
        command === 't05-read' ? await readT05Qualification(pool, payload, masterDetails) :
        command === 't05-preview' ? await previewT05Qualification(pool, payload, masterDetails) :
        command === 't05-record' ? await recordT05Qualification(pool, payload, os.userInfo().username, masterDetails) :
+       command === 't05-shared-scope-record' ? await recordT05SharedScope(pool, payload, os.userInfo().username, masterDetails) :
       command === 'evidence-integrity-read' ? await evidenceIntegrity(pool, payload) :
       command === 'create-ticket' ? await createDeskTicket(pool, payload, os.userInfo().username) :
       command === 'ticket-status' ? await updateDeskTicketStatus(pool, payload, os.userInfo().username) :
@@ -679,8 +720,21 @@ async function main() {
       command === 'ticket-triage-save' ? await recordTicketTriage(pool, payload, os.userInfo().username) :
       command === 'ticket-action-save' ? await recordTicketAction(pool, payload, os.userInfo().username) :
       await saveNote(pool, payload);
-    emit({ ok: true, result });
-  } finally { await pool.end(); }
+    if (["mail-local-list","mail-unsent-drafts"].includes(command) ||
+        (command === "mail-sent" && arg !== "history-only")) {
+      result = await withMailExcerpts(pool,os.userInfo().username,command,result);
+    }
+    if (["mail-thread-conversation","mail-local-messages","mail-local-fetch"].includes(command)) {
+      result = await prepareMailReader(pool,os.userInfo().username,result,
+        command === 'mail-local-messages' && payload?.include_images === true);
+    }
+  } finally {
+    // The Qt bridge delivers its response after subprocess exit. Release the
+    // canonical ARL pool as well as the Desk pool on success and refusal.
+    try { await closeCanonicalControlDatabase(); }
+    finally { await pool.end(); }
+  }
+  emit({ ok: true, result });
 }
 
 main().catch(error => {
@@ -689,7 +743,7 @@ main().catch(error => {
     /^(Invalid |Search |Note |Request |Malformed |Ticket not found|Reopen closed|Unsupported |Local assessment|Control review|Master |No recorded|Verified assessment|Status transition|Reviewed ticket|Ticket completion|Ticket changed|Assign this ticket|title is|required|client is|request description is|Archived |Close ticket|Archive reason|Ticket already|Ticket assignment|Ticket action|Closed or archived|Only the assigned|Technical scope review|Static evidence review|Batch source replay|Batch metadata evidence|Pilot lab handoff|T05 source qualification|PSA |CRM |Calendar )/.test(message);
   const operation=process.argv[2];
   const profileOperation=['crm-own-profile','crm-own-profile-save'].includes(operation);
-  const mailOperation=['mail-threads','mail-messages','mail-reply-preview','mail-thread-send-review','mail-status','mail-local-folders','mail-local-folder-create','mail-local-folder-rename','mail-local-folder-delete','mail-local-list','mail-local-company','mail-local-company-link','mail-local-ticket-links','mail-document-list','mail-document-links','mail-local-ticket-link','mail-ticket-conversations','mail-local-sync','mail-local-sync-bodies','mail-local-archive-sync','mail-archive-status','mail-attachment-options','mail-attachment-quarantine','mail-attachment-preview','mail-attachment-binary','mail-local-full-text','mail-local-messages','mail-thread-conversation','mail-local-fetch','mail-local-move','mail-local-labels','mail-local-label-create','mail-local-label-assign','mail-local-flag','mail-local-read','calendar-list','calendar-create','calendar-task-create','calendar-task-complete', 'mail-document-link', 'mail-document-candidates'].includes(operation);
+  const mailOperation=['mail-scheduled', 'mail-threads','mail-messages','mail-reply-preview','mail-thread-send-review','mail-status','mail-local-folders','mail-local-folder-create','mail-local-folder-rename','mail-local-folder-delete','mail-local-list','mail-local-company','mail-local-company-link','mail-local-ticket-links','mail-document-list','mail-document-links','mail-local-ticket-link','mail-ticket-conversations','mail-local-sync','mail-local-sync-bodies','mail-local-archive-sync','mail-archive-status','mail-attachment-options','mail-attachment-quarantine','mail-attachment-preview','mail-attachment-binary','mail-local-full-text','mail-local-messages','mail-thread-conversation','mail-local-fetch','mail-rule-apply','mail-rule-preview','mail-rule-history','mail-local-move','mail-local-labels','mail-local-label-create','mail-local-label-assign','mail-local-flag','mail-local-read','calendar-list','calendar-create','calendar-task-create','calendar-task-complete', 'mail-document-link', 'mail-document-candidates'].includes(operation);
   emit({ ok: false, error: profileOperation
     ? explainLocalError(error)
     : mailOperation ? explainMailOperationError(error)

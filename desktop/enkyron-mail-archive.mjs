@@ -2,6 +2,8 @@
 // Resend remains transport; its HTML/attachments are NEVER executed or sent
 // directly to Qt, and attachment bytes are never available to the operator
 // until a separate, approved quarantine scanner and release gate exists.
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {mailEmailDetails} from './enkyron-mail-service.mjs';
 
@@ -197,12 +199,19 @@ export async function quarantineAttachmentBytes(pool,actor,input){
 // Explicit operator read of one archived plain-text message. No provider GET,
 // no untrusted HTML, attachments, credentials or content from other workspaces.
 export async function readArchivedFullText(pool,actor,input={}){
+  return readBody(pool,actor,input,false);
+}
+
+async function readBody(pool,actor,input,inline){
   const workspace=scope(actor),mailbox=mailboxName(input?.mailbox);
   const thread=uuid(input?.thread_id),message=uuid(input?.message_id);
   if(!(await archiveSchemaReady(pool)))
     return {available:false,reason:'Full mail archive schema 113 not applied'};
   const row=(await pool.query(
     'SELECT a.body_text_full AS text,a.archive_state,a.provider_sha256, '+
+    "CASE WHEN a.archive_state='body_captured' AND octet_length(a.body_html_inert)<=2097152 "+
+    "AND (length(a.body_html_inert)>20000 OR NULLIF(btrim(a.body_text_full),'') IS NULL) "+
+    "THEN a.body_html_inert END AS html, "+
     'm.subject,m.sender AS "from",m.created_at '+
     'FROM enkyron_mail_local_messages m '+
     'JOIN enkyron_mail_full_messages a ON '+
@@ -213,14 +222,43 @@ export async function readArchivedFullText(pool,actor,input={}){
     [workspace,mailbox,thread,message]
   )).rows[0];
   if(!row)throw Error('Archived Mail message not found');
-  if(typeof row.text!=='string')
-    return {available:false,reason:'Plain-text body not available in this archive'};
+  // Only this explicit read may convert archived HTML. Pass the body via
+  // stdin, with no shell, provider credentials, browser or remote fetch.
+  let extracted=false, markup="", images=false;
+  if(row.archive_state==='body_captured' && typeof row.html==='string' &&
+      (!row.text?.trim() || (row.html.length>20000 && row.text.length<=20000))){
+    const script=fileURLToPath(new URL('./enkyron_mail_html.py',import.meta.url));
+    const result=spawnSync('python3',['-I','-S','-B',script,...(inline?[inline==='images'?'--images':'--reader']:[])],{
+      input:boundedText(row.html),encoding:'utf8',maxBuffer:inline?4194304:2097152,
+      timeout:4000,killSignal:'SIGKILL',env:{PATH:process.env.PATH||'/usr/bin:/bin'}
+    });
+    if(result.status===0 && result.stdout?.trim()){
+      const parsed=inline ? JSON.parse(result.stdout) : {text:result.stdout};
+      images=parsed.images===true;
+      if(inline==='images' && images)markup=parsed.markup;
+      if(parsed.text.trim() && parsed.text.trim().length >= (row.text?.trim().length || 0)){
+        row.text=parsed.text;
+        extracted=true;
+        if(inline)markup=parsed.markup;
+      }
+    }else if(!row.text?.trim()){
+      return {available:false,reason:'No readable archived text'};
+    }
+  }
+  if(typeof row.text!=='string' || !row.text.trim()){
+    if(inline && images)row.text='[No readable text. Images may contain the message.]';
+    else return {available:false,reason:'Plain-text body not available in this archive'};
+  }
   if(Buffer.byteLength(row.text,'utf8')>2097152)
     throw Error('Archived Mail text is larger than approved limit');
   return {available:true,mailbox,thread_id:thread,message_id:message,
     subject:row.subject,from:row.from,created_at:row.created_at,
+    ...(images?{reader_images:true}:{}),
+    ...(markup?{reader_markup:markup}:{}),
     text:row.text,archive_state:row.archive_state,sha256:row.provider_sha256,
-    notice:row.archive_state==='body_captured'
+    notice:extracted
+      ? 'Text extracted from archived HTML. Images, scripts and active links omitted.'
+      :row.archive_state==='body_captured'
       ?'Body captured in NEMORYTH; attachments are not certified archived.'
       :'Archive incomplete; verify source before relying on this content.'};
 }
@@ -246,4 +284,35 @@ export async function mailArchiveStatus(pool,actor,input={}){
   )).rows[0];
   return {available:true,...row,
     note:'Attachment metadata is not an archived attachment; scanner approval required.'};
+}
+
+// Enrich explicit reader requests only. Leave previews, replies, attachments
+// and the archive untouched. Keep work bounded even in a very long thread.
+export async function prepareMailReader(pool, actor, result, includeImages=false) {
+  if (!Array.isArray(result?.items) || !UUID.test(result.thread_id) ||
+      !['direction', 'support'].includes(result.mailbox)) return result;
+  let remaining = 3;
+  const items = result.items.slice();
+  for (let i = Math.min(items.length, 50) - 1; i >= 0 && remaining; --i) {
+    const m = items[i];
+    if (m?.archive_state !== 'body_captured' || !UUID.test(m.id) ||
+        !(m.preview_truncated || m.html_preview_truncated)) continue;
+    remaining--;
+    try {
+      const body = await readBody(pool, actor, {
+        mailbox:result.mailbox, thread_id:result.thread_id, message_id:m.id
+      }, includeImages===true?'images':true);
+      if (body.available && body.archive_state === 'body_captured' &&
+          body.thread_id === result.thread_id && body.mailbox === result.mailbox &&
+          body.message_id === m.id && body.text.trim()) {
+        items[i] = {...m, ...(body.reader_images?{reader_images:true}:{}),
+                    ...(body.reader_markup?{reader_markup:body.reader_markup}:{}),
+                    reader_text:body.text.slice(0,120000),
+                    reader_more:body.text.length>120000};
+      }
+    } catch {
+      // A failed conversion must leave the original preview and manual reader intact.
+    }
+  }
+  return {...result, items};
 }

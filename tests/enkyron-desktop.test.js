@@ -63,3 +63,15 @@ test('ENKYRON native UI compiles as Python without starting Qt', t => {
   assert.match(source, /class EnkyronWindow\(QMainWindow\)/);
   assert.doesNotMatch(source, /QWebEngine|QWebView|http:\/\/127\.0\.0\.1/);
 });
+
+
+test('ENKYRON distinguishes manual applicability from the primary guided resume action', () => {
+  const source = readFileSync('desktop/enkyron.py', 'utf8');
+  const guide = readFileSync('desktop/enkyron_assessment_guide.py', 'utf8');
+  assert.match(source, /self\.control_review_button = QPushButton\("Review applicability decisions…"\)/);
+  assert.match(source, /self\.control_review_button\.setObjectName\("manualApplicabilityReview"\)/);
+  assert.match(source, /self\.control_review_button\.clicked\.connect\(self\.open_control_review\)/);
+  assert.doesNotMatch(source, /QPushButton\("Continue assessment · Review controls/);
+  assert.match(guide, /self\.button = QPushButton\("Continue assessment"\)/);
+  assert.match(guide, /self\.button\.clicked\.connect\(self\.advance\)/);
+});

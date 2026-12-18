@@ -33,7 +33,7 @@ export function verifyThreadReplySnapshot({
   replyAll=false,
   additionalCc=[],
   additionalBcc=[],
-  text=''
+  styles, text=''
 }={}){
   if(!MAILBOXES.has(mailbox))
     throw Error('M03-H invalid mailbox');
@@ -56,7 +56,7 @@ export function verifyThreadReplySnapshot({
     replyAll,
     additionalCc,
     additionalBcc,
-    text
+    styles, text
   });
 
   if(!sameHash(
@@ -75,7 +75,7 @@ export function verifyThreadReplySnapshot({
   // Return a detached, frozen snapshot for future DB preparation.
   // Deliberately exposes NO function that can send this email.
   const request=Object.freeze({
-    text:fresh.provider_request.text,
+    ...fresh.provider_request,
     cc:Object.freeze([...fresh.provider_request.cc]),
     bcc:Object.freeze([...fresh.provider_request.bcc])
   });

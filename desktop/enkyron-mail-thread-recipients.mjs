@@ -2,6 +2,7 @@
  * ENKYRON M03-F: recipient plan for an existing Resend thread.
  * Pure computation: no provider POST, database mutation or email sending.
  */
+import {mailPresentation} from './enkyron-mail-professional-payload.mjs';
 import {createHash} from 'node:crypto';
 import {
   mailAddress,validateRecipientGroups
@@ -106,6 +107,7 @@ export function planThreadReply(message,options={}){
   // Do not set reply_all=true: that could copy unreviewed addresses.
   const providerRequest={
     text,
+    ...mailPresentation(text,options.styles),
     cc:recipients.cc,
     bcc:recipients.bcc
   };

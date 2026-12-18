@@ -16,20 +16,28 @@ from decimal import Decimal, InvalidOperation
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QProcess, QTimer, Qt, QSize, QUrl, QSaveFile, QIODevice
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtCore import QDate, QTime, QProcess, QTimer, Qt, QSize, QUrl, QSaveFile, QIODevice, QSettings
+from PySide6.QtGui import QColor, QDesktopServices, QShortcut, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QFileDialog,
     QInputDialog,
-    QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QSpinBox, QDateEdit, QTabWidget,
+    QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QSpinBox, QDateEdit, QTimeEdit, QTabWidget,
     QTableWidget, QTableWidgetItem, QAbstractItemView, QHeaderView, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 if __package__:
-    from .enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing
+    from . import enkyron_ticket_files as ticket_files
+    from .enkyron_reply_recovery import ReplyRecovery
+    from .enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing, copy_outgoing
+    from .enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
+    from .enkyron_prospect_discovery import qualification_evidence
 else:
-    from enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing
+    import enkyron_ticket_files as ticket_files
+    from enkyron_reply_recovery import ReplyRecovery
+    from enkyron_mail_outgoing import add_outgoing, list_outgoing, remove_outgoing, bind_outgoing, discard_new_outgoing, copy_outgoing
+    from enkyron_outreach_brochure import BROCHURE_FILENAME, brochure_digest, attach_brochure
+    from enkyron_prospect_discovery import qualification_evidence
 
 if __package__:
     from .enkyron_proposal_pdf import export_draft_pdf
@@ -38,12 +46,13 @@ if __package__:
     from .enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from .enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from .enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from .enkyron_mail_workspace import MailInboxView, format_mail_messages
-    from .enkyron_calendar_view import MailCalendarView, parse_task_mail_source
+    from .enkyron_mail_workspace import AttachmentDropZone, MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date
+    from .enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from .enkyron_mission_board import MissionBoardView
     from .enkyron_pilot_lab import PilotLabPanel
     from .enkyron_control_review import ControlReviewDialog
     from .enkyron_scope_review import ScopeReviewDialog
+    from .enkyron_assessment_guide import AssessmentGuide
     from .enkyron_t05_dialog import T05QualificationDialog
     from .enkyron_test_import import HistoricalTestImportDialog
 else:
@@ -53,12 +62,13 @@ else:
     from enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from enkyron_mail_workspace import MailInboxView, format_mail_messages
-    from enkyron_calendar_view import MailCalendarView, parse_task_mail_source
+    from enkyron_mail_workspace import AttachmentDropZone, MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date
+    from enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from enkyron_mission_board import MissionBoardView
     from enkyron_pilot_lab import PilotLabPanel
     from enkyron_control_review import ControlReviewDialog
     from enkyron_scope_review import ScopeReviewDialog
+    from enkyron_assessment_guide import AssessmentGuide
     from enkyron_t05_dialog import T05QualificationDialog
     from enkyron_test_import import HistoricalTestImportDialog
 
@@ -74,6 +84,33 @@ CRM_SECTORS = (
     "Telecommunications", "Education", "Public Sector", "Other",
 )
 
+
+
+CRM_CONTACT_ROLES = (
+    "Founder", "Co-Founder", "Founder & CEO", "Co-Founder & CEO",
+    "CEO", "President", "Managing Director", "COO", "CFO", "CTO", "CIO",
+    "CISO", "Chief AI Officer", "Chief Product Officer", "Chief Risk Officer",
+    "VP Engineering", "Head of Engineering", "Head of Security", "Head of AI",
+    "Head of IT", "Head of Compliance", "Compliance Officer", "DPO",
+    "Security Engineer", "AI Engineer", "Software Engineer", "Developer",
+    "Product Manager", "Head of Sales", "Business Development",
+    "Partnerships", "Procurement", "Consultant", "General Enquiries", "Other", "Unknown",
+)
+
+
+class CRMRoleSelector(QComboBox):
+    """Controlled role vocabulary; preserve an existing legacy title verbatim."""
+
+    def __init__(self, current=""):
+        super().__init__()
+        self.setEditable(False)
+        self.addItems(["", *CRM_CONTACT_ROLES])
+        if current and current not in CRM_CONTACT_ROLES:
+            self.addItem(current)
+        self.setCurrentText(current)
+
+    def text(self):
+        return self.currentText()
 
 
 class MailRecipientCompleter(QCompleter):
@@ -120,8 +157,9 @@ QLabel#sectionTitle { font-size: 15px; font-weight: bold; }
 QLabel#subtle { color: #587184; }
 QPushButton { border-radius: 6px; border: 1px solid #cbd9e2; padding: 9px 14px; background: white; }
 QPushButton:hover { background: #eaf2f6; }
-QPushButton#primary { background: #146b7b; color: white; border: 1px solid #146b7b; }
-QPushButton#primary:hover { background: #115966; }
+QPushButton#primary, QPushButton#enkyronMailSend { background: #146b7b; color: white; border: 1px solid #146b7b; }
+QPushButton#primary:hover, QPushButton#enkyronMailSend:hover { background: #115966; }
+QPushButton#enkyronMailSend:disabled { background: #e8edf1; color: #8193a1; border: 1px solid #cbd9e2; }
 QPushButton:disabled { background: #e8edef; color: #8193a1; }
 QLineEdit, QPlainTextEdit { border: 1px solid #cfdae3; border-radius: 6px; padding: 8px; background: white; }
 QTabWidget::pane { border: 1px solid #d8e2ea; background: white; }
@@ -291,6 +329,14 @@ class DesktopBridge:
             if callback:
                 callback(None, "ENKYRON is closing")
             return
+        if action in ("crm-prospect-discover", "crm-prospect-research",
+                      "crm-prospect-qualify") and (
+                os.environ.get("ENKYRON_UX_PREVIEW_READ_ONLY") == "1"
+                or os.environ.get("ENKYRON_UAT_DATABASE") is not None
+                or os.environ.get("ENKYRON_UAT_GUARD") is not None):
+            if callback:
+                callback(None, "Prospect research and AI are disabled in synthetic UAT.")
+            return
         # Synthetic UX preview is not a laboratory execution environment.
         # This gate runs BEFORE QProcess creation, including the direct Python
         # pilot bridge that does not pass through the Node UAT allowlist.
@@ -323,6 +369,24 @@ class DesktopBridge:
             module = ("desktop.enkyron_operator_state" if action == "operator-state"
                       else "desktop.enkyron_evidence")
             process.setArguments(["-m", module])
+        elif action == "crm-prospect-discover":
+            # Metadata lookup only: never invoke an MCP server or tool.
+            process.setProgram(sys.executable)
+            process.setArguments([
+                "-I", "-B", str(ROOT / "desktop" / "enkyron_prospect_discovery.py")
+            ])
+        elif action == "crm-prospect-research":
+            # Isolated standard-library reader: no CRM or mail service imports.
+            process.setProgram(sys.executable)
+            process.setArguments([
+                "-I", "-B", str(ROOT / "desktop" / "enkyron_prospect_research.py"), arg
+            ])
+        elif action == "crm-prospect-qualify":
+            # The advisory worker reuses the ARL Ollama client; no CRM/mail imports.
+            process.setProgram("node")
+            process.setArguments([
+                str(ROOT / "desktop" / "enkyron-prospect-ai.mjs")
+            ])
         elif action in ("test-import-preview", "test-import-record"):
             process.setProgram("node")
             process.setArguments([
@@ -403,9 +467,9 @@ class DesktopBridge:
         process.start()
         # Allow the canonical ARL reader's bounded 75s timeout to finish and
         # return a structured refusal before the Qt supervisor terminates it.
-        timer.start(95000 if action in ("pilot-lab-run", "pilot-lab-handoff", "operator-state", "assessment-link", "control-queue", "control-detail", "control-applicability-save", "source-review", "static-candidate-collect", "static-candidate-record", "batch-source-replay", "static-batch-preview", "static-batch-commit", "master-init-preview", "master-init-record") else
+        timer.start(60000 if action.startswith("ticket-files-") else 195000 if action == "control-batch-advice" else 120000 if action == "t05-read" else 105000 if action == "crm-prospect-qualify" else 95000 if action in ("control-batch-preview", "control-batch-save", "pilot-lab-run", "pilot-lab-handoff", "operator-state", "assessment-link", "control-queue", "control-detail", "control-applicability-save", "source-review", "static-candidate-collect", "static-candidate-record", "batch-source-replay", "static-batch-preview", "static-batch-commit", "master-init-preview", "master-init-record") else
                     60000 if action in ("evidence-summary", "evidence-pack", "mail-attachment-quarantine", "mail-attachment-preview") else
-                    45000 if action in ("assessment-report-open", "crm-csv-import-commit", "mail-local-sync", "mail-local-sync-bodies", "mail-attachment-binary", "mail-thread-conversation") else
+                    45000 if action in ("crm-prospect-discover", "crm-prospect-research", "assessment-report-open", "crm-csv-import-commit", "mail-local-sync", "mail-local-sync-bodies", "mail-attachment-binary", "mail-thread-conversation") else
                     15000)
 
 
@@ -425,6 +489,58 @@ class DetachableModuleWindow(QMainWindow):
     def closeEvent(self, event):
         self._on_return()
         super().closeEvent(event)
+
+
+def _remember_attachment(window, mailbox, thread, record, raw):
+    """Cache only digest and identity of explicitly fetched bytes for this session."""
+    if not record.get("attachment_id") or not record.get("message_id"):
+        return
+    cache = window.__dict__.setdefault("_attachment_digests", {})
+    key = (mailbox, thread, record["message_id"], record["attachment_id"])
+    cache[key] = hashlib.sha256(raw).hexdigest()
+    if len(cache) > 512:
+        cache.pop(next(iter(cache)))
+
+
+def _received_rows(window, mailbox, thread, items):
+    """Keep all references. A filename and byte count never prove equality."""
+    logos = {}
+    for box in MailSignatures.accounts:
+        for kind in MailSignatures.kinds:
+            for style in MailSignatures.styles(box, kind):
+                if style[2] != "png":
+                    continue
+                try:
+                    png = base64.b64decode(style[3], validate=True)
+                except ValueError:
+                    continue
+                if png:
+                    logos[hashlib.sha256(png).hexdigest()] = len(png)
+    cache = getattr(window, "_attachment_digests", {})
+    groups = {}
+    for rec in items:
+        if not isinstance(rec, dict):
+            continue
+        name = str(rec.get("filename") or "Unnamed file")
+        size = str(rec.get("size"))
+        key = (mailbox, thread, rec.get("message_id"), rec.get("attachment_id"))
+        digest = cache.get(key)
+        if not digest and rec.get("state") == "quarantined_unscanned":
+            digest = rec.get("digest")
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            digest = None
+        note = ""
+        if digest in logos and str(logos[digest]) == size:
+            note = "Signature image match"
+        elif (not digest and re.fullmatch(r"image-?[0-9]+[.]png", name, re.I)
+              and any(str(n) == size for n in logos.values())):
+            note = "Possible signature image"
+        elif not digest and re.fullmatch(r"image-?[0-9]+[.](png|jpe?g)", name, re.I):
+            note = "Possible inline image"
+        # Keep differently named files and quarantine actions distinct.
+        group = (digest, name, size, rec.get("state")) if digest else object()
+        groups.setdefault(group, []).append((rec, note))
+    return groups.values()
 
 
 class EnkyronWindow(QMainWindow):
@@ -480,6 +596,7 @@ class EnkyronWindow(QMainWindow):
         self.crm_company_id = None
         self.crm_pending_company_id = None
         self.crm_company_dialog = None
+        self.crm_direct_opportunity_dialog = None
         self.crm_record_edit_dialog = None
         self.crm_record_history_dialog = None
         self.crm_contact_dialog = None
@@ -882,7 +999,10 @@ class EnkyronWindow(QMainWindow):
         self.ticket_related_mail.setEnabled(False)
         self.ticket_related_mail.clicked.connect(self.open_ticket_related_mail)
         detail_nav.addWidget(self.ticket_related_mail)
-        self.ticket_documents_button = QPushButton("Linked documents…")
+        attach_button = QPushButton("Attach files…")
+        attach_button.clicked.connect(lambda: ticket_files.attach(self, self.current_ticket, self))
+        detail_nav.addWidget(attach_button)
+        self.ticket_documents_button = QPushButton("Documents…")
         self.ticket_documents_button.setObjectName(
             "enkyronTicketLinkedDocuments"
         )
@@ -902,6 +1022,8 @@ class EnkyronWindow(QMainWindow):
         self.meta.setObjectName("subtle")
         self.meta.setWordWrap(True)
         body.addWidget(self.meta)
+        self.assessment_guide = AssessmentGuide(self)
+        body.addWidget(self.assessment_guide)
 
         self.tabs = QTabWidget()
         body.addWidget(self.tabs, 1)
@@ -1158,8 +1280,14 @@ class EnkyronWindow(QMainWindow):
         self.batch_record_button.clicked.connect(self.review_static_metadata_batch)
         evidence_l.addWidget(self.batch_record_button)
         work_actions = QHBoxLayout()
-        self.control_review_button = QPushButton("Continue assessment · Review controls…")
-        self.control_review_button.setObjectName("primary")
+        # The ticket-level guide is the single primary resume action.
+        # Keep the manual applicability tool available for corrections.
+        self.control_review_button = QPushButton("Review applicability decisions…")
+        self.control_review_button.setObjectName("manualApplicabilityReview")
+        self.control_review_button.setToolTip(
+            "Manual applicability review or correction. Use Continue assessment "
+            "at the top of the ticket to resume the next pending assessment step."
+        )
         self.control_review_button.setEnabled(False)
         self.control_review_button.clicked.connect(self.open_control_review)
         work_actions.addWidget(self.control_review_button)
@@ -1229,7 +1357,7 @@ class EnkyronWindow(QMainWindow):
             self.select_batch_review_control)
         review_layout.addWidget(self.batch_review_table, 1)
         self.batch_review_open = QPushButton(
-            "Review selected control · no automatic decision…")
+            "Review selected applicability decision…")
         self.batch_review_open.setEnabled(False)
         self.batch_review_open.clicked.connect(self.open_control_review)
         review_layout.addWidget(self.batch_review_open)
@@ -1495,6 +1623,10 @@ class EnkyronWindow(QMainWindow):
         self.crm_contact_edit.setEnabled(False)
         self.crm_contact_edit.clicked.connect(self.open_edit_contact)
         contacts_heading.addWidget(self.crm_contact_edit)
+        self.crm_contact_outreach = QPushButton("Prepare outreach…")
+        self.crm_contact_outreach.setEnabled(False)
+        self.crm_contact_outreach.clicked.connect(self.open_selected_contact_outreach)
+        contacts_heading.addWidget(self.crm_contact_outreach)
         self.crm_contact_tickets_button = QPushButton("Contact ticket links…")
         self.crm_contact_tickets_button.setEnabled(False)
         self.crm_contact_tickets_button.clicked.connect(self.open_contact_ticket_links)
@@ -1631,12 +1763,12 @@ class EnkyronWindow(QMainWindow):
 
         prospects_page = QWidget()
         prospect_l = QVBoxLayout(prospects_page)
-        prospect_l.setSpacing(12)
+        prospect_l.setContentsMargins(10, 8, 10, 8)
+        prospect_l.setSpacing(6)
         prospect_l.addWidget(section_title("CRM · EXISTING COMMERCIAL PROSPECTS"))
         crm_warning = QLabel(
-            "Read-only inventory from sales_prospects, if installed locally. "
-            "Candidate companies and buyer names are NOT verified CRM entities. "
-            "No contacts are automatically created or merged."
+            "Read-only legacy inventory (sales_prospects). Candidates and buyers are "
+            "not verified CRM entities. No contacts are automatically created or merged."
         )
         crm_warning.setWordWrap(True)
         prospect_l.addWidget(crm_warning)
@@ -1651,9 +1783,8 @@ class EnkyronWindow(QMainWindow):
         prospect_l.addLayout(crm_actions)
         self.crm_notice = QLabel("Prospect inventory has not been read.")
         self.crm_notice.setWordWrap(True)
-        prospect_l.addWidget(self.crm_notice)
         pages_row = QHBoxLayout()
-        pages_row.addStretch()
+        pages_row.addWidget(self.crm_notice, 1)
         self.crm_previous = QPushButton("← Previous")
         self.crm_previous.setEnabled(False)
         self.crm_previous.clicked.connect(self.previous_prospect_page)
@@ -1670,6 +1801,8 @@ class EnkyronWindow(QMainWindow):
             ["Company candidate", "Buyer candidate", "Stage", "Source", "Updated"]
         )
         self.crm_table.setAlternatingRowColors(True)
+        self.crm_table.setMinimumHeight(140)
+        self.crm_table.verticalHeader().setDefaultSectionSize(26)
         for column in (0, 1, 3):
             self.crm_table.horizontalHeader().setSectionResizeMode(
                 column, QHeaderView.ResizeMode.Stretch
@@ -1685,7 +1818,20 @@ class EnkyronWindow(QMainWindow):
         )
         self.crm_table.itemSelectionChanged.connect(self.show_prospect)
         self.crm_table.cellDoubleClicked.connect(self.open_research_company_from_table)
-        prospect_l.addWidget(self.crm_table, 1)
+        # Give the prospect list the available space; the operator can resize
+        # the provenance pane without changing the selected record.
+        self.crm_prospect_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.crm_prospect_splitter.setChildrenCollapsible(False)
+        self.crm_prospect_splitter.setHandleWidth(8)
+        self.crm_prospect_splitter.setStyleSheet(
+            "QSplitter::handle { background: #d8e2ea; } "
+            "QSplitter::handle:hover { background: #176e81; }"
+        )
+        self.crm_prospect_splitter.addWidget(self.crm_table)
+        prospect_detail_page = QWidget()
+        prospect_detail_l = QVBoxLayout(prospect_detail_page)
+        prospect_detail_l.setContentsMargins(0, 4, 0, 0)
+        prospect_detail_l.setSpacing(4)
         prospect_header = QHBoxLayout()
         prospect_header.addWidget(section_title("CANDIDATE PROVENANCE"))
         prospect_header.addStretch()
@@ -1697,13 +1843,18 @@ class EnkyronWindow(QMainWindow):
         self.crm_plan_followup.setEnabled(False)
         self.crm_plan_followup.clicked.connect(self.open_prospect_followup)
         prospect_header.addWidget(self.crm_plan_followup)
-        prospect_l.addLayout(prospect_header)
+        prospect_detail_l.addLayout(prospect_header)
         self.crm_details = make_text_area()
-        self.crm_details.setMaximumHeight(180)
+        self.crm_details.setMinimumHeight(64)
         self.crm_details.setPlaceholderText(
             "Select a candidate for its source and recorded buyer details."
         )
-        prospect_l.addWidget(self.crm_details)
+        prospect_detail_l.addWidget(self.crm_details, 1)
+        self.crm_prospect_splitter.addWidget(prospect_detail_page)
+        self.crm_prospect_splitter.setStretchFactor(0, 1)
+        self.crm_prospect_splitter.setStretchFactor(1, 0)
+        self.crm_prospect_splitter.setSizes([480, 120])
+        prospect_l.addWidget(self.crm_prospect_splitter, 1)
         self.crm_tabs.addTab(prospects_page, "Existing prospect research")
         followups_page = QWidget()
         followups_l = QVBoxLayout(followups_page)
@@ -1870,12 +2021,21 @@ class EnkyronWindow(QMainWindow):
         # is exclusively through the persistent Mail folder tree.
         self.crm_mail_folders.tabBar().hide()
         mail_l.addWidget(self.crm_mail_folders, 1)
-        self.mail_inbox = MailInboxView()
+        self.mail_inbox = MailInboxView(window_factory=make_workspace_window)
+        if not self.ux_preview_read_only and not self.enk05_uat_ui:
+            self.mail_inbox.reply_recovery = ReplyRecovery(self)
         self.mail_inbox.set_local_mode()
+        self.mail_inbox.notificationOpened.connect(self.open_mail_thread_window)
+        self.mail_inbox.workspaceRequested.connect(self.open_mail_workspace_target)
         self.mail_inbox.document_dossier_button.clicked.connect(
             self.open_mail_save_to_dossier
         )
         self.mail_inbox.localMoveRequested.connect(self.move_local_mail)
+        self.mail_inbox.quickStepRequested.connect(self.apply_mail_step)
+        self.mail_inbox.rule_bridge = self.bridge
+        self.mail_inbox.rulesApplied.connect(self.refresh_after_rules)
+        self.mail_inbox.categoryRequested.connect(self.create_local_label)
+        self.mail_inbox.batchMoveRequested.connect(self.move_local_mail_batch)
         self.mail_inbox.localRecordMoveRequested.connect(self.move_saved_mail_record)
         self.mail_inbox.filedRecordMoveRequested.connect(self.move_filed_mail_record)
         self.mail_inbox.filedRecordOpenRequested.connect(self.open_filed_mail_record)
@@ -1906,12 +2066,16 @@ class EnkyronWindow(QMainWindow):
         )
         self.mail_inbox.refreshRequested.connect(self.sync_local_mail)
         self.mail_inbox.mailboxChanged.connect(self.load_local_mail)
+        self.mail_inbox.scheduledRequested.connect(self.open_scheduled_mail)
         self.mail_inbox.folderChanged.connect(
             lambda _folder: self.load_local_mail(self.mail_inbox.selected_mailbox)
         )
         self.mail_inbox.threadRequested.connect(self.read_mail_thread)
         self.mail_inbox.threadOpenRequested.connect(self.open_mail_thread_window)
         self.mail_inbox.replyRequested.connect(self.prepare_mail_reply)
+        self.mail_inbox.archivedImagesRequested.connect(self.load_archived_mail_images)
+        self.mail_inbox.replyAllRequested.connect(
+            lambda mailbox, thread: self.prepare_mail_reply(mailbox, thread, reply_all=True))
         self.mail_inbox.forwardRequested.connect(self.prepare_mail_forward)
         self.mail_inbox.fullTextRequested.connect(self.open_archived_full_text)
         self.mail_inbox.attachmentRequested.connect(self.open_mail_attachments)
@@ -1921,8 +2085,12 @@ class EnkyronWindow(QMainWindow):
         self.mail_inbox.localCompanyLinkRequested.connect(self.open_mail_company_link)
         self.mail_inbox.linkedCompanyOpenRequested.connect(self.open_mail_linked_company)
         self.mail_inbox.localTicketLinkRequested.connect(self.open_mail_ticket_link)
+        self.mail_inbox.eventFromMailRequested.connect(
+            lambda box, thread, subject: self.open_mail_followup_task(
+                box, thread, subject, appointment=True))
         self.mail_inbox.taskFromMailRequested.connect(
             self.open_mail_followup_task)
+        self.mail_inbox.waitForReplyRequested.connect(self.open_saved_mail_followup_task)
         self.mail_inbox.taskFromSavedMailRequested.connect(
             self.open_saved_mail_followup_task)
         self.mail_inbox.replySubmitRequested.connect(
@@ -2392,6 +2560,11 @@ class EnkyronWindow(QMainWindow):
             self.open_calendar_source_mail)
         self.calendar_view.companyFollowupRequested.connect(
             self.open_calendar_company_followup)
+        self.mail_day = MailDayPanel(self.mail_inbox, self.calendar_view, self.bridge)
+        self.mail_inbox.install_day_panel(self.mail_day)
+        self.calendar_reminders = CalendarReminders(self.calendar_view, self.bridge)
+        self.mail_day.wait_status = self.calendar_reminders.wait_status
+        self.calendar_reminders.waitChanged.connect(self.mail_day.refresh)
         self.pages.addWidget(self.calendar_view)
         # ENK-08: internal planning Mission Board; audited edits are schema-gated.
         self.mission_board = MissionBoardView()
@@ -2487,12 +2660,13 @@ class EnkyronWindow(QMainWindow):
             else:
                 msg = "Email configured · Direction and Support"
             self.crm_mail_connection.setText(msg)
-            self.load_local_mail_metadata()
-            self.load_local_mail(self.mail_inbox.selected_mailbox)
             # Only a configured, readable provider Inbox may be polled.
             eligible = (self.mail_provider_ready and data.get("schema_ready") is True
                         and any(x.get("can_read") is True
                                 for x in permitted if isinstance(x, dict)))
+            self.mail_inbox.set_inbox_status("Checking Resend…" if eligible else msg)
+            self.load_local_mail_metadata()
+            self.load_local_mail(self.mail_inbox.selected_mailbox)
             if eligible:
                 self.mail_poll_timer.start()
                 self.poll_local_inbox()
@@ -2500,10 +2674,12 @@ class EnkyronWindow(QMainWindow):
                 self.mail_poll_timer.stop()
         self.bridge.call("mail-status", callback=received)
 
-    def load_local_mail_metadata(self):
+    def load_local_mail_metadata(self, arrivals=None, account=None):
         def folders(data, error):
             if not error and isinstance(data, dict):
                 self.mail_inbox.set_local_folders(data.get("folders") or [])
+                if arrivals and self.mail_status_loaded and self.mail_provider_ready:
+                    self.mail_inbox.notify_arrivals(arrivals, data.get("folders") or [], account)
         def labels(data, error):
             if not error and isinstance(data, dict):
                 self.mail_inbox.set_local_labels(data.get("labels") or [])
@@ -2516,7 +2692,7 @@ class EnkyronWindow(QMainWindow):
             return
         self.load_local_mail(search=query.strip(), page=0)
 
-    def load_local_mail(self, mailbox=None, *, search=None, page=0):
+    def load_local_mail(self, mailbox=None, *, search=None, page=0, after_action=False):
         if not hasattr(self, "mail_inbox") or not self.mail_inbox.local_mode:
             return
         mailbox = mailbox or self.mail_inbox.selected_mailbox or "all"
@@ -2533,9 +2709,14 @@ class EnkyronWindow(QMainWindow):
             return
         folder = self.mail_inbox.selected_folder
         sort = self.mail_inbox.mail_sort.currentData() or "newest"
+        quick = self.mail_inbox.quick_filter.currentData()
+        field = self.mail_inbox.search_scope.currentData()
+        request = object()
+        self._mail_list_request = request
         self.mail_inbox.set_connection_state("connected")
         self.mail_inbox.search.setEnabled(True)
-        self.mail_inbox.refresh_button.setEnabled(self.mail_provider_ready)
+        self.mail_inbox.set_sync_enabled(self.mail_provider_ready and not self._mail_auto_running
+                                         and not getattr(self, "_mail_sync_running", False))
         self.mail_inbox.connection_label.setVisible(False)
         if folder in ("sent", "drafts"):
             self.mail_inbox._clear_threads(
@@ -2546,21 +2727,36 @@ class EnkyronWindow(QMainWindow):
             return
         query = (self.mail_inbox._local_search_query or ""
                  if search is None else str(search).strip())
+        criteria = dict(self.mail_inbox.active_criteria)
+        searching = bool(query or criteria)
+        keep_panel = searching or self.mail_inbox.filter_button.isChecked()
         if not isinstance(page, int) or not 0 <= page <= 1000:
             return
-        self.mail_inbox._clear_threads(
-            "Searching saved messages…" if query else "Loading saved mail…",
-            preserve_search=bool(query)
-        )
-        request_folder = "all" if query else folder
+        if not after_action:
+            self.mail_inbox._clear_threads(
+                "Searching saved messages…" if searching else "Loading saved mail…",
+                preserve_search=keep_panel
+            )
+        request_folder = "all" if searching else folder
         def received(data, error):
             if (self.mail_inbox.selected_mailbox not in (None, mailbox)
                     or folder != self.mail_inbox.selected_folder
+                    or self._mail_list_request is not request
+                    or criteria != self.mail_inbox.active_criteria
+                    or (query and field != self.mail_inbox.search_scope.currentData())
+                    or quick != self.mail_inbox.quick_filter.currentData()
                     or sort != self.mail_inbox.mail_sort.currentData()
                     or (query and self.mail_inbox.search.text().strip().casefold()
                         != query.casefold())):
                 return
+            if after_action and (self.mail_inbox._grouping or self.mail_inbox._batch_pending
+                                 or not self.mail_inbox.reply_editor.isHidden()):
+                return
             if error or not isinstance(data, dict):
+                if after_action:
+                    self.mail_inbox.connection_label.setText("Could not refresh local Mail. Refresh to verify the folder.")
+                    self.mail_inbox.connection_label.show()
+                    return
                 self.mail_inbox._show_empty(
                     "Local mail unavailable",
                     "Check the PostgreSQL Mail schema and local access."
@@ -2569,11 +2765,12 @@ class EnkyronWindow(QMainWindow):
             self.mail_inbox.show_threads(
                 mailbox, data.get("items") or [],
                 bool(data.get("has_more")), folder,
-                search_query=query if query else None, page=page
+                search_query=query if keep_panel else None, page=page, after_action=after_action
             )
-            if folder in ("archive", "spam", "trash") and not query and page == 0:
+            if folder in ("archive", "spam", "trash") and not searching and page == 0 and quick == "all":
                 def filed(records, problem):
-                    if (self.mail_inbox.selected_folder != folder
+                    if (self._mail_list_request is not request
+                            or self.mail_inbox.selected_folder != folder
                             or self.mail_inbox.selected_mailbox != mailbox):
                         return
                     if problem or not isinstance(records, dict):
@@ -2586,7 +2783,8 @@ class EnkyronWindow(QMainWindow):
                     payload={"folder":folder,"mailbox":mailbox},callback=filed)
         self.bridge.call("mail-local-list",
             payload={"mailbox":mailbox,"folder":request_folder,
-                     "search":query,"page":page,"sort":sort},callback=received)
+                     "search":query,"page":page,"sort":sort,"filter":quick,"field":field,
+                     **({"criteria": criteria} if criteria else {})},callback=received)
 
     def archive_mail_batch(self):
         """Archive up to four saved messages in NEMORYTH, if schema 113 exists.
@@ -2607,13 +2805,13 @@ class EnkyronWindow(QMainWindow):
                 status = self.mail_inbox.connection_label.text()
                 summary = (" · NEMORYTH: {} full content archived"
                            " (attachments remain quarantined)").format(count)
-                self.mail_inbox.connection_label.setText(status + summary)
+                self.mail_inbox.connection_label.setText(status + summary if status else summary.removeprefix(" · "))
                 self.mail_inbox.connection_label.setVisible(True)
         self.bridge.call("mail-local-archive-sync",
                          payload={"mailbox":"all"},callback=received)
 
     def poll_local_inbox(self):
-        """Check provider Inboxes automatically and cache recent text locally.
+        """Check Inboxes and possible replies in Spam automatically and cache recent text locally.
 
         Initial check runs when Mail is configured, then every 60 seconds.
         Resend calls are GET only. No sending, deletion, folder mutation,
@@ -2624,25 +2822,42 @@ class EnkyronWindow(QMainWindow):
                 or self._mail_auto_running):
             return
         self._mail_auto_running = True
-        self.mail_inbox.refresh_button.setEnabled(False)
+        self.mail_inbox.set_sync_enabled(False)
 
-        def complete(note="", refresh=False):
+        account = self.mail_inbox._account_preferences()
+        def complete(note="", refresh=False, reopened=False, routine=False, arrivals=None):
             self._mail_auto_running = False
-            self.mail_inbox.refresh_button.setEnabled(self.mail_provider_ready)
+            self.mail_inbox.set_sync_enabled(self.mail_provider_ready)
+            if note:
+                self.mail_inbox.set_inbox_status(note)
             if note and self.mail_inbox.selected_folder == "inbox":
-                self.mail_inbox.connection_label.setText(note)
-                self.mail_inbox.connection_label.setVisible(True)
-            if refresh:
-                self.load_local_mail_metadata()
+                banner = self.mail_inbox.connection_label
+                if not routine:
+                    banner.setText(note)
+                    banner.setProperty("pollWarning", note)
+                    banner.show()
+                elif banner.text() == banner.property("pollWarning"):
+                    banner.clear()
+                    banner.hide()
+            if refresh or arrivals:
+                self.load_local_mail_metadata(arrivals, account)
+            if reopened and self.mail_inbox.selected_folder == "sent" and not self.mail_inbox.reply_editor.isVisible():
+                self.load_mail_sent()
             if not refresh or self.mail_inbox.selected_folder != "inbox":
                 return
             if (self.mail_inbox._local_page != 0
                     or self.mail_inbox.search.text().strip()
-                    or self.mail_inbox._local_search_query):
+                    or self.mail_inbox._local_search_query or self.mail_inbox.active_criteria):
                 return
             mailbox = self.mail_inbox.selected_mailbox or "all"
+            quick = self.mail_inbox.quick_filter.currentData()
+            sort = self.mail_inbox.mail_sort.currentData()
+            request = getattr(self, "_mail_list_request", None)
             def updated(data, error):
-                if error or not isinstance(data, dict):
+                if (error or not isinstance(data, dict)
+                        or request is not getattr(self, "_mail_list_request", None)
+                        or quick != self.mail_inbox.quick_filter.currentData()
+                        or sort != self.mail_inbox.mail_sort.currentData()):
                     return
                 self.mail_inbox.show_threads(
                     mailbox, data.get("items") or [],
@@ -2651,7 +2866,7 @@ class EnkyronWindow(QMainWindow):
                 )
             self.bridge.call("mail-local-list",
                 payload={"mailbox":mailbox,"folder":"inbox","page":0,
-                         "sort":self.mail_inbox.mail_sort.currentData() or "newest"},
+                         "sort":sort or "newest", "filter":quick},
                 callback=updated)
 
         def received_headers(data, error):
@@ -2666,24 +2881,32 @@ class EnkyronWindow(QMainWindow):
                     warning = ("Some received mail could not be cached; "
                                "automatic checking will retry.")
                 elif partial:
-                    warning = ("One provider Inbox was unavailable; "
+                    warning = ("A provider folder was unavailable; "
                                "automatic checking will retry.")
                 else:
                     checked = datetime.now().astimezone().strftime("%H:%M")
                     new = int(data.get("new_threads") or 0)
                     updated = int(data.get("updated_threads") or 0)
-                    warning = ("Inbox checked automatically at {} · "
-                               "{} new, {} updated conversation(s).").format(
-                                   checked, new, updated)
-                complete(warning, refresh=changed)
+                    warning = f"Inbox + Spam {checked} · {new} new · {updated} updated"
+                reopened = bool(isinstance(result, dict) and result.get("reopened_threads"))
+                newly_unread = bool(isinstance(result, dict) and result.get("newly_unread_threads"))
+                routed = int(result.get("routed_threads", 0)) if isinstance(result, dict) else 0
+                if routed:
+                    warning += f" · Filed by rules: {routed}"
+                arrivals = result.get("arrivals") if not failure and isinstance(result, dict) else None
+                complete(warning, arrivals=arrivals, refresh=changed or reopened or newly_unread or bool(routed),
+                         reopened=reopened, routine=not failure and not partial
+                         and isinstance(result, dict) and not result.get("failed_threads"))
                 if not failure and isinstance(result, dict):
                     self.archive_mail_batch()
             self.bridge.call("mail-local-sync-bodies",
-                payload={"mailbox":"all","recent":True},
+                payload={"mailbox":"all","recent":True,"review_spam":True,
+                         "notify_since":self.mail_inbox.notify_since if self.mail_inbox.alerts.isChecked() else None,
+                         **self.mail_inbox.automatic_filing()},
                 callback=received_bodies)
 
         self.bridge.call("mail-local-sync",
-            payload={"mailbox":"all","inbox_only":True},
+            payload={"mailbox":"all","inbox_only":True,"review_spam":True, **self.mail_inbox.automatic_filing()},
             callback=received_headers)
 
     def sync_local_mail(self, mailbox=None):
@@ -2709,17 +2932,19 @@ class EnkyronWindow(QMainWindow):
                      "cursors": None, "body": None, "partial": False}
         self._mail_sync_state = state
         self._mail_sync_running = True
-        self.mail_inbox.refresh_button.setEnabled(False)
+        self.mail_inbox.set_inbox_status("Syncing " + chosen.title() + " · Resend…")
+        self.mail_inbox.set_sync_enabled(False)
         self.mail_inbox.connection_label.setVisible(True)
         steps = [0]
 
         def stop(message, preserve=True):
             self._mail_sync_running = False
-            self.mail_inbox.refresh_button.setEnabled(True)
+            self.mail_inbox.set_sync_enabled(True)
             if not preserve:
                 self._mail_sync_state = None
             self.load_local_mail_metadata()
             self.load_local_mail(self.mail_inbox.selected_mailbox)
+            self.mail_inbox.set_inbox_status(chosen.title() + " · " + message)
             self.mail_inbox.connection_label.setText(message)
             self.mail_inbox.connection_label.setVisible(bool(message))
 
@@ -2742,7 +2967,7 @@ class EnkyronWindow(QMainWindow):
                         stop("Resend header import paused. Saved mail is preserved; "
                              "press Send / Receive to retry.")
                         return
-                    state["partial"] = bool(data.get("partial"))
+                    state["partial"] = state["partial"] or bool(data.get("partial"))
                     state["cursors"] = data.get("continuation") or None
                     if data.get("more_pending"):
                         step()
@@ -2750,12 +2975,13 @@ class EnkyronWindow(QMainWindow):
                     state["stage"] = "bodies"
                     state["body"] = None
                     step()
+                payload.update(self.mail_inbox.automatic_filing())
                 self.bridge.call("mail-local-sync", payload=payload, callback=received)
                 return
 
             self.mail_inbox.connection_label.setText(
                 "Saving received message contents in NEMORYTH…")
-            payload = {"mailbox": chosen, "rescan": True}
+            payload = {"mailbox": chosen, "rescan": True,"review_spam":True, **self.mail_inbox.automatic_filing()}
             if isinstance(state["body"], dict):
                 payload.update(state["body"])
 
@@ -2777,7 +3003,8 @@ class EnkyronWindow(QMainWindow):
                     stop("Saved local mail updated. Some Resend folders failed; "
                          "press Send / Receive again to retry them.", preserve=False)
                 else:
-                    stop("", preserve=False)
+                    stop("Send / Receive completed at " + datetime.now().astimezone().strftime("%H:%M"),
+                         preserve=False)
             self.bridge.call("mail-local-sync-bodies",
                              payload=payload, callback=cached)
         step()
@@ -2822,6 +3049,16 @@ class EnkyronWindow(QMainWindow):
             self.load_local_mail_metadata()
         self.bridge.call("mail-local-folder-create",
             payload={"name":name},callback=received)
+
+    def move_local_mail_batch(self, moves):
+        view = self.mail_inbox
+        def received(data, error):
+            note = view.finish_batch(moves, None if error else data)
+            self.load_local_mail_metadata()
+            self.load_local_mail(view.selected_mailbox, page=view._local_page, after_action=True)
+            view.connection_label.setText(note)
+            view.connection_label.show()
+        self.bridge.call("mail-local-move", payload={"moves":moves}, callback=received)
 
     def move_local_mail(self, mailbox, thread_id, folder):
         # Local-only operation; never changes the Resend Inbox or sends an email.
@@ -2924,30 +3161,54 @@ class EnkyronWindow(QMainWindow):
     def flag_local_mail(self, mailbox, thread_id, flagged):
         """Keep follow-up flags in NEMORYTH; never mutate Resend."""
         def received(data, error):
-            if error or not isinstance(data, dict):
+            if error or not isinstance(data, dict) or data.get("flagged") is not bool(flagged):
                 QMessageBox.warning(self, "Mail follow-up",
                     "Could not update the saved follow-up flag.")
                 return
-            self.load_local_mail(self.mail_inbox.selected_mailbox)
+            self.mail_inbox.apply_local_flag_status(mailbox, thread_id, flagged)
         self.bridge.call("mail-local-flag",
             payload={"mailbox":mailbox,"thread_id":thread_id,
                      "flagged":bool(flagged)},callback=received)
 
-    def create_local_label(self, name):
+    def refresh_after_rules(self):
+        self.load_local_mail_metadata()
+        view = self.mail_inbox
+        if not view._grouping and not view._batch_pending and view.reply_editor.isHidden():
+            self.load_local_mail(view.selected_mailbox, page=0)
+
+    def apply_mail_step(self, payload):
+        view = self.mail_inbox
+        def received(data, error):
+            view._step_busy = False
+            view.step_button.setEnabled(True)
+            if error or not isinstance(data, dict) or not data.get("applied"):
+                QMessageBox.warning(self, "Quick Steps",
+                    "Could not confirm the action. Refresh Mail and check the folder and category.")
+                return
+            self.load_local_mail_metadata()
+            if not view._grouping and not view._batch_pending:
+                self.load_local_mail(view.selected_mailbox, page=view._local_page)
+        self.bridge.call("mail-local-move", payload=payload, callback=received)
+
+    def create_local_label(self, name, color="Blue"):
         def received(data, error):
             if error or not isinstance(data, dict):
-                QMessageBox.warning(self, "Mail labels", "Could not create label.")
+                QMessageBox.warning(self, "Categories", "Could not create category. Check the name.")
                 return
+            self.mail_inbox.set_category_color(data.get("id"), color)
             self.load_local_mail_metadata()
         self.bridge.call("mail-local-label-create",
             payload={"name":name},callback=received)
 
     def assign_local_label(self, mailbox, thread_id, label, applied):
+        view = self.mail_inbox
+        context = (view.selected_mailbox, view.selected_folder, view._local_page)
         def received(data, error):
             if error or not isinstance(data, dict):
                 QMessageBox.warning(self, "Mail labels", "Could not update label.")
                 return
-            self.load_local_mail(self.mail_inbox.selected_mailbox)
+            if context == (view.selected_mailbox, view.selected_folder, view._local_page):
+                self.load_local_mail(view.selected_mailbox, page=view._local_page, after_action=True)
         self.bridge.call("mail-local-label-assign",
             payload={"mailbox":mailbox,"thread_id":thread_id,
                      "label_id":label,"applied":applied},callback=received)
@@ -3035,11 +3296,31 @@ class EnkyronWindow(QMainWindow):
             self.refresh_mail(self.mail_inbox.selected_mailbox)
         self.bridge.call("mail-file-thread",payload=payload,callback=received)
 
+    def load_archived_mail_images(self, mailbox, thread_id, snapshot):
+        inbox = self.mail_inbox
+        def received(data, error):
+            if (snapshot is not inbox._attachment_snapshot
+                    or mailbox != inbox.current_thread_mailbox
+                    or thread_id != inbox.current_thread_id):
+                return
+            items = data.get("items") if not error and isinstance(data, dict) else None
+            inbox.display_consented_images(snapshot, items)
+        self.bridge.call("mail-local-messages", payload={
+            "mailbox": mailbox, "thread_id": thread_id, "include_images": True
+        }, callback=received)
+
     def read_mail_thread(self, mailbox, thread_id):
         if mailbox not in ("direction","support") or not thread_id:
             return
         payload={"mailbox":mailbox,"thread_id":thread_id}
         def display(data,error):
+            if not error and isinstance(data, dict) and data.get("routed"):
+                self.load_local_mail_metadata()
+                destination = next((f["name"] for f in self.mail_inbox.local_folders
+                                    if f.get("key") == data.get("routed_folder")), "a local folder")
+                self.mail_inbox.set_inbox_status(
+                    ("Filed by rule in " + destination if data.get("routed_folder") else "Category added by rule")
+                    + ". Refresh to update the list.")
             if (mailbox != self.mail_inbox.current_thread_mailbox
                     or thread_id != self.mail_inbox.current_thread_id):
                 return
@@ -3050,6 +3331,9 @@ class EnkyronWindow(QMainWindow):
                 return
             if self.mail_inbox.show_messages(
                     mailbox, thread_id, data.get("items") or []):
+                submission = self.mail_inbox.selected_sent_submission()
+                if submission is not None:
+                    self._prioritize_sent_check(submission, self.mail_inbox.items[submission])
                 self.load_mail_company_link(mailbox, thread_id)
                 self.load_mail_ticket_links(mailbox, thread_id)
         def cached(data,error):
@@ -3060,7 +3344,7 @@ class EnkyronWindow(QMainWindow):
                 display(data,None)
             elif self.mail_provider_ready:
                 self.bridge.call("mail-local-fetch",
-                    payload=payload,callback=display)
+                    payload=dict(payload, **self.mail_inbox.automatic_filing()),callback=display)
             else:
                 display(data,None)
         self.bridge.call("mail-thread-conversation",payload=payload,callback=cached)
@@ -3096,15 +3380,15 @@ class EnkyronWindow(QMainWindow):
             callback=received)
 
     def save_mail_attachment_as(
-            self, mailbox, thread_id, message_id, filename, size):
+            self, mailbox, thread_id, message_id, filename, size, attachment_id=None):
         if str(filename).lower().endswith((".md", ".txt")):
             return self.save_mail_text_attachment_as(
-                mailbox, thread_id, message_id, filename, size)
+                mailbox, thread_id, message_id, filename, size, attachment_id)
         return self.save_mail_binary_attachment_as(
-            mailbox, thread_id, message_id, filename, size)
+            mailbox, thread_id, message_id, filename, size, attachment_id)
 
     def save_mail_binary_attachment_as(
-            self, mailbox, thread_id, message_id, filename, size):
+            self, mailbox, thread_id, message_id, filename, size, attachment_id=None):
         if (mailbox != self.mail_inbox.current_thread_mailbox
                 or thread_id != self.mail_inbox.current_thread_id
                 or not str(filename).lower().endswith(
@@ -3152,6 +3436,7 @@ class EnkyronWindow(QMainWindow):
                 r for r in rows
                 if isinstance(r, dict)
                 and r.get("message_id") == message_id
+                and (attachment_id is None or r.get("attachment_id") == attachment_id)
                 and r.get("filename") == filename
                 and str(r.get("size")) == str(size)
                 and r.get("state") in (
@@ -3165,8 +3450,14 @@ class EnkyronWindow(QMainWindow):
                 return
 
             def downloaded(result, failure):
+                if (mailbox != self.mail_inbox.current_thread_mailbox
+                        or thread_id != self.mail_inbox.current_thread_id):
+                    return
                 if (failure or not isinstance(result, dict)
                         or result.get("available") is not True
+                        or result.get("mailbox") != mailbox
+                        or result.get("thread_id") != thread_id
+                        or result.get("size") != size
                         or result.get("attachment_id") !=
                            matches[0].get("attachment_id")):
                     QMessageBox.warning(
@@ -3192,6 +3483,7 @@ class EnkyronWindow(QMainWindow):
                     )
                     return
 
+                _remember_attachment(self, mailbox, thread_id, matches[0], raw)
                 writer = QSaveFile(str(target))
                 if not writer.open(QIODevice.OpenModeFlag.WriteOnly):
                     QMessageBox.warning(
@@ -3231,7 +3523,7 @@ class EnkyronWindow(QMainWindow):
         }, callback=ready)
 
     def save_mail_text_attachment_as(
-            self, mailbox, thread_id, message_id, filename, size):
+            self, mailbox, thread_id, message_id, filename, size, attachment_id=None):
         """Save a user-selected text attachment to a user-selected local path."""
         if (mailbox != self.mail_inbox.current_thread_mailbox
                 or thread_id != self.mail_inbox.current_thread_id
@@ -3288,6 +3580,7 @@ class EnkyronWindow(QMainWindow):
                 item for item in items
                 if isinstance(item, dict)
                 and item.get("message_id") == message_id
+                and (attachment_id is None or item.get("attachment_id") == attachment_id)
                 and item.get("filename") == filename
                 and str(item.get("size")) == str(size)
                 and item.get("state") in (
@@ -3305,6 +3598,9 @@ class EnkyronWindow(QMainWindow):
                     return
                 if (failure or not isinstance(result, dict)
                         or result.get("available") is not True
+                        or result.get("mailbox") != mailbox
+                        or result.get("thread_id") != thread_id
+                        or result.get("size") != size
                         or result.get("attachment_id") != ref.get("attachment_id")
                         or not isinstance(result.get("text"), str)):
                     QMessageBox.warning(
@@ -3319,6 +3615,8 @@ class EnkyronWindow(QMainWindow):
                         "This text attachment exceeds the preview limit.")
                     return
 
+                if len(content) == size:
+                    _remember_attachment(self, mailbox, thread_id, ref, content)
                 temporary = None
                 try:
                     fd, temporary = tempfile.mkstemp(
@@ -3411,15 +3709,18 @@ class EnkyronWindow(QMainWindow):
                 Path(path).unlink(missing_ok=True)
             return False
 
-    def open_mail_attachment_inline(self, mailbox, thread_id, message_id, filename, size):
+    def open_mail_attachment_inline(self, mailbox, thread_id, message_id, filename, size, attachment_id=None):
         """Single-click preview in the existing Mail reading pane."""
         if (mailbox != self.mail_inbox.current_thread_mailbox
                 or thread_id != self.mail_inbox.current_thread_id):
             return
+        request = object()
+        self.mail_inbox.attachment_request = request
         self.mail_inbox.show_attachment_inline(filename, "Loading attachment…")
 
         def options_loaded(data, error):
-            if (mailbox != self.mail_inbox.current_thread_mailbox
+            if (self.mail_inbox.attachment_request is not request
+                    or mailbox != self.mail_inbox.current_thread_mailbox
                     or thread_id != self.mail_inbox.current_thread_id):
                 return
             rows = data.get("items") if isinstance(data, dict) else None
@@ -3429,6 +3730,7 @@ class EnkyronWindow(QMainWindow):
                 return
             matches = [r for r in rows if isinstance(r, dict)
                        and r.get("message_id") == message_id
+                       and (attachment_id is None or r.get("attachment_id") == attachment_id)
                        and r.get("filename") == filename
                        and str(r.get("size")) == str(size)
                        and r.get("state") in (
@@ -3445,12 +3747,16 @@ class EnkyronWindow(QMainWindow):
                          else "mail-attachment-preview")
 
             def preview_loaded(result, failure):
-                if (mailbox != self.mail_inbox.current_thread_mailbox
+                if (self.mail_inbox.attachment_request is not request
+                        or mailbox != self.mail_inbox.current_thread_mailbox
                         or thread_id != self.mail_inbox.current_thread_id):
                     return
 
                 if (failure or not isinstance(result, dict)
                         or result.get("available") is not True
+                        or result.get("mailbox") != mailbox
+                        or result.get("thread_id") != thread_id
+                        or result.get("size") != size
                         or result.get("attachment_id") !=
                            ref.get("attachment_id")):
                     code = (
@@ -3469,6 +3775,9 @@ class EnkyronWindow(QMainWindow):
                             filename, "Invalid text attachment"
                         )
                         return
+                    content = result["text"].encode("utf-8")
+                    if len(content) == size:
+                        _remember_attachment(self, mailbox, thread_id, ref, content)
                     self.mail_inbox.show_attachment_inline(
                         filename, result["text"]
                     )
@@ -3490,18 +3799,9 @@ class EnkyronWindow(QMainWindow):
                     )
                     return
 
+                _remember_attachment(self, mailbox, thread_id, ref, raw)
                 if filename.lower().endswith(".pdf"):
-                    if self._open_mail_pdf_with_system(filename, raw):
-                        self.mail_inbox.show_attachment_inline(
-                            filename,
-                            "PDF opened in the default Debian reader.\\n"
-                            "Use Back to email to return to the message."
-                        )
-                    else:
-                        self.mail_inbox.show_attachment_inline(
-                            filename,
-                            "Unable to open PDF in the default Debian reader."
-                        )
+                    self.mail_inbox.show_attachment_pdf_inline(filename, raw)
                 elif not self.mail_inbox.show_attachment_image_inline(
                         filename, raw):
                     self.mail_inbox.show_attachment_inline(
@@ -3870,6 +4170,15 @@ class EnkyronWindow(QMainWindow):
             callback=documents_loaded
         )
 
+    def independent_work_window(self, title, size, minimum, *, dialog_type=QDialog):
+        """Keep each work view alive independently until it closes."""
+        window = make_workspace_window(title, size=size, minimum=minimum, dialog_type=dialog_type)
+        registry = self.__dict__.setdefault("_independent_work_windows", {})
+        token = id(window)
+        registry[token] = window
+        window.finished.connect(lambda _result: registry.pop(token, None))
+        return window
+
     def open_dossier_linked_documents(
             self, destination_kind, destination_id):
         """Read existing NEMORYTH document associations, without mutation."""
@@ -3878,15 +4187,8 @@ class EnkyronWindow(QMainWindow):
         if not isinstance(destination_id, str) or not destination_id:
             return
 
-        parent = self
-        if destination_kind == "company":
-            window = getattr(self, "crm_dossier_dialog", None)
-            if window is not None and window.isVisible():
-                parent = window
-
-        dialog = QDialog(parent)
-        dialog.setWindowTitle("ENKYRON · Linked documents")
-        dialog.resize(780, 530)
+        dialog = self.independent_work_window(
+            "ENKYRON · Linked documents", (780, 530), (500, 340))
         layout = QVBoxLayout(dialog)
 
         header = QLabel(
@@ -3898,6 +4200,12 @@ class EnkyronWindow(QMainWindow):
         header.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(header)
 
+        reload_files = None
+        if destination_kind == "ticket" and (self.current_ticket or {}).get("id") == destination_id:
+            header.hide()
+            dialog.setWindowTitle("ENKYRON · Documents · " + self.current_ticket["ticket_number"])
+            reload_files = ticket_files.file_panel(self, dialog, layout, self.current_ticket)
+            dialog.resize(800, 480)
         documents = QPlainTextEdit(dialog)
         documents.setReadOnly(True)
         documents.setPlainText("Loading document references…")
@@ -3915,6 +4223,9 @@ class EnkyronWindow(QMainWindow):
         state = {"sequence": 0}
 
         def refresh_documents():
+            if reload_files:
+                documents.setMaximumHeight(16777215)
+                reload_files()
             state["sequence"] += 1
             sequence = state["sequence"]
             documents.setPlainText("Loading from NEMORYTH…")
@@ -3956,8 +4267,10 @@ class EnkyronWindow(QMainWindow):
                     return
 
                 if not items:
+                    if reload_files:
+                        documents.setMaximumHeight(96)
                     documents.setPlainText(
-                        "No documents are associated with this dossier yet.\n\n"
+                        "No documents linked from Mail yet.\n\n"
                         "Use Save to dossier… from Mail to create "
                         "a reviewed association."
                     )
@@ -4014,7 +4327,7 @@ class EnkyronWindow(QMainWindow):
             )
 
         refresh.clicked.connect(refresh_documents)
-        dialog.open()
+        dialog.show()
         dialog.raise_()
         dialog.activateWindow()
         refresh_documents()
@@ -4034,36 +4347,67 @@ class EnkyronWindow(QMainWindow):
                 return
 
             items = data.get("items")
-            if (isinstance(items, list) and len(items) == 1
-                    and isinstance(items[0], dict)
-                    and str(items[0].get("filename") or "").lower()
-                    .endswith((".md", ".txt"))):
-                self.preview_mail_attachment_text(
-                    mailbox, thread_id, items[0])
+            if not isinstance(items, list) or not items:
+                QMessageBox.information(self, "Attachments", "No saved attachment references.")
                 return
 
-            dialog=QDialog(self)
-            dialog.setWindowTitle("ENKYRON · Received attachments")
-            dialog.resize(750,380)
+            dialog = self.independent_work_window(
+                "ENKYRON · Received attachments · " + mailbox, (800, 400), (600, 300))
             layout=QVBoxLayout(dialog)
             label=QLabel(
-                "Retrieve a selected file into NEMORYTH quarantine. "
-                "Retrieved does NOT mean scanned or safe to open."
+                "Preview or save a selected file. Attachments have not been scanned. "
+                "Use quarantine for files you do not trust."
             )
             label.setWordWrap(True)
             layout.addWidget(label)
+            toolbar = QHBoxLayout()
+            file_search = QLineEdit()
+            file_search.setPlaceholderText("Search filenames…")
+            file_search.setAccessibleName("Search filenames")
+            file_search.setClearButtonEnabled(True)
+            toolbar.addWidget(file_search, 1)
+            kind = QComboBox()
+            kind.setAccessibleName("Attachment type")
+            kind.addItems(["All types", "PDF", "Images", "Text", "Other"])
+            toolbar.addWidget(kind)
+            state_filter = QComboBox()
+            state_filter.setAccessibleName("Attachment status")
+            for title, value in (("All states", ""), ("Metadata only", "metadata_only"),
+                                 ("Quarantined", "quarantined_unscanned"), ("Unavailable", "other")):
+                state_filter.addItem(title, value)
+            toolbar.addWidget(state_filter)
+            total = QLabel()
+            total.setObjectName("attachmentSummary")
+            toolbar.addWidget(total)
+            layout.addLayout(toolbar)
             choices=QListWidget()
-            for rec in data.get("items",[]):
-                if not isinstance(rec,dict):
-                    continue
-                item=QListWidgetItem("{} · {} bytes · {}".format(
-                    str(rec.get("filename") or "Unnamed file")[:160],
-                    str(rec.get("size") or "unknown"),
-                    str(rec.get("state") or "metadata_only")
-                ))
-                item.setData(Qt.ItemDataRole.UserRole,rec)
-                choices.addItem(item)
+            choices.setAccessibleName("Received files")
+            choices.setAlternatingRowColors(True)
+            choices.setStyleSheet("QListWidget::item {padding:6px;} QListWidget::item:selected "
+                                  "{background:#d5eef1;color:#143d49;}")
+            duplicates = []
+            for group in _received_rows(self, mailbox, thread_id, items):
+                for offset, (rec, note) in enumerate(group):
+                    name = str(rec.get("filename") or "Unnamed file")[:160]
+                    stamp = _display_date(rec.get("message_date"))
+                    state = ("Quarantined · Unscanned" if rec.get("state") == "quarantined_unscanned"
+                             else "Metadata only" if rec.get("state") == "metadata_only"
+                             else "Unavailable")
+                    parts = [f"{choices.count()+1}. {name}", f"{rec.get('size')} bytes",
+                             note, stamp, state]
+                    if len(group) > 1 and offset == 0:
+                        parts.insert(1, f"{len(group)} identical copies")
+                    item = QListWidgetItem(" · ".join(value for value in parts if value))
+                    item.setData(Qt.ItemDataRole.UserRole, rec)
+                    choices.addItem(item)
+                    if offset:
+                        duplicates.append((item, choices.count() - offset - 1))
+                        item.setHidden(True)
             layout.addWidget(choices,1)
+            copies = QCheckBox(f"Show all copies ({len(duplicates)} grouped)")
+            copies.setVisible(bool(duplicates))
+            layout.addWidget(copies)
+            duplicate_rows = {choices.row(item): first for item, first in duplicates}
             status=QLabel("Select a file.")
             status.setWordWrap(True)
             layout.addWidget(status)
@@ -4072,6 +4416,10 @@ class EnkyronWindow(QMainWindow):
             close.clicked.connect(dialog.reject)
             actions.addWidget(close)
             actions.addStretch()
+            preview = QPushButton("Preview")
+            export = QPushButton("Save as…")
+            actions.addWidget(preview)
+            actions.addWidget(export)
             save=QPushButton("Retrieve to quarantine")
             actions.addWidget(save)
             layout.addLayout(actions)
@@ -4079,21 +4427,104 @@ class EnkyronWindow(QMainWindow):
 
             def selected():
                 item=choices.currentItem()
-                return item.data(Qt.ItemDataRole.UserRole) if item else None
+                return item.data(Qt.ItemDataRole.UserRole) if item and not item.isHidden() else None
+
+            def reference(rec):
+                if not isinstance(rec, dict) or rec.get("state") not in (
+                        "metadata_only", "quarantined_unscanned"):
+                    return None
+                name = rec.get("filename")
+                mid, aid = rec.get("message_id"), rec.get("attachment_id")
+                if (not isinstance(name, str) or not isinstance(mid, str) or len(mid) != 36
+                        or not isinstance(aid, str) or not aid):
+                    return None
+                try:
+                    size = int(rec.get("size"))
+                except (ValueError, TypeError, OverflowError):
+                    return None
+                if ((name.lower().endswith((".txt", ".md")) and 0 <= size <= 1048576)
+                        or (name.lower().endswith((".pdf", ".png", ".jpg", ".jpeg"))
+                            and 4 <= size <= 10485760)):
+                    return mailbox, thread_id, mid, name, size, aid
+                return None
+
+            def use_file(open_preview):
+                args = reference(selected())
+                if busy["value"] or not args:
+                    return
+                if (mailbox != self.mail_inbox.current_thread_mailbox
+                        or thread_id != self.mail_inbox.current_thread_id):
+                    status.setText("Return to the original conversation first.")
+                    return
+                if open_preview:
+                    dialog.accept()
+                    self.open_mail_attachment_inline(*args)
+                else:
+                    self.save_mail_attachment_as(*args)
+
+            preview.clicked.connect(lambda: use_file(True))
+            export.clicked.connect(lambda: use_file(False))
+            choices.itemDoubleClicked.connect(lambda *_: use_file(True))
 
             def refresh():
                 rec=selected()
+                allowed = bool(reference(rec))
+                preview.setEnabled(allowed and not busy["value"])
+                export.setEnabled(allowed and not busy["value"])
+                if not busy["value"]:
+                    status.setText("Double-click to preview." if allowed else
+                        "Preview and Save as support text up to 1 MiB and PDF, PNG or JPEG up to 10 MiB.")
                 save.setEnabled(
                     not busy["value"] and isinstance(rec,dict)
                     and rec.get("state")=="metadata_only")
 
             choices.currentItemChanged.connect(lambda *_:refresh())
-            if choices.count():
-                choices.setCurrentRow(0)
-            refresh()
+            def filter_files(*_):
+                term = file_search.text().strip().casefold()
+                desired = state_filter.currentData()
+                visible = []
+                size_sum = 0
+                current = choices.currentRow()
+                for index in range(choices.count()):
+                    item = choices.item(index)
+                    rec = item.data(Qt.ItemDataRole.UserRole)
+                    name = str(rec.get("filename") or "Unnamed file").casefold()
+                    file_type = (1 if name.endswith(".pdf") else
+                                 2 if name.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp")) else
+                                 3 if name.endswith((".txt", ".md", ".csv", ".json", ".xml")) else 4)
+                    state = rec.get("state")
+                    if state not in ("metadata_only", "quarantined_unscanned"):
+                        state = "other"
+                    match = (term in name and (not desired or desired == state)
+                             and kind.currentIndex() in (0, file_type)
+                             and (copies.isChecked() or index not in duplicate_rows))
+                    item.setHidden(not match)
+                    if match:
+                        visible.append(index)
+                        try:
+                            size_sum += max(0, int(rec.get("size")))
+                        except (ValueError, TypeError, OverflowError):
+                            pass
+                if current not in visible:
+                    first = duplicate_rows.get(current)
+                    choices.setCurrentRow(first if first in visible else visible[0] if visible else -1)
+                total.setText(f"{len(visible)} shown · {(size_sum+1023)//1024:,} KB")
+                refresh()
+                if not visible and not busy["value"]:
+                    status.setText("No matching files. Clear the filename or change the filters.")
+
+            file_search.textChanged.connect(filter_files)
+            kind.currentIndexChanged.connect(filter_files)
+            state_filter.currentIndexChanged.connect(filter_files)
+            copies.toggled.connect(filter_files)
+            filter_files()
 
             def retrieve():
                 rec=selected()
+                if (mailbox != self.mail_inbox.current_thread_mailbox
+                        or thread_id != self.mail_inbox.current_thread_id):
+                    status.setText("Select the original conversation before retrieving this file.")
+                    return
                 if (busy["value"] or not isinstance(rec,dict)
                         or rec.get("state")!="metadata_only"
                         or mailbox!=self.mail_inbox.current_thread_mailbox
@@ -4124,7 +4555,9 @@ class EnkyronWindow(QMainWindow):
                         refresh()
                         return
                     dialog.accept()
-                    self.read_mail_thread(mailbox,thread_id)
+                    if (mailbox == self.mail_inbox.current_thread_mailbox
+                            and thread_id == self.mail_inbox.current_thread_id):
+                        self.read_mail_thread(mailbox,thread_id)
                     QMessageBox.information(
                         self,"Quarantine confirmed",
                         "Attachment bytes saved with SHA-256. "
@@ -4139,65 +4572,11 @@ class EnkyronWindow(QMainWindow):
                 },callback=done)
 
             save.clicked.connect(retrieve)
-            dialog.exec()
+            dialog.show()
 
         self.bridge.call("mail-attachment-options",payload={
             "mailbox":mailbox,"thread_id":thread_id
         },callback=loaded)
-
-    def preview_mail_attachment_text(self, mailbox, thread_id, record):
-        """Open a small plain-text attachment directly from Resend."""
-        if (mailbox != self.mail_inbox.current_thread_mailbox
-                or thread_id != self.mail_inbox.current_thread_id):
-            return
-
-        dialog = QDialog(self)
-        dialog.setWindowTitle("ENKYRON · Attachment")
-        dialog.resize(920, 650)
-        layout = QVBoxLayout(dialog)
-
-        title = QLabel(str(record.get("filename") or "Attachment")[:180])
-        title.setWordWrap(True)
-        layout.addWidget(title)
-
-        body = QPlainTextEdit()
-        body.setReadOnly(True)
-        body.setPlainText("Opening attachment…")
-        layout.addWidget(body, 1)
-
-        close = QPushButton("Close")
-        close.clicked.connect(dialog.accept)
-        layout.addWidget(close)
-
-        def received(data, error):
-            if not dialog.isVisible():
-                return
-
-            if (error or not isinstance(data, dict)
-                    or data.get("available") is not True
-                    or data.get("mailbox") != mailbox
-                    or data.get("thread_id") != thread_id
-                    or data.get("attachment_id") != record.get("attachment_id")
-                    or not isinstance(data.get("text"), str)):
-                body.setPlainText(
-                    "Unable to open this attachment.\\n" + str(
-                        error or "Invalid attachment response"))
-                return
-
-            body.setPlainText(data["text"])
-
-        self.bridge.call(
-            "mail-attachment-preview",
-            payload={
-                "mailbox": mailbox,
-                "thread_id": thread_id,
-                "message_id": record.get("message_id"),
-                "attachment_id": record.get("attachment_id"),
-                "confirmed": True
-            },
-            callback=received
-        )
-        dialog.exec()
 
     def open_mail_ticket_link(self, mailbox, thread_id):
         """Review and link one existing exact ticket; no automatic identity matching."""
@@ -4604,8 +4983,8 @@ class EnkyronWindow(QMainWindow):
         dialog.show()
         read_existing()
 
-    def open_mail_followup_task(self, mailbox, thread_id, subject):
-        """Prepare a local task; source reference is notes, not a CRM link."""
+    def open_mail_followup_task(self, mailbox, thread_id, subject, *, appointment=False):
+        """Prepare a local task or appointment; source reference is notes, not a CRM link."""
         if (mailbox not in ("direction", "support")
                 or not isinstance(thread_id, str)
                 or not re.fullmatch(
@@ -4618,24 +4997,11 @@ class EnkyronWindow(QMainWindow):
                 or self.mail_inbox.followup_task_button.isHidden()):
             return
 
-        subject = " ".join(str(subject or "").split())[:150] or "Mail conversation"
-        notes = (
-            "Source: ENKYRON Mail conversation (local reference only)\n"
-            f"Mailbox: {mailbox}\n"
-            f"Thread ID: {thread_id}\n"
-            f"Subject: {subject}\n\n"
-            "Follow-up instructions:\n"
-        )
-        self.navigation.setCurrentRow(4)
-        self.calendar_view.view_picker.setCurrentIndex(2)
-        self.calendar_view.calendar.setSelectedDate(QDate.currentDate())
         self.calendar_view.open_editor(
-            "task",
-            prefill={"title": ("Follow up: " + subject)[:200],
-                     "notes": notes}
-        )
+            "event" if appointment else "task",
+            prefill=mail_entry_prefill(mailbox, thread_id, subject, appointment))
 
-    def open_saved_mail_followup_task(self, context):
+    def open_saved_mail_followup_task(self, context, days=None):
         """Prepare a task from a stable saved-mail record, with human review."""
         if not isinstance(context, dict):
             return
@@ -4644,6 +5010,15 @@ class EnkyronWindow(QMainWindow):
                 or self.mail_inbox.followup_task_button.isHidden()):
             return
 
+        if days is not None:
+            if days not in (0, 1, 3, 7) or live["source"] != "local-sent":
+                return
+            record = self.mail_inbox.items[live["row"]]
+            if record.get("_delivery_event") not in ("delivered", "opened", "clicked"):
+                return
+            if self.calendar_reminders.wait_status(live["mailbox"], live["draft_id"]):
+                QMessageBox.information(self, "Waiting for reply", "Tracking stopped. Check the conversation first.")
+                return
         kind = live["kind"]
         subject = " ".join(live["subject"].split())[:150]
         recipient = " ".join(live["recipient"].split())[:254]
@@ -4661,10 +5036,14 @@ class EnkyronWindow(QMainWindow):
             "Saved draft ID: " + live["draft_id"],
             "Recipient: " + recipient,
             "Subject: " + subject,
-            "",
+            "Waiting for reply: v1" if days is not None else "",
             "Follow-up instructions:",
         ])
 
+        if days is not None:
+            self.calendar_view.open_editor("task", prefill={
+                "title": ("Waiting for reply: " + subject)[:200], "notes": notes, "wait_days": days})
+            return
         self.navigation.setCurrentRow(4)
         self.calendar_view.view_picker.setCurrentIndex(2)
         self.calendar_view.calendar.setSelectedDate(QDate.currentDate())
@@ -5019,8 +5398,16 @@ class EnkyronWindow(QMainWindow):
         link.clicked.connect(submit)
         dialog.show()
 
-    def prepare_mail_reply(self, mailbox, thread_id):
+    def prepare_mail_reply(self, mailbox, thread_id, *, reply_all=False):
         """Resolve the real reply target from Resend before opening the editor."""
+        if not self.mail_inbox.reply_editor.isHidden():
+            if (reply_all and self.mail_inbox.reply_send.isEnabled()
+                    and not self.mail_inbox.reply_all_toggle.isHidden()
+                    and (mailbox, thread_id) == (self.mail_inbox.current_thread_mailbox,
+                                                 self.mail_inbox.current_thread_id)):
+                self.mail_inbox.reply_all_toggle.setChecked(True)
+            self.mail_inbox.focus_reply()
+            return
         self._sent_followup_context = None
         self._reply_context = None
         if not self.mail_provider_ready:
@@ -5032,9 +5419,11 @@ class EnkyronWindow(QMainWindow):
         if mailbox not in ("direction", "support") or not thread_id:
             return
         self.mail_inbox.reply_button.setEnabled(False)
+        self.mail_inbox.reply_all_button.setEnabled(False)
 
         def received(data, error):
             self.mail_inbox.reply_button.setEnabled(True)
+            self.mail_inbox.reply_all_button.setEnabled(True)
             if (mailbox != self.mail_inbox.current_thread_mailbox
                     or thread_id != self.mail_inbox.current_thread_id):
                 return
@@ -5079,11 +5468,14 @@ class EnkyronWindow(QMainWindow):
             email_id = str(selected.get("id") or "")
             if not email_id:
                 return
-            already_open = not self.mail_inbox.reply_editor.isHidden()
+            if not self.mail_inbox.reply_editor.isHidden():
+                self.mail_inbox.focus_reply()
+                return
             if not self.mail_inbox.show_reply_editor(mailbox,thread_id,address):
                 return
-            if not already_open:
-                self._m05_outgoing_reply_open(mailbox,thread_id)
+            self._m05_outgoing_reply_open(mailbox,thread_id)
+            if reply_all:
+                self.mail_inbox.reply_all_toggle.setChecked(True)
             subject = str(selected.get("subject") or
                           self.mail_inbox.subject.text() or "Message")[:180]
             self._reply_context = {
@@ -5091,6 +5483,9 @@ class EnkyronWindow(QMainWindow):
                 "recipient":address,"subject":subject if subject.lower().startswith("re:")
                 else "Re: " + subject,
             }
+
+            if self.mail_inbox.reply_recovery:
+                self.mail_inbox.reply_recovery.begin(self._reply_context)
 
         self.bridge.call("mail-messages",payload={
             "mailbox":mailbox,"thread_id":thread_id
@@ -5136,6 +5531,7 @@ class EnkyronWindow(QMainWindow):
             "_m03_reply_copy_only": True
         })
 
+        self.crm_mail_body.apply_runs(inbox.reply_body.runs(), len(body[:len(body)-len(body.lstrip())]))
         self.crm_draft_context["m03_reply_copy_only"] = True
         self.crm_draft_context["m03_professional_loaded"] = True
         self.crm_mail_send.setText("Thread send unavailable")
@@ -5225,7 +5621,7 @@ class EnkyronWindow(QMainWindow):
     def _m03j_send_reviewed_reply(self, ctx, inbox):
         """Review authoritative provider recipients, then confirm a saved draft.
 
-        This is never invoked for legacy one-recipient Reply.
+        Formatted replies also require this review.
         Cancel makes no PostgreSQL changes and no provider request.
         """
         if not self.mail_provider_ready:
@@ -5236,7 +5632,7 @@ class EnkyronWindow(QMainWindow):
                 or inbox.reply_editor.isHidden()):
             return
         body = inbox.reply_body.toPlainText().strip()
-        if not body or len(body.encode("utf-8")) > 12000:
+        if not body or inbox.reply_signature.signature_only() or len(body.encode("utf-8")) > 12000:
             QMessageBox.warning(self, "Reply text",
                 "Enter a reply of at most 12 KB of text.")
             return
@@ -5261,6 +5657,20 @@ class EnkyronWindow(QMainWindow):
                  "email_id":ctx["email_id"],"subject":ctx["subject"],
                  "text":body,"reply_all":reply_all,
                  "additional_cc":added_cc,"additional_bcc":added_bcc}
+        if inbox.reply_body.runs():
+            scope["styles"] = inbox.reply_body.runs()
+        file_key = getattr(self, "_m05_reply_file_key", None)
+        try:
+            if not file_key or self._m05_reply_ref != (ctx["mailbox"], ctx["thread_id"]):
+                raise ValueError("Reply attachment context changed.")
+            files = list_outgoing(file_key)
+            if files != getattr(inbox.m05_reply_file_label, "review_files", None):
+                raise ValueError("The displayed attachment list changed.")
+            file_summary = ", ".join(f"{f['filename']} ({f['size']} bytes)" for f in files)
+        except Exception as error:
+            QMessageBox.warning(inbox.reply_editor, "Check reply attachments", str(error)[:200])
+            return
+        inbox.reply_files.setEnabled(False)
         # Freeze the inline editor while the independent provider review runs.
         inbox.reply_send.setEnabled(False)
         inbox.reply_body.setReadOnly(True)
@@ -5271,6 +5681,7 @@ class EnkyronWindow(QMainWindow):
         def unlock():
             if self._reply_context is ctx and not inbox.reply_editor.isHidden():
                 inbox.reply_send.setEnabled(True)
+                inbox.reply_files.setEnabled(True)
                 inbox.reply_body.setReadOnly(False)
                 inbox.reply_cc.setReadOnly(False)
                 inbox.reply_bcc.setReadOnly(False)
@@ -5295,7 +5706,7 @@ class EnkyronWindow(QMainWindow):
                    and isinstance(data.get("cc"),list)
                    and isinstance(data.get("bcc"),list)
                    and isinstance(data.get("provider_request"),dict)
-                   and data["provider_request"].get("text")==scope["text"]
+                   and data["provider_request"].get("text")==scope["text"].replace("\ufffc", "[Image]")
                    and isinstance(data.get("confirmation_sha256"),str)
                    and re.fullmatch(r"[a-f0-9]{64}",data["confirmation_sha256"]))
             if not valid:
@@ -5309,6 +5720,7 @@ class EnkyronWindow(QMainWindow):
                 + "To: " + ", ".join(data["to"]) + "\n"
                 + "CC: " + (", ".join(data["cc"]) or "(none)") + "\n"
                 + "BCC (private): " + (", ".join(data["bcc"]) or "(none)") + "\n"
+                + "Attachments: " + (file_summary or "(none)") + "\n"
                 + "Subject: " + scope["subject"] + "\n\n"
                 + "BODY — exact text\n" + scope["text"]
             )
@@ -5321,8 +5733,15 @@ class EnkyronWindow(QMainWindow):
                 "SEND posts into the existing Resend conversation."))
             viewer=QPlainTextEdit(confirmation)
             viewer.setReadOnly(True)
-            viewer.setPlainText(review_text)
+            viewer.setPlainText(review_text.replace("\ufffc", "[Image]"))
             layout.addWidget(viewer)
+            if scope.get("styles"):
+                if not data["provider_request"].get("html"):
+                    unlock()
+                    QMessageBox.warning(self, "Reply", "Missing formatted preview. Nothing sent.")
+                    return
+                viewer.setMaximumHeight(170)
+                layout.addWidget(MailComposer.preview(data["provider_request"]), 1)
             layout.addWidget(QLabel("No automatic retry. Acceptance is not proof of delivery."))
             buttons=QHBoxLayout()
             cancel=QPushButton("Cancel — do not send",confirmation)
@@ -5340,6 +5759,7 @@ class EnkyronWindow(QMainWindow):
                     or inbox.current_thread_id!=scope["thread_id"]
                     or inbox.current_thread_mailbox!=scope["mailbox"]
                     or inbox.reply_body.toPlainText().strip()!=scope["text"]
+                    or inbox.reply_body.runs()!=scope.get("styles", [])
                     or split_addresses(inbox.reply_cc.text(),"CC")!=added_cc
                     or split_addresses(inbox.reply_bcc.text(),"BCC")!=added_bcc
                     or inbox.reply_all_toggle.isChecked()!=scope["reply_all"]):
@@ -5362,6 +5782,26 @@ class EnkyronWindow(QMainWindow):
                     QMessageBox.warning(self,"Thread reply draft not saved",
                         str(save_error or "Could not save the approved draft."))
                     return
+                if scope.get("styles") and not inbox.reply_body.persist(
+                        record["id"], record["revision"], scope["text"], scope["styles"]):
+                    unlock()
+                    QMessageBox.warning(self, "Reply", "Formatting could not be saved. Nothing sent.")
+                    return
+                try:
+                    if (self._reply_context is not ctx or file_key != self._m05_reply_file_key
+                            or list_outgoing(file_key) != files):
+                        raise ValueError("The reviewed attachments changed.")
+                    if inbox.reply_recovery and not inbox.reply_recovery.forget():
+                        unlock()
+                        return
+                    self._m05_reply_file_key = self._m05_outgoing_bind(file_key, record["id"])
+                    if list_outgoing(record["id"]) != files:
+                        raise ValueError("Could not verify saved attachments.")
+                except Exception as error:
+                    unlock()
+                    QMessageBox.warning(inbox.reply_editor, "Nothing sent",
+                                        "Check the saved draft. " + str(error)[:200])
+                    return
                 payload={"draft_id":record["id"],
                          "expected_revision":record["revision"],
                          "mailbox":scope["mailbox"],
@@ -5370,6 +5810,7 @@ class EnkyronWindow(QMainWindow):
                          "recipient_verified":True,"confirmed":True,
                          "confirmation_sha256":data["confirmation_sha256"],
                          "reply_review":data,
+                         **({"styles": scope["styles"]} if scope.get("styles") else {}),
                          "reply_all":scope["reply_all"],
                          "additional_cc":added_cc,
                          "additional_bcc":added_bcc}
@@ -5390,6 +5831,10 @@ class EnkyronWindow(QMainWindow):
                             "another reply. Do not retry blindly.")
                         return
                     if outcome=="accepted":
+                        if (result.get("filing") or {}).get("moved"):
+                            self.load_local_mail_metadata()
+                            if self.mail_inbox.selected_folder == "inbox":
+                                self.load_local_mail(self.mail_inbox.selected_mailbox)
                         self.sync_local_mail(scope["mailbox"])
                         QMessageBox.information(self,"Reply status",
                             str(result.get("notice") or
@@ -5416,13 +5861,23 @@ class EnkyronWindow(QMainWindow):
         if (ctx["mailbox"] != inbox.current_thread_mailbox
                 or ctx["thread_id"] != inbox.current_thread_id):
             return
-        if (inbox.reply_all_toggle.isChecked()
+        if not inbox.reply_body.complete():
+            QMessageBox.warning(self, "Reply", "Check missing images or reduce formatting (4 images, 300 styles).")
+            return
+        if not self._confirm_mail_advisories(
+                inbox.reply_body.toPlainText(),
+                {"to_recipients": [ctx["recipient"]],
+                 "cc_recipients": [v for v in re.split(r"[,;]", inbox.reply_cc.text()) if v.strip()]},
+                getattr(getattr(inbox, "m05_reply_file_label", None), "review_files", [])):
+            return
+        if (getattr(getattr(inbox, "m05_reply_file_label", None), "review_files", None)
+                or inbox.reply_body.runs() or inbox.reply_all_toggle.isChecked()
                 or inbox.reply_cc.text().strip()
                 or inbox.reply_bcc.text().strip()):
             self._m03j_send_reviewed_reply(ctx, inbox)
             return
         body = inbox.reply_body.toPlainText().strip()
-        if not body or len(body.encode("utf-8")) > 12000:
+        if not body or inbox.reply_signature.signature_only() or len(body.encode("utf-8")) > 12000:
             QMessageBox.warning(self, "Reply text",
                 "Enter your reply (maximum 12 KB of text).")
             return
@@ -5456,6 +5911,9 @@ class EnkyronWindow(QMainWindow):
                 "email_id":ctx["email_id"],
                 "recipient_verified":True,"confirmed":True,
             }
+            if inbox.reply_recovery and not inbox.reply_recovery.forget():
+                inbox.reply_send.setEnabled(True)
+                return
             def sent(result,send_error):
                 outcome = result.get("outcome") if isinstance(result,dict) else None
                 if send_error or outcome not in ("accepted","uncertain"):
@@ -5475,6 +5933,10 @@ class EnkyronWindow(QMainWindow):
                 self._reply_context = None
                 self.load_mail_sent()
                 if outcome == "accepted":
+                    if (result.get("filing") or {}).get("moved"):
+                        self.load_local_mail_metadata()
+                        if self.mail_inbox.selected_folder == "inbox":
+                            self.load_local_mail(self.mail_inbox.selected_mailbox)
                     self.sync_local_mail(ctx["mailbox"])
                     QMessageBox.information(self, "Reply status",
                         str(result.get("notice") or
@@ -5620,7 +6082,7 @@ class EnkyronWindow(QMainWindow):
             elif isinstance(data,dict) and data.get("items"):
                 received(data,None)
             elif self.mail_provider_ready:
-                self.bridge.call("mail-local-fetch",payload=payload,callback=received)
+                self.bridge.call("mail-local-fetch",payload=dict(payload, **self.mail_inbox.automatic_filing()),callback=received)
             else:
                 received(data,None)
         self.bridge.call("mail-local-messages",payload=payload,callback=cached)
@@ -5636,24 +6098,42 @@ class EnkyronWindow(QMainWindow):
         self.mail_sent_verification_queue = []
         self.mail_sent_verified_rows = set()
         self.mail_sent_verifying = False
+        self._verifying_sent_row = None
 
-        def received(data, error):
+        def received(data, error, history_only=False):
             if generation != self.mail_sent_generation:
+                return
+            valid = (not error and isinstance(data, dict) and data.get("available") is True
+                     and isinstance(data.get("items"), list)
+                     and all(isinstance(row, dict) for row in data["items"]))
+            if not valid and not history_only:
+                # Retry only the read-only, pre-preview Sent query. Never resubmit a draft.
+                self.bridge.call("mail-sent", "history-only",
+                    callback=lambda result, failure: received(result, failure, True))
                 return
             self.mail_sent_items = []
             self.mail_sent_link_button.setEnabled(False)
             self.mail_sent_table.blockSignals(True)
             self.mail_sent_table.setRowCount(0)
-            if error or not data or not data.get("available"):
+            if not valid:
                 self.mail_sent_table.blockSignals(False)
-                self.mail_sent_status.setText(
-                    "Submitted message history unavailable."
-                )
-                self.mail_inbox.show_local_records("sent", [])
+                self.mail_sent_status.setText("Sent history unavailable.")
+                self.mail_inbox.sent_load_failed()
                 return
-            entries = data.get("items") or []
+            entries = data["items"]
             self.mail_sent_items = entries
-            self.mail_inbox.show_local_records("sent", entries)
+            self.mail_inbox.show_local_records("sent", entries,
+                more=bool(data.get("conversations_more")),
+                conversations=data.get("conversations"))
+            if self.mail_inbox.selected_folder == "sent":
+                if data.get("conversation_unavailable") and not entries:
+                    self.mail_inbox.sent_load_failed()
+                elif data.get("conversation_unavailable") or data.get("previews_unavailable") or history_only:
+                    note = ("Conversation list unavailable. Showing submission history."
+                            if data.get("conversation_unavailable") else
+                            "Sent history loaded without message previews.")
+                    self.mail_inbox.connection_label.setText(note)
+                    self.mail_inbox.connection_label.show()
             self.mail_sent_table.setRowCount(len(entries))
             for n, entry in enumerate(entries):
                 fields = [
@@ -5705,6 +6185,17 @@ class EnkyronWindow(QMainWindow):
                 self.mail_sent_verification_queue.insert(0, row)
             self._verify_next_sent_mail()
 
+    def _prioritize_sent_check(self, index, record):
+        """Include older selected replies in the same serial, read-only lookup queue."""
+        if (not 0 <= index < len(self.mail_sent_items) or self.mail_sent_items[index] is not record
+                or not record.get("provider_message_id") or not record.get("draft_id")
+                or index in self.mail_sent_verified_rows or index == self._verifying_sent_row):
+            return
+        if index in self.mail_sent_verification_queue:
+            self.mail_sent_verification_queue.remove(index)
+        self.mail_sent_verification_queue.insert(0, index)
+        self._verify_next_sent_mail()
+
     def _verify_next_sent_mail(self):
         if (not hasattr(self, "mail_sent_items")
                 or self.mail_sent_verifying
@@ -5715,13 +6206,15 @@ class EnkyronWindow(QMainWindow):
                 0 <= row < len(self.mail_sent_items)):
             self._verify_next_sent_mail()
             return
-        draft_id = self.mail_sent_items[row].get("draft_id")
+        record = self.mail_sent_items[row]
+        draft_id = record.get("draft_id")
         if not draft_id:
             self.mail_sent_verified_rows.add(row)
             self._verify_next_sent_mail()
             return
         generation = self.mail_sent_generation
         self.mail_sent_verifying = True
+        self._verifying_sent_row = row
         item = self.mail_sent_table.item(row, 3)
         if item:
             item.setText("…")
@@ -5731,20 +6224,27 @@ class EnkyronWindow(QMainWindow):
             if generation != self.mail_sent_generation:
                 return
             self.mail_sent_verifying = False
+            self._verifying_sent_row = None
+            if row >= len(self.mail_sent_items) or self.mail_sent_items[row] is not record:
+                self._verify_next_sent_mail()
+                return
             self.mail_sent_verified_rows.add(row)
+            verified = (not error and isinstance(data, dict) and data.get("verified") is True
+                        and bool(record.get("provider_message_id"))
+                        and data.get("provider_message_id") == record["provider_message_id"])
             event = (str(data.get("last_event") or "unknown")
                      if isinstance(data, dict) else "unknown")
             if event not in ("delivered", "bounced", "failed",
                              "suppressed", "complained", "sent", "queued",
-                             "opened", "clicked", "unknown"):
+                             "opened", "clicked", "delivery_delayed", "scheduled", "canceled", "cancelled", "unknown"):
                 event = "unknown"
             item = self.mail_sent_table.item(row, 3)
             if item:
-                if error or not isinstance(data, dict) or not data.get("verified"):
+                if not verified:
                     item.setText("?")
                     item.setForeground(QColor("#9b6b24"))
                     item.setToolTip(
-                        str(error or (data or {}).get("notice")
+                        str(error or (data.get("notice") if isinstance(data, dict) else None)
                             or "Delivery could not be verified.")[:400]
                     )
                 else:
@@ -5762,14 +6262,22 @@ class EnkyronWindow(QMainWindow):
                         item.setToolTip(
                             "Resend event: {}. Delivery not confirmed.".format(event)
                         )
-            if not (error or not isinstance(data, dict) or not data.get("verified")):
-                self.mail_sent_items[row]["_delivery_event"] = event
+            if verified:
+                record.pop("_verification_unavailable", None)
+                record["_delivery_event"] = event
+                if event in ("bounced", "failed", "suppressed", "complained") and hasattr(self, "calendar_reminders"):
+                    self.calendar_reminders.stop_wait(record.get("mailbox_key"), draft_id, event)
                 status = ("✓ Delivered" if event == "delivered"
                           else "× " + event.capitalize()
                           if event in ("bounced", "failed", "suppressed", "complained")
                           else "· " + event + " (not confirmed)")
             else:
-                status = "? Delivery not verified"
+                record.pop("_delivery_event", None)
+                record["_verification_unavailable"] = True
+                status = ("? Submission uncertain — no provider ID"
+                          if record.get("outcome") == "uncertain"
+                          and not record.get("provider_message_id")
+                          else "? Delivery not verified")
             self.mail_inbox.update_local_sent_delivery(row, status)
             self._verify_next_sent_mail()
 
@@ -5929,12 +6437,33 @@ class EnkyronWindow(QMainWindow):
                 "subject": subject if subject.casefold().startswith("fwd:")
                            else "Fwd: " + subject[:185],
                 "body_text": content,
+                "_mail_forward": True,
                 "company_name_at_creation": "Independent email"
             })
 
         self.bridge.call("mail-local-messages",
             payload={"mailbox": mailbox, "thread_id": thread_id},
             callback=received)
+
+    def _open_mail_templates(self, draft):
+        if __package__:
+            from .enkyron_mail_template_ui import open_templates
+        else:
+            from enkyron_mail_template_ui import open_templates
+        def values():
+            name, address = parseaddr(self.crm_mail_to.text())
+            return {"recipient_name": name, "recipient_email": address,
+                    "company_name": draft.get("company_name_at_creation") or "",
+                    "sender_name": self.crm_mail_from.currentText()}
+        open_templates(self.crm_draft_dialog, self.crm_mail_body,
+                       self.crm_mail_subject, values)
+
+    def _m05_attachment_drop_zone(self, key_getter, label_getter):
+        def attach(paths):
+            key, label = key_getter(), label_getter()
+            add_outgoing(key, paths)
+            self._m05_outgoing_show(key, label)
+        return AttachmentDropZone(attach)
 
     def _m05_outgoing_attach(self, key, label):
         parent = label.window()
@@ -5952,8 +6481,69 @@ class EnkyronWindow(QMainWindow):
                     parent,"Attachment not added",str(error)[:200]
                 )
 
+    def _prepare_outreach_brochure(self, dialog):
+        """Ask once for the exact approved PDF and reuse only unchanged bytes."""
+        settings = QSettings("AgentRiskLayer", "ENKYRON")
+        path = settings.value("outreach/brochure_path", "", type=str)
+        approved = settings.value("outreach/brochure_sha256", "", type=str)
+        if path and approved:
+            try:
+                if brochure_digest(path) == approved:
+                    attach_brochure(dialog.m05_files_key, path, approved,
+                                    list_outgoing, add_outgoing, remove_outgoing)
+                    self._m05_outgoing_show(dialog.m05_files_key, dialog.m05_files_label)
+                    return
+            except (OSError, ValueError):
+                pass
+            QMessageBox.information(
+                dialog, "Brochure approval required",
+                "The saved brochure is unavailable or has changed. Select it again."
+            )
+        path, _ = QFileDialog.getOpenFileName(
+            dialog, "Select the commercial brochure (one-time approval)",
+            str(Path.home()), "PDF (*.pdf)"
+        )
+        if not path:
+            QMessageBox.information(
+                dialog, "No brochure attached",
+                "The draft remains unsent. Use Attach files before sending if required."
+            )
+            return
+        try:
+            approved = brochure_digest(path)
+            attach_brochure(dialog.m05_files_key, path, approved,
+                            list_outgoing, add_outgoing, remove_outgoing)
+            self._m05_outgoing_show(dialog.m05_files_key, dialog.m05_files_label)
+            settings.setValue("outreach/brochure_path", path)
+            settings.setValue("outreach/brochure_sha256", approved)
+            settings.sync()
+        except Exception as error:
+            QMessageBox.warning(
+                dialog, "Brochure not attached",
+                str(error)[:200] + "\nExpected: " + BROCHURE_FILENAME
+            )
+
     def _m05_outgoing_show(self, key, label):
         files = list_outgoing(key)
+        label.review_files = files
+        inbox = getattr(self, "mail_inbox", None)
+        if (label is getattr(inbox, "m05_reply_file_label", None)
+                and inbox.reply_recovery and inbox.reply_recovery.path and inbox.reply_recovery.threaded):
+            inbox.reply_recovery.save()
+        dialog = getattr(self, "crm_draft_dialog", None)
+        if getattr(dialog, "m05_files_label", None) is label:
+            self._queue_mail_autosave()
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        if hasattr(label, "remove_button"):
+            label.remove_button.setEnabled(bool(files))
+            label.file_strip.setVisible(bool(files))
+            total = sum(item["size"] for item in files if type(item.get("size")) is int and item["size"] > 0)
+            size = f"{total / 1048576:.1f} MB" if total >= 1048576 else f"{(total + 1023) // 1024} KB"
+            label.setText(f"Files ({len(files)}) · {size}   " + "   ·   ".join(
+                item["filename"] for item in files))
+            label.adjustSize()
+            label.file_strip.horizontalScrollBar().setValue(0)
+            return
         label.setText("Files ({}): {}".format(
             len(files),", ".join(x['filename'] for x in files))
             if files else "No files attached")
@@ -5991,10 +6581,12 @@ class EnkyronWindow(QMainWindow):
 
         if not hasattr(inbox,'m05_reply_file_label'):
             inbox.m05_reply_file_label=QLabel()
-            inbox.m05_reply_file_label.setWordWrap(True)
+            inbox.m05_reply_file_label.setWordWrap(False)
 
             toolbar=QHBoxLayout()
-            attach=QPushButton("Attach files…")
+            attach=self._m05_attachment_drop_zone(
+                lambda: self._m05_reply_file_key,
+                lambda: inbox.m05_reply_file_label)
             attach.clicked.connect(
                 lambda:self._m05_outgoing_attach(
                     self._m05_reply_file_key,
@@ -6013,9 +6605,23 @@ class EnkyronWindow(QMainWindow):
             toolbar.addWidget(remove)
             toolbar.addStretch()
 
-            layout=inbox.reply_editor.layout()
-            layout.insertLayout(2,toolbar)
-            layout.insertWidget(3,inbox.m05_reply_file_label)
+            layout = QVBoxLayout(inbox.reply_files)
+            layout.setContentsMargins(0, 0, 0, 0)
+            attach.setAutoDefault(False)
+            remove.setAutoDefault(False)
+            layout.addLayout(toolbar)
+            inbox.m05_reply_file_label.setTextFormat(Qt.TextFormat.PlainText)
+            files = QScrollArea()
+            files.setWidget(inbox.m05_reply_file_label)
+            files.setWidgetResizable(False)
+            inbox.m05_reply_file_label.file_strip = files
+            inbox.m05_reply_file_label.remove_button = remove
+            files.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            files.setFrameShape(QFrame.Shape.NoFrame)
+            files.setFixedHeight(inbox.m05_reply_file_label.fontMetrics().height()
+                                 + files.horizontalScrollBar().sizeHint().height() + 4)
+            layout.addWidget(files)
+        inbox.reply_files.show()
 
         self._m05_outgoing_show(
             self._m05_reply_file_key,
@@ -6216,6 +6822,9 @@ class EnkyronWindow(QMainWindow):
     def prepare_sent_follow_up(self, index):
         """Compose an actual new outreach follow-up, without inventing threading."""
         inbox = self.mail_inbox
+        if not inbox.reply_editor.isHidden():
+            inbox.focus_reply()
+            return
         self._sent_followup_context = None
         if (not isinstance(index, int) or inbox.selected_folder != "sent"
                 or not 0 <= index < len(self.mail_sent_items)):
@@ -6226,7 +6835,8 @@ class EnkyronWindow(QMainWindow):
         if reference != ("local-sent", index):
             return
         sent = self.mail_sent_items[index]
-        if not isinstance(sent, dict) or sent.get("outcome") != "accepted":
+        if (not isinstance(sent, dict) or sent.get("outcome") != "accepted"
+                or sent.get("_delivery_event") in ("failed", "bounced", "complained", "suppressed", "scheduled", "canceled", "cancelled")):
             return
         mailbox = sent.get("mailbox_key")
         recipient = str(sent.get("recipient_email") or "").strip()
@@ -6238,7 +6848,7 @@ class EnkyronWindow(QMainWindow):
             QMessageBox.warning(self, "Follow-up unavailable",
                                 "Cannot safely identify this sent message recipient.")
             return
-        if not inbox.show_followup_editor(index, recipient):
+        if not inbox.show_followup_editor(index, recipient, mailbox):
             return
         self._reply_context = None
         self._sent_followup_context = {
@@ -6247,6 +6857,9 @@ class EnkyronWindow(QMainWindow):
             else "Re: " + (subject or "Following up"),
             "draft_id":sent.get("draft_id"),
         }
+
+        if inbox.reply_recovery:
+            inbox.reply_recovery.begin(self._sent_followup_context)
 
     def send_inline_sent_follow_up(self):
         """A new outbound message, not a falsely claimed Resend thread reply."""
@@ -6263,14 +6876,27 @@ class EnkyronWindow(QMainWindow):
                 or not 0 <= index < len(self.mail_sent_items)):
             return
         sent = self.mail_sent_items[index]
-        if (sent.get("draft_id") != ctx["draft_id"]
+        if (sent.get("_delivery_event") in ("failed", "bounced", "complained", "suppressed", "scheduled", "canceled", "cancelled")
+                or sent.get("draft_id") != ctx["draft_id"]
                 or sent.get("recipient_email") != ctx["recipient"]
                 or sent.get("mailbox_key") != ctx["mailbox"]):
             return
         body = inbox.reply_body.toPlainText().strip()
-        if not body or len(body.encode("utf-8")) > 12000:
+        if not body or inbox.reply_signature.signature_only() or len(body.encode("utf-8")) > 12000:
             QMessageBox.warning(self, "Follow-up text",
                                 "Enter a follow-up (maximum 12 KB).")
+            return
+        if __package__:
+            from .enkyron_mail_send_review import quick_followup_supported
+        else:
+            from enkyron_mail_send_review import quick_followup_supported
+        if not quick_followup_supported(inbox.reply_body.runs(), inbox.reply_cc.text(),
+                inbox.reply_bcc.text(),
+                getattr(getattr(inbox, "m05_reply_file_label", None), "review_files", [])):
+            QMessageBox.warning(self, "Follow-up",
+                "This quick follow-up supports plain text only. Use the full composer for formatting, CC, BCC or attachments.")
+            return
+        if not self._confirm_mail_advisories(body, {"to_recipients": [ctx["recipient"]]}, []):
             return
         if not self.mail_provider_ready:
             QMessageBox.information(self,"Sending unavailable",
@@ -6306,6 +6932,9 @@ class EnkyronWindow(QMainWindow):
                 "draft_id":data["id"],"expected_revision":data["revision"],
                 "recipient_verified":True,"confirmed":True,
             }
+            if inbox.reply_recovery and not inbox.reply_recovery.forget():
+                inbox.reply_send.setEnabled(True)
+                return
             def sent_result(result,send_error):
                 outcome = result.get("outcome") if isinstance(result,dict) else None
                 if send_error or outcome not in ("accepted","uncertain"):
@@ -6402,6 +7031,86 @@ class EnkyronWindow(QMainWindow):
         self.batch_review_detach_button.setText("Open matrix in window")
         self.batch_review_detach_placeholder = None
         self.batch_review_detached_window = None
+
+    def open_mail_contacts(self):
+        """Reuse CRM search without leaving the current Mail conversation."""
+        existing = getattr(self, "_mail_directory", None)
+        if existing is not None and existing.isVisible():
+            if existing.isMinimized():
+                existing.showNormal()
+            existing.raise_()
+            existing.activateWindow()
+            existing.query.setFocus()
+            return
+
+        def directory(parent, flags):
+            return RecipientPicker(parent, self.bridge, "Contacts", [], directory=True, flags=flags)
+
+        book = self.independent_work_window("ENKYRON · Address book", (680, 480), (520, 320),
+                                            dialog_type=directory)
+        self._mail_directory = book
+        mailbox = self.mail_inbox.selected_mailbox
+        sender = mailbox if mailbox in ("direction", "support") else "direction"
+        book.add.setToolTip("Prepare an unsent message from " + sender.title())
+
+        def open_crm():
+            self.navigation.setCurrentRow(2)
+            self.crm_tabs.setCurrentIndex(0)
+            if self.isMinimized():
+                self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+        book.open_crm.clicked.connect(open_crm)
+
+        def prepare(kind, email):
+            if self._mail_directory is not book or not book.isVisible():
+                return
+            row = book.results.currentItem()
+            if row is None or row.data(Qt.ItemDataRole.UserRole) != email:
+                return
+            if kind == "email":
+                draft = self.crm_draft_dialog
+                if draft is not None and draft.isVisible():
+                    book.status.setText("A draft is open. Save or close it before starting another message.")
+                    if draft.isMinimized():
+                        draft.showNormal()
+                    draft.raise_()
+                    draft.activateWindow()
+                    return
+                self.show_mail_draft_dialog({"mailbox_key": sender, "to_recipients": [email],
+                                             "company_name_at_creation": "Independent email"})
+            elif kind in ("task", "event"):
+                prefix = "Follow up with " if kind == "task" else "Meeting with "
+                self.calendar_view.open_editor(kind, prefill={
+                    "title": (prefix + email)[:200], "notes": "Contact: " + email})
+
+        book.contactRequested.connect(prepare)
+        book.finished.connect(lambda _: setattr(self, "_mail_directory", None))
+        book.show()
+        book.query.setFocus()
+
+    def open_mail_workspace_target(self, target):
+        """Use the existing workspace, preserving the live conversation and editor."""
+        if target == "Contacts":
+            self.open_mail_contacts()
+            return
+        elif target in ("Calendar", "Tasks"):
+            self.calendar_view.tabs.setCurrentIndex(1 if target == "Tasks" else 0)
+            if self.calendar_detached_window is not None:
+                window = self.calendar_detached_window
+                if window.isMinimized():
+                    window.showNormal()
+                window.raise_()
+                window.activateWindow()
+                self.calendar_view.request_range()
+                return
+            self.navigation.setCurrentRow(4)
+        else:
+            return
+        if self.mail_detached_window is not None:
+            self.raise_()
+            self.activateWindow()
 
     def toggle_mail_window(self):
         """Open the *same* Mail workspace as a genuine movable native window."""
@@ -6544,13 +7253,9 @@ class EnkyronWindow(QMainWindow):
             return
         address = str(item.get("recipient_email") or "Not set")[:254]
         if kind == "sent":
-            delivered_event = item.get("_delivery_event")
-            note = ("Delivered — confirmed by Resend" if delivered_event == "delivered"
-                    else "Resend event: " + str(delivered_event)
-                    if delivered_event in ("bounced", "failed", "suppressed", "complained")
-                    else "Submitted to Resend — delivery not confirmed"
-                    if item.get("outcome") == "accepted"
-                    else "Submission uncertain — verify before resending")
+            self._prioritize_sent_check(index, item)
+            # The live badge is refreshed even if verification finishes after the preview.
+            note = ""
         else:
             state = item.get("mail_state") or "draft"
             note = ("External send reported by operator — not provider verified"
@@ -6559,14 +7264,20 @@ class EnkyronWindow(QMainWindow):
                     else "Provider submission recorded — delivery not confirmed")
         fallback = "Message content unavailable in the local draft record."
         draft_id = item.get("draft_id") if kind == "sent" else item.get("id")
-        meta = "To: {} · {}".format(address, note)
+        meta = "To: " + address + (" · " + note if note else "")
         if not draft_id:
             self.mail_inbox.show_local_record_preview(kind, index, fallback, meta)
             return
 
+        def still_current():
+            current = self.mail_sent_items if kind == "sent" else self.mail_unsent_items
+            return index < len(current) and current[index] is item
+
         def received(data, error):
+            if not still_current():
+                return
             draft = data.get("draft") if isinstance(data, dict) else None
-            if error or not isinstance(draft, dict):
+            if error or not isinstance(draft, dict) or str(draft.get("id")) != str(draft_id):
                 self.mail_inbox.show_local_record_preview(
                     kind, index, "Saved message could not be loaded.", meta
                 )
@@ -6574,8 +7285,8 @@ class EnkyronWindow(QMainWindow):
             displayed = self.mail_inbox.show_local_record_preview(
                 kind, index, draft.get("body_text") or "(Empty message)",
                 "From: {} · {}".format(
-                    draft.get("mailbox_key") or "Unspecified account", meta
-                )
+                    self.mail_inbox._mailboxes.get(draft.get("mailbox_key"), "Unspecified account"), meta
+                ), draft=draft
             )
             if (not displayed or kind != "sent"
                     or item.get("outcome") != "accepted"
@@ -6583,7 +7294,7 @@ class EnkyronWindow(QMainWindow):
                 return
 
             def related(result, failure):
-                if (failure or not isinstance(result, dict)
+                if (not still_current() or failure or not isinstance(result, dict)
                         or result.get("linked") is not True):
                     return
                 self.mail_inbox.show_local_sent_conversation(
@@ -6632,6 +7343,7 @@ class EnkyronWindow(QMainWindow):
                 and not self.mail_inbox._confirm_inline_reply_discard()):
             event.ignore()
             return
+        self.mail_inbox.stop_notifications()
         # Reattach each module before the owning workstation exits.
         if self.mail_detached_window is not None:
             self.mail_detached_window.close()
@@ -6643,6 +7355,7 @@ class EnkyronWindow(QMainWindow):
             self.batch_review_detached_window.close()
         # Calendar editors are independent windows and must close with ENKYRON.
         if hasattr(self, "calendar_view"):
+            self.mail_day.hide()
             self.calendar_view.close_editors()
         # Close independently opened mail conversations on workstation exit.
         for window in list(self.mail_full_text_windows.values()):
@@ -6651,6 +7364,8 @@ class EnkyronWindow(QMainWindow):
         for window in list(self.mail_thread_windows.values()):
             window.close()
         self.mail_thread_windows.clear()
+        if self.crm_direct_opportunity_dialog is not None:
+            self.crm_direct_opportunity_dialog.reject()
         # Independent CRM opportunity editors belong to this workstation.
         # No orphaned window remains when the application closes.
         if (self.crm_followup_dialog is not None
@@ -6681,6 +7396,11 @@ class EnkyronWindow(QMainWindow):
         if not self.bridge.shutdown():
             event.ignore()
             return
+        if hasattr(self, "mail_inbox") and not self.mail_inbox.reply_editor.isHidden():
+            self.mail_inbox.hide_reply_editor()
+        self.calendar_reminders.stop()
+        for window in tuple(getattr(self, "_independent_work_windows", {}).values()):
+            window.close()
         # Scope review is now an unparented, movable operator window.
         # Close it with ENKYRON to avoid an orphaned sensitive review form.
         if self.scope_review_dialog is not None:
@@ -6764,6 +7484,8 @@ class EnkyronWindow(QMainWindow):
         self.bridge.call("crm-companies", "", callback=received)
 
     def module_changed(self, index):
+        if hasattr(self, "assessment_guide"):
+            self.assessment_guide.navigation_changed(index)
         # Reuse the CRM data pages without surrounding Mail in CRM controls.
         self.crm_header_panel.setVisible(index != 3)
         self.crm_tabs.tabBar().setVisible(index != 3)
@@ -6844,6 +7566,8 @@ class EnkyronWindow(QMainWindow):
             if error or not isinstance(result, dict) or not result.get("id"):
                 QMessageBox.warning(self, "Calendar", str(error or "Could not save appointment."))
                 return
+            self.mail_day.refresh()
+            self.calendar_reminders.refresh()
             self.load_calendar()
         self.bridge.call("calendar-create", payload=data, callback=received)
 
@@ -6873,6 +7597,8 @@ class EnkyronWindow(QMainWindow):
             if error or not isinstance(result, dict) or not result.get("id"):
                 QMessageBox.warning(self, "Calendar", str(error or "Could not save task."))
                 return
+            self.mail_day.refresh()
+            self.calendar_reminders.refresh()
             task_id = result["id"]
             if mail_ref is None:
                 self.load_calendar()
@@ -6928,6 +7654,8 @@ class EnkyronWindow(QMainWindow):
                         task_id, error=("Save returned success, but the exact "
                                         "task could not be reread."))
                     return
+                self.mail_day.refresh()
+                self.calendar_reminders.refresh()
                 self.calendar_view.finish_task_update(task_id, fresh_record=task)
                 self.calendar_view.request_range()
 
@@ -6941,6 +7669,8 @@ class EnkyronWindow(QMainWindow):
             if error or not isinstance(result, dict) or not result.get("completed"):
                 QMessageBox.warning(self, "Calendar", str(error or "Could not complete task."))
                 return
+            self.mail_day.refresh()
+            self.calendar_reminders.refresh()
             self.load_calendar()
         self.bridge.call("calendar-task-complete", payload=data, callback=received)
 
@@ -7627,6 +8357,7 @@ class EnkyronWindow(QMainWindow):
             self.crm_company_csv_button.setEnabled(True)
             self.crm_company_edit.setEnabled(False)
             self.crm_contact_edit.setEnabled(False)
+            self.crm_contact_outreach.setEnabled(False)
             self.crm_contact_tickets_button.setEnabled(False)
             self.crm_privacy_button.setEnabled(False)
             self.crm_retention_button.setEnabled(False)
@@ -7702,6 +8433,7 @@ class EnkyronWindow(QMainWindow):
             self.crm_company_csv_button.setEnabled(True)
             self.crm_company_edit.setEnabled(False)
             self.crm_contact_edit.setEnabled(False)
+            self.crm_contact_outreach.setEnabled(False)
             self.crm_contact_tickets_button.setEnabled(False)
             self.crm_privacy_button.setEnabled(False)
             self.crm_retention_button.setEnabled(False)
@@ -7730,6 +8462,7 @@ class EnkyronWindow(QMainWindow):
             and company["record_version"] >= 1
         )
         self.crm_contact_edit.setEnabled(False)
+        self.crm_contact_outreach.setEnabled(False)
         self.crm_contact_tickets_button.setEnabled(False)
         self.crm_privacy_button.setEnabled(False)
         self.crm_retention_button.setEnabled(False)
@@ -7763,6 +8496,7 @@ class EnkyronWindow(QMainWindow):
                 return
             self.crm_contact_items = []
             self.crm_contact_edit.setEnabled(False)
+            self.crm_contact_outreach.setEnabled(False)
             self.crm_contact_tickets_button.setEnabled(False)
             self.crm_privacy_button.setEnabled(False)
             self.crm_retention_button.setEnabled(False)
@@ -7786,6 +8520,7 @@ class EnkyronWindow(QMainWindow):
                     )
             self.crm_contacts_table.blockSignals(False)
             self.crm_contact_edit.setEnabled(False)
+            self.crm_contact_outreach.setEnabled(False)
             more = " First 100; paging pending." if data.get("more") else ""
             self.crm_contacts_notice.setText(
                 f"{len(self.crm_contact_items)} contact(s). "
@@ -7798,6 +8533,12 @@ class EnkyronWindow(QMainWindow):
     def contact_selected(self):
         row = self.crm_contacts_table.currentRow()
         selected = 0 <= row < len(self.crm_contact_items)
+        self.crm_contact_outreach.setEnabled(
+            bool(self.crm_company_id) and selected
+            and bool(self.crm_contact_items[row].get("email"))
+            and self.crm_contact_items[row].get("marketing_permission") != "opt_out"
+            and self.crm_contact_items[row].get("relationship_state") != "inactive"
+        )
         self.crm_contact_tickets_button.setEnabled(bool(self.crm_company_id) and selected)
         self.crm_privacy_button.setEnabled(bool(self.crm_company_id) and selected)
         self.crm_retention_button.setEnabled(bool(self.crm_company_id) and selected)
@@ -7806,6 +8547,53 @@ class EnkyronWindow(QMainWindow):
             isinstance(self.crm_contact_items[row].get("record_version"), int)
             and self.crm_contact_items[row]["record_version"] >= 1
             if selected else False
+        )
+
+    def open_selected_contact_outreach(self):
+        row = self.crm_contacts_table.currentRow()
+        if not self.crm_company_id or not 0 <= row < len(self.crm_contact_items):
+            return
+        self.open_prospect_outreach(
+            self.crm_company_id, self.crm_contact_items[row]["id"]
+        )
+
+    def open_prospect_outreach(self, company_id, contact_id):
+        """Prepare an unsent proposal from the exact registered CRM records."""
+        if self.crm_draft_dialog and self.crm_draft_dialog.isVisible():
+            self.crm_draft_dialog.raise_()
+            QMessageBox.information(
+                self, "Email editor already open",
+                "Finish the existing draft before preparing another email."
+            )
+            return
+        if getattr(self, "_prospect_outreach_pending", False):
+            return
+        self._prospect_outreach_pending = True
+
+        def received(data, error):
+            self._prospect_outreach_pending = False
+            draft = data.get("draft") if isinstance(data, dict) else None
+            if (error or not isinstance(draft, dict)
+                    or not data.get("available")
+                    or draft.get("company_id") != company_id
+                    or draft.get("recipient_contact_id") != contact_id):
+                QMessageBox.warning(
+                    self, "Outreach unavailable",
+                    str(error or "The registered company and contact could not be confirmed.")
+                )
+                return
+            if self.crm_draft_dialog and self.crm_draft_dialog.isVisible():
+                QMessageBox.information(
+                    self, "Email editor already open",
+                    "Finish the existing draft and prepare outreach again."
+                )
+                return
+            self.show_mail_draft_dialog({**draft, "_outreach_proposal": True})
+
+        self.bridge.call(
+            "crm-prepare-outreach",
+            payload={"company_id": company_id, "contact_id": contact_id},
+            callback=received
         )
 
     def open_contact_ticket_links(self):
@@ -8332,6 +9120,8 @@ class EnkyronWindow(QMainWindow):
         for key, label, maximum in fields:
             if kind == "company" and key == "sector":
                 editor = crm_sector_selector(str(record.get(key) or ""))
+            elif kind == "contact" and key == "job_title":
+                editor = CRMRoleSelector(str(record.get(key) or ""))
             else:
                 editor = QLineEdit()
                 editor.setMaxLength(maximum)
@@ -11285,9 +12075,12 @@ class EnkyronWindow(QMainWindow):
         inputs = {}
         form = QFormLayout()
         for key, label, limit in fields:
-            entry = QLineEdit()
-            entry.setMaxLength(limit)
-            entry.setText(str((contact or {}).get(key) or ""))
+            if key == "job_title":
+                entry = CRMRoleSelector(str((contact or {}).get(key) or ""))
+            else:
+                entry = QLineEdit()
+                entry.setMaxLength(limit)
+                entry.setText(str((contact or {}).get(key) or ""))
             entry.setObjectName("crmDossierContact_" + key)
             inputs[key] = entry
             form.addRow(label, entry)
@@ -11565,7 +12358,10 @@ class EnkyronWindow(QMainWindow):
             )
 
         for widget in inputs.values():
-            widget.textChanged.connect(changed)
+            if isinstance(widget, QComboBox):
+                widget.currentTextChanged.connect(changed)
+            else:
+                widget.textChanged.connect(changed)
         rationale.textChanged.connect(enabled)
         confirm.toggled.connect(enabled)
         cancel.clicked.connect(finish)
@@ -12767,6 +13563,73 @@ class EnkyronWindow(QMainWindow):
             if active else False
         )
 
+    def prompt_direct_opportunity(self, parent, name, completed):
+        """Open one independent editor; deliver reviewed input without a write."""
+        existing = self.crm_direct_opportunity_dialog
+        if existing is not None:
+            existing.raise_()
+            existing.activateWindow()
+            return
+        dialog = make_workspace_window(
+            "ENKYRON · New company opportunity",
+            size=(600, 300), minimum=(520, 260)
+        )
+        self.crm_direct_opportunity_dialog = dialog
+        layout = QVBoxLayout(dialog)
+        company_label = QLabel(name)
+        company_label.setTextFormat(Qt.TextFormat.PlainText)
+        company_label.setWordWrap(True)
+        form = QFormLayout()
+        form.addRow("Company", company_label)
+        action = QPlainTextEdit()
+        action.setPlainText("Prepare a written introduction and record replies in the CRM.")
+        action.setMaximumHeight(140)
+        form.addRow("Next commercial action *", action)
+        schedule = QCheckBox("Schedule a follow-up")
+        due = QDateEdit(QDate.currentDate())
+        due.setDisplayFormat("yyyy-MM-dd")
+        due.setCalendarPopup(True)
+        due.setEnabled(False)
+        schedule.toggled.connect(due.setEnabled)
+        date_row = QHBoxLayout()
+        date_row.addWidget(schedule)
+        date_row.addWidget(due)
+        date_row.addStretch()
+        form.addRow("Reminder", date_row)
+        layout.addLayout(form)
+        buttons = QHBoxLayout()
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(dialog.reject)
+        submit = QPushButton("Continue")
+        submit.setObjectName("primary")
+
+        def review():
+            if not 5 <= len(action.toPlainText().strip()) <= 1000:
+                QMessageBox.warning(dialog, "Next action required",
+                    "Enter a specific next step in 5–1000 characters.")
+                return
+            dialog.accept()
+
+        submit.clicked.connect(review)
+        buttons.addWidget(cancel)
+        buttons.addStretch()
+        buttons.addWidget(submit)
+        layout.addLayout(buttons)
+        def finished(result):
+            if self.crm_direct_opportunity_dialog is not dialog:
+                return
+            self.crm_direct_opportunity_dialog = None
+            details = None
+            if result == QDialog.DialogCode.Accepted:
+                details = (action.toPlainText().strip(),
+                           due.date().toString("yyyy-MM-dd") if schedule.isChecked() else None)
+            dialog.deleteLater()
+            if details is not None:
+                completed(details)
+
+        dialog.finished.connect(finished)
+        dialog.show()
+
     def open_dossier_direct_opportunity(self, company_id):
         """Create one company-only opportunity without leaving the 360 dossier."""
         dialog = self.crm_dossier_dialog
@@ -12814,87 +13677,89 @@ class EnkyronWindow(QMainWindow):
                 "Refresh the company dossier before creating an opportunity."
             )
             return
-        action, accepted = QInputDialog.getMultiLineText(
-            dialog, "ENKYRON · New company opportunity",
-            "Company: {}\n\nNext commercial action (5–1000 characters):".format(name),
-            "Prepare a written introduction and record replies in the CRM."
-        )
-        if not accepted:
-            return
-        action = action.strip()
-        if not 5 <= len(action) <= 1000:
-            QMessageBox.warning(
-                dialog, "Next action required",
-                "Enter a specific next step in 5–1000 characters."
-            )
-            return
-        if QMessageBox.question(
-            dialog, "Confirm commercial opportunity",
-            ("Create one internal CRM opportunity for {}?\n\n"
-             "No service ticket, email, contract, testing authorisation "
-             "or assessment is created.").format(name),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
-        ) != QMessageBox.StandardButton.Yes:
-            return
-        # Modal dialogs can process asynchronous callbacks while open.
-        # Never submit an action for a dossier that has changed underneath us.
-        if (dialog is not self.crm_dossier_dialog or not dialog.isVisible()
-                or company_id != self.crm_dossier_company_id
-                or (self.crm_dossier_company_snapshot or {}).get("id") != company_id
-                or (self.crm_dossier_company_snapshot or {}).get("name") != name
-                or self.crm_dossier_opportunity_saving):
-            return
-        self.crm_dossier_opportunity_saving = True
-        button = dialog.findChild(QPushButton, "crmDossierNewOpportunity")
-        if button is not None:
-            button.setEnabled(False)
-        payload = {
-            "company_id": company_id,
-            "company_name_at_review": name,
-            "next_action": action,
-            "due_date": None,
-            "confirmed": True
-        }
-
-        def received(result, error):
-            if (dialog is not self.crm_dossier_dialog
+        def completed(details):
+            if (dialog is not self.crm_dossier_dialog or not dialog.isVisible()
                     or company_id != self.crm_dossier_company_id
-                    or not dialog.isVisible()):
+                    or (self.crm_dossier_company_snapshot or {}).get("id") != company_id
+                    or (self.crm_dossier_company_snapshot or {}).get("name") != name
+                    or self.crm_dossier_opportunity_saving
+                    or self.crm_dossier_opportunity_uncertain
+                    or self.crm_dossier_opportunity_check_id is not None
+                    or any(self.company_dossier_pending_or_unsaved())):
                 return
-            self.crm_dossier_opportunity_saving = False
-            if (error or not isinstance(result, dict)
-                    or not result.get("id")
-                    or result.get("company_id") != company_id
-                    or result.get("source_ticket_id") is not None):
-                # The server might have committed before the transport failed.
-                # No second create from this open dossier until manual review.
-                self.crm_dossier_opportunity_uncertain = True
-                if button is not None:
-                    button.setEnabled(False)
-                self.status.setText(
-                    "Opportunity save outcome uncertain; inspect the company "
-                    "record before another attempt. No retry performed."
-                )
-                QMessageBox.warning(
-                    dialog, "Opportunity save not confirmed",
-                    "The outcome may be uncertain. Inspect the company "
-                    "opportunities and history before trying again; close and "
-                    "reopen the dossier only after that review. "
-                    + str(error or "")
-                )
+            action, due_date = details
+            if QMessageBox.question(
+                dialog, "Confirm commercial opportunity",
+                ("Create one internal CRM opportunity for {}?\n\n"
+                 "No service ticket, email, contract, testing authorisation "
+                 "or assessment is created.").format(name),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No
+            ) != QMessageBox.StandardButton.Yes:
                 return
-            self.crm_dossier_opportunity_check_id = result["id"]
-            self.status.setText(
-                "Opportunity write acknowledged; checking the company dossier…"
-            )
-            # Success is reported only after an exact-ID canonical readback.
-            self.refresh_company_dossier()
+            # Modal dialogs can process asynchronous callbacks while open.
+            # Never submit an action for a dossier that has changed underneath us.
+            if (dialog is not self.crm_dossier_dialog or not dialog.isVisible()
+                    or company_id != self.crm_dossier_company_id
+                    or (self.crm_dossier_company_snapshot or {}).get("id") != company_id
+                    or (self.crm_dossier_company_snapshot or {}).get("name") != name
+                    or self.crm_dossier_opportunity_saving
+                    or self.crm_dossier_opportunity_uncertain
+                    or self.crm_dossier_opportunity_check_id is not None
+                    or any(self.company_dossier_pending_or_unsaved())):
+                return
+            self.crm_dossier_opportunity_saving = True
+            button = dialog.findChild(QPushButton, "crmDossierNewOpportunity")
+            if button is not None:
+                button.setEnabled(False)
+            payload = {
+                "company_id": company_id,
+                "company_name_at_review": name,
+                "next_action": action,
+                "due_date": due_date,
+                "confirmed": True
+            }
 
-        self.bridge.call(
-            "crm-company-direct-opportunity-create",
-            payload=payload, callback=received
-        )
+            def received(result, error):
+                if (dialog is not self.crm_dossier_dialog
+                        or company_id != self.crm_dossier_company_id
+                        or not dialog.isVisible()):
+                    return
+                self.crm_dossier_opportunity_saving = False
+                if (error or not isinstance(result, dict)
+                        or not result.get("id")
+                        or result.get("company_id") != company_id
+                        or result.get("source_ticket_id") is not None):
+                    # The server might have committed before the transport failed.
+                    # No second create from this open dossier until manual review.
+                    self.crm_dossier_opportunity_uncertain = True
+                    if button is not None:
+                        button.setEnabled(False)
+                    self.status.setText(
+                        "Opportunity save outcome uncertain; inspect the company "
+                        "record before another attempt. No retry performed."
+                    )
+                    QMessageBox.warning(
+                        dialog, "Opportunity save not confirmed",
+                        "The outcome may be uncertain. Inspect the company "
+                        "opportunities and history before trying again; close and "
+                        "reopen the dossier only after that review. "
+                        + str(error or "")
+                    )
+                    return
+                self.crm_dossier_opportunity_check_id = result["id"]
+                self.status.setText(
+                    "Opportunity write acknowledged; checking the company dossier…"
+                )
+                # Success is reported only after an exact-ID canonical readback.
+                self.refresh_company_dossier()
+
+            self.bridge.call(
+                "crm-company-direct-opportunity-create",
+                payload=payload, callback=received
+            )
+
+        self.prompt_direct_opportunity(dialog, name, completed)
 
     def open_company_direct_opportunity(self):
         """Create an internal CRM lead from a reviewed company, without a service ticket."""
@@ -12906,53 +13771,55 @@ class EnkyronWindow(QMainWindow):
         if not company:
             return
         name = company.get("name") or ""
-        action, accepted = QInputDialog.getMultiLineText(
-            self, "ENKYRON · Commercial opportunity",
-            "Company: {}\\n\\nNext commercial action (5–1000 characters):".format(name),
-            "Prepare a written introduction and record replies in the CRM."
-        )
-        if not accepted:
-            return
-        action = action.strip()
-        if not 5 <= len(action) <= 1000:
-            QMessageBox.warning(self, "Next action required",
-                "Enter a specific next step in 5–1000 characters.")
-            return
-        if QMessageBox.question(
-            self, "Confirm commercial opportunity",
-            ("Create a CRM-only opportunity for {}?\\n\\n"
-             "No service ticket, customer acceptance, email, contract, "
-             "testing authorisation or assessment is created.").format(name),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
-        ) != QMessageBox.StandardButton.Yes:
-            return
-        self.crm_company_opportunity_add.setEnabled(False)
-        payload = {
-            "company_id": company_id,
-            "company_name_at_review": name,
-            "next_action": action,
-            "due_date": None,
-            "confirmed": True
-        }
-
-        def received(data, error):
-            self.crm_company_opportunity_add.setEnabled(
-                self.crm_company_id is not None
-            )
-            if error or not isinstance(data, dict) or not data.get("id"):
-                QMessageBox.warning(self, "Opportunity not saved",
-                    error or "CRM record unavailable.")
+        def completed(details):
+            if (company_id != self.crm_company_id
+                    or not self.crm_company_opportunity_add.isEnabled()
+                    or not any(c.get("id") == company_id and c.get("name") == name
+                               for c in self.crm_company_items)):
                 return
-            self.status.setText("CRM-only opportunity saved. No ticket created.")
-            self.crm_tabs.setCurrentIndex(4)
-            self.load_followups()
-            self.load_pipeline()
+            action, due_date = details
+            if QMessageBox.question(
+                self, "Confirm commercial opportunity",
+                ("Create a CRM-only opportunity for {}?\\n\\n"
+                 "No service ticket, customer acceptance, email, contract, "
+                 "testing authorisation or assessment is created.").format(name),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No
+            ) != QMessageBox.StandardButton.Yes:
+                return
+            if (company_id != self.crm_company_id
+                    or not self.crm_company_opportunity_add.isEnabled()
+                    or not any(c.get("id") == company_id and c.get("name") == name
+                               for c in self.crm_company_items)):
+                return
+            self.crm_company_opportunity_add.setEnabled(False)
+            payload = {
+                "company_id": company_id,
+                "company_name_at_review": name,
+                "next_action": action,
+                "due_date": due_date,
+                "confirmed": True
+            }
 
-        self.bridge.call(
-            "crm-company-direct-opportunity-create",
-            payload=payload, callback=received
-        )
+            def received(data, error):
+                self.crm_company_opportunity_add.setEnabled(
+                    self.crm_company_id is not None
+                )
+                if error or not isinstance(data, dict) or not data.get("id"):
+                    QMessageBox.warning(self, "Opportunity not saved",
+                        error or "CRM record unavailable.")
+                    return
+                self.status.setText("CRM-only opportunity saved. No ticket created.")
+                self.crm_tabs.setCurrentIndex(4)
+                self.load_followups()
+                self.load_pipeline()
+
+            self.bridge.call(
+                "crm-company-direct-opportunity-create",
+                payload=payload, callback=received
+            )
+
+        self.prompt_direct_opportunity(self, name, completed)
 
     def open_company_ticket_opportunity(self):
         row = self.crm_company_tickets_table.currentRow()
@@ -13589,8 +14456,7 @@ class EnkyronWindow(QMainWindow):
         self.crm_contact_name_input = QLineEdit()
         self.crm_contact_name_input.setMaxLength(160)
         form.addRow("Full name *", self.crm_contact_name_input)
-        self.crm_contact_job_input = QLineEdit()
-        self.crm_contact_job_input.setMaxLength(160)
+        self.crm_contact_job_input = CRMRoleSelector()
         form.addRow("Role", self.crm_contact_job_input)
         self.crm_contact_email_input = QLineEdit()
         self.crm_contact_email_input.setMaxLength(254)
@@ -19421,25 +20287,33 @@ class EnkyronWindow(QMainWindow):
             )
             return False
         changed = (
-            self.crm_mail_to.text().strip() != ctx.get("loaded_to", "")
+            ctx.get("save_incomplete", False)
+            or (dialog.m05_files_key.startswith("new-") and bool(dialog.m05_files_label.review_files))
+            or self.crm_mail_to.text().strip() != ctx.get("loaded_to", "")
             or self.crm_mail_cc.text().strip() != ctx.get("loaded_cc", "")
             or self.crm_mail_bcc.text().strip() != ctx.get("loaded_bcc", "")
             or self.crm_mail_subject.text().strip() != ctx.get("loaded_subject", "")
-            or self.crm_mail_body.toPlainText().strip() != ctx.get("loaded_body", "")
+            or self.crm_mail_body.runs() != self.crm_mail_body.saved_runs
+            or (self.crm_mail_body.toPlainText().strip() != ctx.get("loaded_body", "")
+                and not (not ctx.get("id") and not ctx.get("loaded_body")
+                         and self.crm_mail_body.toPlainText().strip() == self.crm_signature.block))
             or self.crm_mail_from.currentData() != ctx.get("loaded_mailbox")
             or ctx.get("recipient_contact_id") is not None
             or ctx.get("company_id") != ctx.get("original_company_id")
         )
         if not changed:
             return True
+        buttons = QMessageBox.StandardButton
         answer = QMessageBox.question(
-            dialog, "Discard unsaved email?",
-            "This message contains unsaved changes.\n\n"
-            "Discard them and close the editor? The email has not been sent.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            dialog, "Save draft?",
+            ("Save your latest changes? Discard keeps the last saved draft."
+             if ctx.get("id") else "Save your changes to Drafts before closing? No email will be sent."),
+            buttons.Save | buttons.Discard | buttons.Cancel, buttons.Cancel,
         )
-        return answer == QMessageBox.StandardButton.Yes
+        if answer == buttons.Save:
+            # Only the successful save callback may close this editor.
+            self.save_mail_draft()
+        return answer == buttons.Discard
 
     def show_mail_draft_dialog(self, draft):
         existing = bool(draft.get("id"))
@@ -19453,21 +20327,57 @@ class EnkyronWindow(QMainWindow):
             "ENKYRON · Edit draft" if existing else "ENKYRON · New draft"
         )
         dialog = make_workspace_window(
-            title, size=(770, 620), minimum=(610, 500),
+            title, size=(860, 660), minimum=(610, 500),
             dialog_type=GuardedCompanyWindow
         )
         dialog.close_guard = self.confirm_mail_draft_close
         layout = QVBoxLayout(dialog)
-        layout.addWidget(section_title(
+        dialog.setObjectName("enkyronComposeWindow")
+        dialog.setStyleSheet("""
+            #enkyronComposeWindow {background:#f5f9fb; color:#16394b;}
+            #enkyronComposeWindow QLabel {color:#385568;}
+            #enkyronComposeWindow QLineEdit, #enkyronComposeWindow QComboBox,
+            #enkyronComposeWindow QPushButton, #enkyronComposeWindow QToolButton {
+                background:white; color:#17394b; border:1px solid #c7d7df;
+                padding:5px 8px; border-radius:5px;}
+            #enkyronComposeWindow QComboBox {padding-right:22px;}
+            #enkyronComposeWindow QToolButton:disabled {color:#768995;}
+            #enkyronComposeWindow QLineEdit:focus, #enkyronComposeWindow QComboBox:focus,
+            #enkyronComposeWindow QPushButton:focus {border-color:#147687;}
+            #enkyronComposeWindow QPushButton:hover, #enkyronComposeWindow QToolButton:hover,
+            #enkyronComposeWindow QToolButton:checked {background:#dceff2;}
+            #enkyronComposeWindow QPushButton:disabled {background:#eef3f5;color:#728691;}
+            #enkyronComposeWindow QPushButton#enkyronMailSend:enabled {
+                background:#146b7b;color:white;font-weight:600;padding:6px 14px;}
+            #enkyronComposeWindow QPushButton#enkyronMailSend:hover {background:#105663;}
+            #enkyronComposeWindow QLineEdit#composeSubject {font-weight:600;}
+            #enkyronComposeWindow QLabel#draftStatus {color:#116778;font-weight:600;}
+        """)
+        layout.setContentsMargins(14, 10, 14, 12)
+        layout.setSpacing(5)
+        header = QHBoxLayout()
+        heading = QLabel(
             "MESSAGE SUBMITTED THROUGH RESEND" if submitted else
             "EXTERNAL SEND (OPERATOR REPORTED)" if reported else
-            "EDIT DRAFT" if existing else "NEW DRAFT"
-        ))
+            "Edit draft" if existing else "New message"
+        )
+        heading.setStyleSheet("font-size:17px;font-weight:600;color:#12384c;")
+        header.addWidget(heading)
+        dialog.save_status = QLabel()
+        dialog.save_status.setObjectName("draftStatus")
+        dialog.save_status.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.save_status.setWordWrap(True)
+        header.addStretch()
+        header.addWidget(dialog.save_status)
+        layout.addLayout(header)
         prospect = QLabel(
             "Company: {}".format(draft.get("company_name_at_creation") or "Unknown")
         )
         prospect.setTextFormat(Qt.TextFormat.PlainText)
         self.crm_mail_company_label = prospect
+        prospect.setWordWrap(True)
+        if not read_only and not draft.get("company_name_at_creation"):
+            prospect.setText("Company: Independent email" if not draft.get("company_id") else "Company: Linked CRM record")
         layout.addWidget(prospect)
         warning = QLabel(
             "The operator recorded an external send. ENKYRON has not verified "
@@ -19476,9 +20386,13 @@ class EnkyronWindow(QMainWindow):
             "ENKYRON has recorded a submission to Resend. "
             "The provider's acceptance is not delivery confirmation. "
             "This submitted message is read-only; do not resend it." if submitted else
-            "Compose a message, save it locally or send with explicit recipient "
-            "confirmation when Resend is configured. Saving never sends."
+            "Saving never sends. Review recipients before sending through Resend."
         )
+        if draft.get("_outreach_proposal"):
+            warning.setText(
+                "Prepared outreach — review the registered recipient, lawful contact "
+                "basis, message and brochure. No email has been sent. Saving never sends."
+            )
         if draft.get("_m03_reply_copy_only"):
             warning.setText(
                 "SEPARATE UNSENT DRAFT: this is a copy of your reply "
@@ -19534,7 +20448,13 @@ class EnkyronWindow(QMainWindow):
             "Show or hide CC/BCC without clearing recipients"
         )
         to_row.addWidget(self.crm_mail_more)
-        form.addRow("To", to_row)
+        def address_button(name, edit):
+            button = QPushButton(name + "…")
+            button.setEnabled(not read_only)
+            button.setToolTip("Choose " + name + " recipients from the CRM address book")
+            button.clicked.connect(lambda: self._pick_contacts(name, edit))
+            return button
+        form.addRow(address_button("To", self.crm_mail_to), to_row)
         self.crm_mail_cc = QLineEdit()
         self.crm_mail_cc.setObjectName("enkyronDraftCcRecipients")
         self.crm_mail_cc.setMaxLength(13000)
@@ -19543,7 +20463,7 @@ class EnkyronWindow(QMainWindow):
         )
         self.crm_mail_cc.setText(m03_cc_text)
         self.crm_mail_cc.setReadOnly(read_only)
-        form.addRow("CC", self.crm_mail_cc)
+        form.addRow(address_button("CC", self.crm_mail_cc), self.crm_mail_cc)
         self.crm_mail_bcc = QLineEdit()
         self.crm_mail_bcc.setObjectName("enkyronDraftBccRecipients")
         self.crm_mail_bcc.setMaxLength(13000)
@@ -19552,18 +20472,29 @@ class EnkyronWindow(QMainWindow):
         )
         self.crm_mail_bcc.setText(m03_bcc_text)
         self.crm_mail_bcc.setReadOnly(read_only)
-        form.addRow("BCC", self.crm_mail_bcc)
+        form.addRow(address_button("BCC", self.crm_mail_bcc), self.crm_mail_bcc)
         cc_label = form.labelForField(self.crm_mail_cc)
         bcc_label = form.labelForField(self.crm_mail_bcc)
 
+        more, cc, bcc = self.crm_mail_more, self.crm_mail_cc, self.crm_mail_bcc
+
+        def copy_summary():
+            counts = []
+            for title, edit in (("Cc", cc), ("Bcc", bcc)):
+                count = sum(bool(part.strip()) for part in re.split(r"[,;]", edit.text()))
+                if count:
+                    counts.append(f"{title} ({count})")
+            more.setText("Hide Cc / Bcc" if more.isChecked() else " · ".join(counts) or "Cc / Bcc")
+
+        cc.textChanged.connect(copy_summary)
+        bcc.textChanged.connect(copy_summary)
+
         def toggle_extra_recipients(expanded):
-            self.crm_mail_cc.setVisible(expanded)
-            self.crm_mail_bcc.setVisible(expanded)
+            cc.setVisible(expanded)
+            bcc.setVisible(expanded)
             cc_label.setVisible(expanded)
             bcc_label.setVisible(expanded)
-            self.crm_mail_more.setText(
-                "Hide Cc / Bcc" if expanded else "Cc / Bcc"
-            )
+            copy_summary()
 
         self.crm_mail_more.toggled.connect(toggle_extra_recipients)
         self.crm_mail_more.setChecked(
@@ -19571,38 +20502,70 @@ class EnkyronWindow(QMainWindow):
         )
         toggle_extra_recipients(self.crm_mail_more.isChecked())
         self.crm_mail_subject = QLineEdit()
+        self.crm_mail_subject.setObjectName("composeSubject")
         self.crm_mail_subject.setMaxLength(200)
         self.crm_mail_subject.setPlaceholderText("Subject")
         self.crm_mail_subject.setText(draft.get("subject") or "")
         self.crm_mail_subject.setReadOnly(read_only)
         form.addRow("Subject", self.crm_mail_subject)
         layout.addLayout(form)
-        self.crm_mail_body = QPlainTextEdit()
+        self.crm_mail_body = MailComposer()
+        layout.addWidget(self.crm_mail_body.bar)
+        self.crm_mail_body.setStyleSheet(self.crm_mail_body.styleSheet() +
+            " QTextEdit {font-size:11pt; padding:12px;}")
+        self.crm_mail_body.bar.setVisible(not read_only)
         self.crm_mail_body.setPlaceholderText(
             "Write your message here."
         )
         self.crm_mail_body.setPlainText(draft.get("body_text") or "")
+        self.crm_mail_body.restore(draft)
         self.crm_mail_body.setReadOnly(read_only)
         layout.addWidget(self.crm_mail_body, 1)
         import uuid
         dialog.m05_files_key = str(
-            draft.get('id') or ('new-'+uuid.uuid4().hex)
+            draft.get('id') or draft.get('_recovery_files_key') or ('new-'+uuid.uuid4().hex)
         )
         files_toolbar=QHBoxLayout()
 
-        files_add=QPushButton("Attach files…")
+        files_add=self._m05_attachment_drop_zone(
+            lambda: dialog.m05_files_key, lambda: dialog.m05_files_label)
+        files_add.setAcceptDrops(not read_only)
+        files_add.setToolTip("Choose files or drop local files here")
         files_add.setVisible(not read_only)
         files_toolbar.addWidget(files_add)
 
         files_remove=QPushButton("Remove file…")
         files_remove.setVisible(not read_only)
         files_toolbar.addWidget(files_remove)
+        self.crm_signature = SignatureButton(self.crm_mail_body)
+        self.crm_signature.setVisible(not read_only)
+        if not read_only:
+            reply_style = draft.get("_mail_forward") or draft.get("_m03_reply_copy_only")
+            self.crm_signature.start(self.crm_mail_from.currentData(), "reply" if reply_style else "new",
+                automatic=not existing and not draft.get("_recovery_files_key")
+                and (not draft.get("body_text") or bool(draft.get("_mail_forward"))
+                     or bool(draft.get("_outreach_proposal"))))
+            self.crm_mail_from.currentIndexChanged.connect(self.crm_signature.switch)
+        self.crm_mail_body.saved_runs = self.crm_mail_body.runs()
+        files_toolbar.addWidget(self.crm_signature)
+        templates = QPushButton("Templates…")
+        templates.setVisible(not read_only)
+        templates.clicked.connect(lambda: self._open_mail_templates(draft))
+        files_toolbar.addWidget(templates)
         files_toolbar.addStretch()
         layout.addLayout(files_toolbar)
 
         dialog.m05_files_label=QLabel()
-        dialog.m05_files_label.setWordWrap(True)
-        layout.addWidget(dialog.m05_files_label)
+        strip = QScrollArea()
+        strip.setFrameShape(QFrame.Shape.NoFrame)
+        strip.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        strip.setFixedHeight(dialog.m05_files_label.fontMetrics().height()
+                             + strip.horizontalScrollBar().sizeHint().height() + 6)
+        strip.setWidget(dialog.m05_files_label)
+        dialog.m05_files_label.file_strip = strip
+        dialog.m05_files_label.remove_button = files_remove
+        dialog.m05_files_label.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(strip)
 
         files_add.clicked.connect(
             lambda:self._m05_outgoing_attach(
@@ -19652,20 +20615,50 @@ class EnkyronWindow(QMainWindow):
             receipt.setWordWrap(True)
             layout.addWidget(receipt)
         buttons = QHBoxLayout()
-        close = QPushButton("Close" if read_only else "Close without saving")
+        close = QPushButton("Close")
         close.clicked.connect(dialog.reject)
         buttons.addWidget(close)
+
         buttons.addStretch()
         self.crm_mail_save = QPushButton("Save draft")
-        self.crm_mail_save.setObjectName("primary")
+        self.crm_mail_save.setObjectName("enkyronMailSave")
         self.crm_mail_save.clicked.connect(lambda: self.save_mail_draft())
         self.crm_mail_save.setVisible(not read_only)
         buttons.addWidget(self.crm_mail_save)
+        if not read_only and not draft.get("_m03_reply_copy_only"):
+            schedule = QPushButton("Send later…")
+            schedule.setObjectName("enkyronMailSchedule")
+            schedule.clicked.connect(self.choose_mail_schedule)
+            buttons.addWidget(schedule)
         self.crm_mail_send = QPushButton("Send email…")
         self.crm_mail_send.setObjectName("enkyronMailSend")
         self.crm_mail_send.setVisible(not read_only)
         self.crm_mail_send.clicked.connect(self.request_mail_send)
         buttons.addWidget(self.crm_mail_send)
+        if (submitted and outcome == "uncertain" and not provider_id
+                and draft.get("id")):
+            recover = QPushButton("Recover as new draft…")
+            recover.setObjectName("enkyronRecoverUncertainMail")
+            recover.clicked.connect(lambda: self.recover_uncertain_mail(dialog, draft))
+            buttons.addWidget(recover)
+        if (submitted and outcome == "accepted" and draft.get("company_id")
+                and draft.get("mailbox_key") == "direction"
+                and isinstance(draft.get("id"), str)
+                and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}",
+                                 draft["id"], re.I)):
+            schedule = QPushButton("Schedule follow-up · J+7…")
+            schedule.setObjectName("enkyronSubmittedOutreachFollowup")
+            schedule.setToolTip(
+                "Review a local CRM reminder from this recorded send. Never sends email."
+            )
+            schedule.clicked.connect(
+                lambda _checked=False, ident=draft["id"]:
+                self.offer_accepted_outreach_followup(
+                    ident, "Resend accepted this recorded email.",
+                    parent=dialog
+                )
+            )
+            buttons.addWidget(schedule)
         if existing and not read_only:
             report_button = QPushButton("Record external send…")
             report_button.setObjectName("crmMailManualSend")
@@ -19689,7 +20682,9 @@ class EnkyronWindow(QMainWindow):
             "loaded_body": draft.get("body_text") or "",
             "mailbox_key": draft.get("mailbox_key") or "direction",
             "loaded_mailbox": draft.get("mailbox_key") or "direction",
-            "recipient_contact_id": None,
+            "recipient_contact_id": (
+                draft.get("recipient_contact_id") if (draft.get("_outreach_proposal") or draft.get("_recovery_files_key")) else None
+            ),
             "original_company_id": draft.get("company_id"),
         }
         self.crm_draft_dialog = dialog
@@ -19702,7 +20697,37 @@ class EnkyronWindow(QMainWindow):
         if not read_only:
             self.crm_mail_to.textEdited.connect(self.mail_recipient_text_edited)
             self.crm_mail_to_completer.activated[str].connect(self.choose_mail_recipient)
+        if not read_only:
+            # Keep Enter in recipient fields from activating an unrelated action.
+            for button in dialog.findChildren(QPushButton):
+                button.setAutoDefault(False)
+            focus = (self.crm_mail_to if not self.crm_mail_to.text().strip() else
+                     self.crm_mail_subject if not self.crm_mail_subject.text().strip() else
+                     self.crm_mail_body)
+            focus.setFocus()
         dialog.show()
+        if draft.get("_outreach_proposal") and not read_only:
+            self._prepare_outreach_brochure(dialog)
+        if state == "draft" and not draft.get("_m03_reply_copy_only"):
+            # Connect after template, signature and attachment restoration.
+            if existing:
+                self.crm_draft_context["saved_content"] = (
+                    self.crm_mail_from.currentData(),
+                    {"to_recipients": m03_to, "cc_recipients": m03_cc, "bcc_recipients": m03_bcc},
+                    (draft.get("subject") or "").strip(), (draft.get("body_text") or "").strip())
+            timer = QTimer(dialog)
+            dialog.autosave = timer
+            self.crm_mail_save.setToolTip("Save and close · Ctrl+S saves without closing")
+            dialog.save_shortcut = QShortcut(QKeySequence.StandardKey.Save, dialog)
+            dialog.save_shortcut.activated.connect(lambda: self._autosave_mail_draft(dialog))
+            timer.setSingleShot(True)
+            timer.setInterval(5000)
+            timer.timeout.connect(lambda: self._autosave_mail_draft(dialog))
+            dialog.finished.connect(lambda _code: timer.stop())
+            for edit in (self.crm_mail_to, self.crm_mail_cc, self.crm_mail_bcc,
+                         self.crm_mail_subject, self.crm_mail_body):
+                edit.textChanged.connect(self._queue_mail_autosave)
+            self.crm_mail_from.currentIndexChanged.connect(self._queue_mail_autosave)
         if submitted:
             # A provider submission is not proof of delivery. Resolve the
             # actual Resend event with the existing ACL-scoped, read-only GET.
@@ -19763,6 +20788,65 @@ class EnkyronWindow(QMainWindow):
                     "mail-provider-status", draft_id, callback=provider_status
                 )
 
+
+    def recover_uncertain_mail(self, dialog, draft):
+        """Operator-reviewed recovery only; no send or alteration of original."""
+        if (self.crm_draft_dialog is not dialog or not dialog.isVisible()
+                or draft.get("mail_state") != "provider_submitted"
+                or draft.get("provider_outcome") != "uncertain"
+                or draft.get("provider_message_id") or not draft.get("id")):
+            return
+        answer = QMessageBox.question(
+            dialog, "Recover uncertain submission?",
+            "Confirm you checked the Resend outbound Emails / Logs and found no accepted "
+            "message for this attempt. A missing ID alone is not proof of failure. "
+            "Creating a new draft may lead to a duplicate if the original was accepted. "
+            "The original remains in history. No email will be sent now.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        import uuid
+        key = "new-" + uuid.uuid4().hex
+        try:
+            copy_outgoing(str(draft["id"]), key)
+        except Exception as error:
+            QMessageBox.warning(dialog, "Recovery blocked", str(error)[:200])
+            return
+        recovered = {k: draft[k] for k in (
+            "company_id", "company_name_at_creation", "opportunity_id",
+            "recipient_contact_id", "recipient_email", "mailbox_key", "subject",
+            "body_text", "to_recipients", "cc_recipients", "bcc_recipients"
+        ) if k in draft}
+        recovered.update({"mail_state": "draft", "_recovery_files_key": key})
+        dialog._close_approved = True
+        dialog.accept()
+        self.show_mail_draft_dialog(recovered)
+
+    def _pick_contacts(self, name, edit):
+        parent = self.crm_draft_dialog
+        if edit.isReadOnly() or not parent or not parent.isVisible():
+            return
+        fields = (self.crm_mail_to, self.crm_mail_cc, self.crm_mail_bcc)
+        before = [field.text() for field in fields]
+        existing = [part.strip() for value in before for part in re.split(r"[,;]", value) if part.strip()]
+        picker = RecipientPicker(parent, self.bridge, name, existing)
+        accepted = picker.exec()
+        picker.deleteLater()
+        if (not accepted or not picker.chosen or parent is not self.crm_draft_dialog
+                or not parent.isVisible() or edit.isReadOnly() or before != [field.text() for field in fields]):
+            return
+        value = ", ".join(filter(None, [edit.text().rstrip(" ,;"), *picker.chosen.values()]))
+        if len(value) > edit.maxLength():
+            QMessageBox.warning(parent, "Address book", "The recipient list is too long.")
+            return
+        self.crm_mail_recipient_timer.stop()
+        self.crm_mail_recipient_seq += 1
+        self.crm_mail_recipient_matches = {}
+        self.crm_mail_to_completer.model().setStringList([])
+        edit.setText(value)
+        if edit is self.crm_mail_to:
+            self.mail_recipient_text_edited(value)
 
     def mail_recipient_text_edited(self, _text):
         """Typing invalidates a previously chosen contact."""
@@ -19858,6 +20942,7 @@ class EnkyronWindow(QMainWindow):
         self.crm_mail_recipient_timer.stop()
         self.crm_mail_recipient_seq += 1
         self._set_mail_recipient_company(item)
+        self._queue_mail_autosave()
 
     def open_mail_manual_send(self):
         """Manually link a saved draft revision to a provider-side send report."""
@@ -20145,20 +21230,64 @@ class EnkyronWindow(QMainWindow):
             )
         )
 
-    def save_mail_draft(self, send_after=False):
+    def _queue_mail_autosave(self):
+        dialog = self.crm_draft_dialog
+        if dialog and dialog.isVisible() and hasattr(dialog, "autosave"):
+            dialog.save_status.setText("Unsaved changes")
+            dialog.autosave.start()
+
+    def _autosave_mail_draft(self, dialog):
+        if self.crm_draft_dialog is not dialog or not dialog.isVisible():
+            return
+        ctx = self.crm_draft_context
+        if ctx.get("mail_state") != "draft" or ctx.get("m03_reply_copy_only"):
+            return
+        if (QApplication.activeModalWidget() or not self.crm_mail_save.isEnabled()
+                or not self.crm_mail_send.isEnabled()):
+            dialog.autosave.start()
+            return
+        if not self.crm_mail_subject.text().strip() and (
+                not self.crm_mail_body.toPlainText().strip() or self.crm_signature.signature_only()):
+            dialog.save_status.setText("Unsaved changes" if ctx.get("id") else "")
+            return
+        self.save_mail_draft(automatic=True)
+
+    def save_mail_draft(self, send_after=False, *, automatic=False, scheduled_at=None):
         dialog = self.crm_draft_dialog
         if not dialog or not dialog.isVisible() or not self.crm_draft_context:
             return
+        if self.crm_draft_context.get("mail_state") != "draft" or not self.crm_mail_save.isEnabled():
+            return
+        if hasattr(dialog, "autosave"):
+            dialog.autosave.stop()
+        if automatic:
+            send_after = False
+
+        def warn(parent, title, message):
+            if automatic:
+                dialog.save_status.setText("Not saved · " + title)
+            else:
+                QMessageBox.warning(parent, title, message)
+
         try:
             groups = self._m03_mail_groups()
         except ValueError as error:
-            QMessageBox.warning(
+            warn(
                 dialog, "Invalid recipient list", str(error)
             )
             return
-        professional = self._m03_professional_editor(groups)
+        if automatic and any(not re.fullmatch(r"[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+", email)
+                             for addresses in groups.values() for email in addresses):
+            dialog.save_status.setText("Not saved · check addresses")
+            return
+        styles = self.crm_mail_body.runs()
+        if not self.crm_mail_body.complete():
+            self.crm_mail_send.setEnabled(True)
+            warn(dialog, "Formatting limit", "Check missing images or reduce formatting (4 images, 300 styles).")
+            return
+        professional = self._m03_professional_editor(groups) or (send_after and (bool(styles) or scheduled_at is not None))
         if professional and not groups["to_recipients"]:
-            QMessageBox.warning(
+            warn(
                 dialog, "Recipient missing",
                 "Add at least one To address."
             )
@@ -20171,12 +21300,12 @@ class EnkyronWindow(QMainWindow):
         body = self.crm_mail_body.toPlainText().strip()
         mailbox_key = self.crm_mail_from.currentData()
         if not subject and not body:
-            QMessageBox.warning(dialog, "Empty draft",
+            warn(dialog, "Empty draft",
                                 "Enter a subject or some text before saving.")
             return
         context = self.crm_draft_context
         if context.get("mail_state") == "external_send_reported":
-            QMessageBox.warning(dialog, "Read-only external send",
+            warn(dialog, "Read-only external send",
                                 "This reported external send cannot be edited.")
             return
         if context.get("id"):
@@ -20205,23 +21334,72 @@ class EnkyronWindow(QMainWindow):
                 payload["opportunity_id"] = context["opportunity_id"]
         if professional:
             payload.update(groups)
+
+        def envelope():
+            return (self.crm_mail_from.currentData(), self.crm_mail_to.text(),
+                    self.crm_mail_cc.text(), self.crm_mail_bcc.text(),
+                    self.crm_mail_subject.text(), context.get("company_id"),
+                    context.get("recipient_contact_id"), list(dialog.m05_files_label.review_files))
+
+        submitted_envelope = envelope()
+        content = (mailbox_key, groups, subject, body)
+        if automatic:
+            dialog.save_status.setText("Saving…")
+        context["save_incomplete"] = True
         self.crm_mail_save.setEnabled(False)
+        self.crm_mail_send.setEnabled(False)
 
         def received(data, error):
-            if not dialog.isVisible():
+            if self.crm_draft_dialog is not dialog or not dialog.isVisible():
                 return
-            if error or not data or not data.get("id"):
+            if (error or not isinstance(data, dict) or not data.get("id")
+                    or not isinstance(data.get("revision"), int)):
+                dialog.save_status.setText("Not saved · try Save draft")
                 self.crm_mail_save.setEnabled(True)
                 if hasattr(self,"crm_mail_send"):
                     self.crm_mail_send.setEnabled(True)
-                QMessageBox.warning(dialog, "Draft not saved",
+                warn(dialog, "Draft not saved",
                                     error or "The local draft could not be saved.")
+                return
+            context.update({"id": data["id"], "revision": data["revision"]})
+            context["saved_content"] = content
+            if self._m03_professional_editor(groups):
+                context["m03_professional_loaded"] = True
+            if not self.crm_mail_body.persist(data["id"], data["revision"], body, styles):
+                self.crm_mail_save.setEnabled(True)
+                self.crm_mail_send.setEnabled(True)
+                warn(dialog, "Formatting not saved",
+                    "Text saved. Could not save local formatting. No email sent.")
+                return
+            self.crm_mail_body.saved_runs = styles
+            if (submitted_envelope != envelope() or body != self.crm_mail_body.toPlainText().strip()
+                    or styles != self.crm_mail_body.runs()):
+                self.crm_mail_save.setEnabled(True)
+                self.crm_mail_send.setEnabled(True)
+                if automatic:
+                    self._queue_mail_autosave()
+                else:
+                    QMessageBox.information(dialog, "Draft changed", "Save your latest edits before continuing.")
                 return
             try:
                 dialog.m05_files_key=self._m05_outgoing_bind(dialog.m05_files_key,data['id'])
             except Exception as error:
                 self.crm_draft_context.update({'id':data['id'],'revision':data['revision']})
-                QMessageBox.warning(dialog,'Attachments not saved',str(error)[:200])
+                warn(dialog,'Attachments not saved',str(error)[:200])
+                self.crm_mail_save.setEnabled(True)
+                self.crm_mail_send.setEnabled(True)
+                return
+            context.pop("save_incomplete", None)
+            if automatic:
+                context.update(loaded_mailbox=mailbox_key, mailbox_key=mailbox_key,
+                               loaded_to=submitted_envelope[1].strip(), loaded_cc=submitted_envelope[2].strip(),
+                               loaded_bcc=submitted_envelope[3].strip(), loaded_subject=subject,
+                               loaded_body=body, original_company_id=context.get("company_id"),
+                               recipient_contact_id=None)
+                if not getattr(dialog, "autosaved_once", False):
+                    dialog.autosaved_once = True
+                    dialog.finished.connect(lambda _code: self.load_unsent_mail_drafts())
+                dialog.save_status.setText("Saved to Drafts · " + datetime.now().strftime("%H:%M:%S"))
                 self.crm_mail_save.setEnabled(True)
                 self.crm_mail_send.setEnabled(True)
                 return
@@ -20235,7 +21413,8 @@ class EnkyronWindow(QMainWindow):
                 })
                 if professional:
                     context["m03_professional_loaded"] = True
-                    self._m03_review_professional_mail(data["id"],data["revision"])
+                    self._m03_review_professional_mail(data["id"],data["revision"],
+                        **({"scheduled_at": scheduled_at} if scheduled_at else {}))
                 else:
                     self.submit_mail_send(data["id"],data["revision"])
                 return
@@ -20255,9 +21434,14 @@ class EnkyronWindow(QMainWindow):
             if self.mail_inbox.selected_folder == "drafts":
                 self.load_unsent_mail_drafts()
 
-        self.bridge.call(command, payload=payload, callback=received)
+        # PostgreSQL rejects unchanged updates. Reuse the exact revision for
+        # local formatting, attachment binding or explicit send review.
+        if context.get("id") and context.get("saved_content") == content:
+            received({"id": context["id"], "revision": context["revision"]}, None)
+        else:
+            self.bridge.call(command, payload=payload, callback=received)
 
-    def _m03_review_professional_mail(self, draft_id, revision):
+    def _m03_review_professional_mail(self, draft_id, revision, *, scheduled_at=None):
         """Review exactly the saved DB revision, never an editable UI approximation."""
         dialog = self.crm_draft_dialog
         if not dialog or not dialog.isVisible():
@@ -20280,6 +21464,7 @@ class EnkyronWindow(QMainWindow):
             sha = data.get("confirmation_sha256") if isinstance(data, dict) else None
             valid = (
                 not error and isinstance(payload, dict)
+                and payload.get("scheduled_at") == scheduled_at
                 and data.get("draft_id") == draft_id
                 and data.get("revision") == revision
                 and isinstance(sha, str)
@@ -20296,15 +21481,32 @@ class EnkyronWindow(QMainWindow):
                     str(error or "Read-only PostgreSQL review failed. No email sent."))
                 return
 
+            if __package__:
+                from .enkyron_mail_send_review import reviewed_recipient_warnings
+            else:
+                from enkyron_mail_send_review import reviewed_recipient_warnings
             review = QDialog(dialog)
             review.setWindowTitle("Review exact saved email — SEND approval")
             review.setModal(True)
             review.resize(770, 600)
             layout = QVBoxLayout(review)
             layout.addWidget(QLabel(
+                "Check recipients, BCC, attachments and delivery time before scheduling."
+                if scheduled_at else
                 "Verify every recipient, especially hidden BCC, and the FULL body. "
                 "SEND transmits this exact saved revision."
             ))
+            for warning in reviewed_recipient_warnings(payload):
+                advisory = QLabel(warning)
+                advisory.setWordWrap(True)
+                layout.addWidget(advisory)
+            if scheduled_at:
+                review.setWindowTitle("Review scheduled email")
+                details = QLabel("Schedule for " + self.schedule_label(scheduled_at)
+                    + "\nAttachments: " + (", ".join(f["filename"] for f in payload["scheduled_files"]) or "None"))
+                details.setTextFormat(Qt.TextFormat.PlainText)
+                details.setWordWrap(True)
+                layout.addWidget(details)
             rendered = QPlainTextEdit(review)
             rendered.setReadOnly(True)
             rendered.setPlainText(
@@ -20313,15 +21515,34 @@ class EnkyronWindow(QMainWindow):
                 "CC: " + (", ".join(payload["cc"]) or "(none)") + "\n" +
                 "BCC (private): " + (", ".join(payload["bcc"]) or "(none)") + "\n" +
                 "Subject: " + payload["subject"] + "\n\n" +
-                "BODY — exact saved text\n" + payload["text"]
+                "BODY — plain text\n" + payload["text"].replace("\ufffc", "[Image]")
             )
-            layout.addWidget(rendered)
+            if self.crm_mail_body.saved_runs:
+                if not isinstance(payload.get("html"), str) or payload["text"] != self.crm_mail_body.toPlainText().strip().replace("\ufffc", "[Image]"):
+                    lock_editor(False)
+                    QMessageBox.warning(dialog, "Review unavailable", "Formatted email could not be verified.")
+                    return
+                tabs = QTabWidget()
+                preview = MailComposer.preview(payload)
+                rendered.setMaximumHeight(160)
+                layout.addWidget(rendered)
+                tabs.addTab(preview, "Formatted message")
+                plain = QPlainTextEdit()
+                plain.setReadOnly(True)
+                plain.setPlainText(payload["text"].replace("\ufffc", "[Image]"))
+                tabs.addTab(plain, "Plain text")
+                layout.addWidget(tabs, 1)
+            else:
+                layout.addWidget(rendered)
             layout.addWidget(QLabel(
                 "Resend acceptance is not proof of delivery. No automatic retry."
             ))
             buttons = QHBoxLayout()
             cancel = QPushButton("Cancel — do not send", review)
             approve = QPushButton("SEND THIS EXACT EMAIL", review)
+            if scheduled_at:
+                cancel.setText("Cancel")
+                approve.setText("Schedule email")
             approve.setAutoDefault(False)
             approve.setDefault(False)
             buttons.addWidget(cancel)
@@ -20333,17 +21554,310 @@ class EnkyronWindow(QMainWindow):
             if review.exec() != QDialog.DialogCode.Accepted:
                 lock_editor(False)
                 return
-            self.submit_mail_send(draft_id, revision, confirmation_sha256=sha)
+            if (scheduled_at and datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
+                    < datetime.now(timezone.utc) + timedelta(minutes=1)):
+                lock_editor(False)
+                QMessageBox.warning(dialog, "Time expired", "Choose a later time. Nothing was submitted.")
+                return
+            self.submit_mail_send(draft_id, revision, confirmation_sha256=sha,
+                                  **({"scheduled_at": scheduled_at} if scheduled_at else {}))
 
         self.bridge.call("mail-professional-review", payload={
+            **({"scheduled_at": scheduled_at} if scheduled_at else {}),
+            **({"styles": self.crm_mail_body.saved_runs} if self.crm_mail_body.saved_runs else {}),
             "draft_id": draft_id, "expected_revision": revision,
         }, callback=received)
 
-    def request_mail_send(self):
+    def refresh_mail_send_readiness(self, dialog, mailbox, *, scheduled_at=None):
+        """Check actual local configuration when the Mail page has not loaded."""
+        if getattr(dialog, "_mail_send_status_pending", False):
+            return
+        dialog._mail_send_status_pending = True
+        self.crm_mail_send.setEnabled(False)
+
+        def received(data, error):
+            dialog._mail_send_status_pending = False
+            if self.crm_draft_dialog is not dialog or not dialog.isVisible():
+                return
+            self.crm_mail_send.setEnabled(True)
+            if self.crm_mail_from.currentData() != mailbox:
+                QMessageBox.information(
+                    dialog, "Sender changed",
+                    "Review the current sender and click Send email again."
+                )
+                return
+            if error or not isinstance(data, dict):
+                QMessageBox.warning(
+                    dialog, "Email connection unavailable",
+                    "Could not read the local mail configuration. "
+                    "Your draft remains unsent. Save it or retry the connection check."
+                )
+                return
+            if data.get("schema_ready") is not True:
+                QMessageBox.warning(
+                    dialog, "Mail database update required",
+                    "The mail database is not ready. Your draft remains unsent."
+                )
+                return
+            if data.get("provider_configured") is not True:
+                QMessageBox.information(
+                    dialog, "Resend connection needed",
+                    "The local Resend configuration could not be loaded. "
+                    "Your draft remains unsent."
+                )
+                return
+            mailboxes = data.get("mailboxes")
+            if not isinstance(mailboxes, list) or not any(
+                    isinstance(item, dict) and item.get("key") == mailbox
+                    and item.get("can_send") is True for item in mailboxes):
+                QMessageBox.warning(
+                    dialog, "Mailbox permission unavailable",
+                    "Sending is not permitted from the selected mailbox. "
+                    "Your draft remains unsent."
+                )
+                return
+            # This is only UI readiness, not an authorization token. The
+            # backend independently rechecks permission, config and exact draft.
+            # Do not mark the Mail page loaded or start inbox polling here.
+            self.mail_provider_ready = True
+            self.request_mail_send(scheduled_at=scheduled_at)
+
+        self.bridge.call("mail-status", callback=received)
+
+    @staticmethod
+    def schedule_label(stamp):
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(
+            ZoneInfo("Europe/London")).strftime("%a %d %b %Y, %H:%M %Z (London)")
+
+    @staticmethod
+    def schedule_utc(wall, now):
+        zone = ZoneInfo("Europe/London")
+        first = wall.replace(tzinfo=zone, fold=0)
+        if first.utcoffset() != first.replace(fold=1).utcoffset():
+            raise ValueError("Choose a time outside the London clock change.")
+        instant = first.astimezone(timezone.utc)
+        if not timedelta(minutes=2) <= instant - now <= timedelta(days=30):
+            raise ValueError("Choose a time between two minutes and 30 days ahead.")
+        return instant.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    def open_scheduled_mail(self):
+        """Virtual folder, independent of the current conversation and draft."""
+        account = self.mail_inbox.selected_mailbox
+        if account not in ("direction", "support", "all"):
+            return
+        dialog = GuardedCompanyWindow(self)
+        dialog.setWindowTitle("ENKYRON · Scheduled")
+        dialog.resize(930, 480)
+        layout = QVBoxLayout(dialog)
+        status = QLabel()
+        status.setWordWrap(True)
+        status.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(status)
+        table = QTableWidget(0, 4)
+        table.setHorizontalHeaderLabels(["London time", "Mailbox", "To", "Subject"])
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.verticalHeader().hide()
+        table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        table.setColumnWidth(0, 214)
+        table.setColumnWidth(2, 245)
+        layout.addWidget(table)
+        tools = QHBoxLayout()
+        refresh, more = QPushButton("Refresh"), QPushButton("Load older…")
+        change, cancel = QPushButton("Reschedule…"), QPushButton("Cancel delivery…")
+        close = QPushButton("Close")
+        for button in (refresh, more, change, cancel, close):
+            button.setAutoDefault(False)
+            tools.addWidget(button)
+            if button is more:
+                tools.addStretch()
+        layout.addLayout(tools)
+        records = {}
+        state = {"busy": False, "writing": False, "after": None, "closed": False, "changed": False}
+        dialog.close_guard = lambda: not state["writing"]
+
+        def selected():
+            item = table.item(table.currentRow(), 0)
+            return records.get(item.data(Qt.ItemDataRole.UserRole)) if item else None
+
+        def controls():
+            enabled = not state["busy"]
+            allowed = enabled and bool((selected() or {}).get("can_manage"))
+            change.setEnabled(allowed)
+            cancel.setEnabled(allowed)
+            refresh.setEnabled(enabled)
+            more.setVisible(bool(state["after"]))
+            more.setEnabled(enabled)
+            close.setEnabled(not state["writing"])
+            table.setEnabled(enabled)
+
+        def load(after=None, notice=""):
+            if state["closed"] or state["busy"]:
+                return
+            state["busy"] = True
+            if not after:
+                state["after"] = None
+                records.clear()
+                table.setRowCount(0)
+            controls()
+            status.setText(notice + "Checking scheduled deliveries with Resend…")
+            def loaded(result, error):
+                if state["closed"] or not dialog.isVisible():
+                    return
+                state["busy"] = False
+                if error or not isinstance(result, dict) or not isinstance(result.get("items"), list):
+                    status.setText(notice + "Schedule unavailable. Refresh to check again.")
+                    controls()
+                    return
+                state["after"] = result.get("after")
+                for row in result["items"]:
+                    records[row["draft_id"]] = row
+                table.setRowCount(0)
+                for row in sorted(records.values(), key=lambda r: r["scheduled_at"]):
+                    n = table.rowCount()
+                    table.insertRow(n)
+                    for col, value in enumerate((self.schedule_label(row["scheduled_at"]),
+                                                 row["mailbox"], row["recipient"], row["subject"])):
+                        item = QTableWidgetItem(value)
+                        item.setData(Qt.ItemDataRole.UserRole, row["draft_id"])
+                        table.setItem(n, col, item)
+                table.setCurrentCell(-1, -1)
+                status.setText(notice + f"{len(records)} scheduled · {account} · London time" +
+                               (" · More history available. Load older to check earlier submissions."
+                                if state["after"] else ""))
+                controls()
+            payload = {"action": "list", "mailbox": account}
+            if after:
+                payload["after"] = after
+            self.bridge.call("mail-scheduled", payload=payload, callback=loaded)
+
+        def modify(action):
+            row = selected()
+            if state["busy"] or not row or not row["can_manage"]:
+                return
+            payload = {"action": action, "mailbox": row["mailbox"], "draft_id": row["draft_id"],
+                       "expected_at": row["scheduled_at"], "confirmed": True}
+            summary = ("Mailbox: " + row["mailbox"] + "\nTo: " + row["recipient"] +
+                       "\nSubject: " + row["subject"] + "\nScheduled: " + self.schedule_label(row["scheduled_at"]))
+            title = "Cancel scheduled delivery?"
+            if action == "reschedule":
+                stamp = self.pick_mail_schedule(dialog, row["scheduled_at"])
+                if not stamp or stamp == row["scheduled_at"]:
+                    return
+                payload["scheduled_at"] = stamp
+                title = "Change delivery time?"
+                summary += "\nNew time: " + self.schedule_label(stamp)
+            box = QMessageBox(dialog)
+            box.setTextFormat(Qt.TextFormat.PlainText)
+            box.setWindowTitle(title)
+            box.setText(title + "\n\n" + summary)
+            box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            box.setDefaultButton(QMessageBox.StandardButton.No)
+            if box.exec() != QMessageBox.StandardButton.Yes:
+                return
+            state.update(busy=True, writing=True)
+            controls()
+            status.setText("Verifying the current schedule with Resend…")
+            def completed(result, error):
+                if state["closed"]:
+                    return
+                state.update(busy=False, writing=False, changed=True)
+                if error or not isinstance(result, dict) or result.get("verified") is not True:
+                    records.clear()
+                    table.setRowCount(0)
+                    state["after"] = None
+                    status.setText("Change unverified. Refresh and check Resend before any further action. No automatic retry.")
+                    controls()
+                    return
+                load(notice="Delivery cancelled. " if action == "cancel" else "Delivery rescheduled. ")
+            self.bridge.call("mail-scheduled", payload=payload, callback=completed)
+
+        table.itemSelectionChanged.connect(controls)
+        refresh.clicked.connect(lambda: load())
+        more.clicked.connect(lambda: load(state["after"]))
+        change.clicked.connect(lambda: modify("reschedule"))
+        cancel.clicked.connect(lambda: modify("cancel"))
+        close.clicked.connect(dialog.reject)
+        controls()
+        QTimer.singleShot(0, load)
+        dialog.exec()
+        state["closed"] = True
+        dialog.deleteLater()
+        if (state["changed"] and self.mail_inbox.selected_folder == "sent"
+                and not self.mail_inbox.reply_editor.isVisible()):
+            self.load_mail_sent()
+
+    def choose_mail_schedule(self):
+        if not self.crm_mail_send.isEnabled() or not self.crm_mail_save.isEnabled():
+            return
+        stamp = self.pick_mail_schedule(self.crm_draft_dialog)
+        if stamp:
+            self.request_mail_send(scheduled_at=stamp)
+
+    def pick_mail_schedule(self, parent, current=None):
+        picker = QDialog(parent)
+        picker.setWindowTitle("Reschedule" if current else "Send later")
+        layout = QFormLayout(picker)
+        tomorrow = datetime.now(ZoneInfo("Europe/London")).date() + timedelta(days=1)
+        day = QDateEdit(picker)
+        day.setCalendarPopup(True)
+        day.setDisplayFormat("ddd dd MMM yyyy")
+        day.setDate(QDate(tomorrow.year, tomorrow.month, tomorrow.day))
+        clock = QTimeEdit(picker)
+        clock.setDisplayFormat("HH:mm")
+        clock.setTime(QTime(9, 0))
+        if current:
+            local = datetime.fromisoformat(current.replace("Z", "+00:00")).astimezone(ZoneInfo("Europe/London"))
+            day.setDate(QDate(local.year, local.month, local.day))
+            clock.setTime(QTime(local.hour, local.minute))
+        layout.addRow("Date", day)
+        layout.addRow("London time", clock)
+        layout.addRow(QLabel("Choose a time 2 minutes to 30 days ahead.\n"
+                             "Resend handles delivery even if ENKYRON is closed."))
+        cancel = QPushButton("Cancel")
+        proceed = QPushButton("Review schedule…")
+        cancel.clicked.connect(picker.reject)
+        proceed.clicked.connect(picker.accept)
+        layout.addRow(cancel, proceed)
+        while picker.exec() == QDialog.DialogCode.Accepted:
+            try:
+                stamp = self.schedule_utc(datetime.combine(day.date().toPython(), clock.time().toPython()),
+                                          datetime.now(timezone.utc))
+            except ValueError as error:
+                QMessageBox.warning(picker, "Schedule", str(error))
+                continue
+            return stamp
+        return None
+
+    def _confirm_mail_advisories(self, body, groups, files):
+        if __package__:
+            from .enkyron_mail_send_review import review_warnings
+        else:
+            from enkyron_mail_send_review import review_warnings
+        warnings = review_warnings(body, groups, len(files or []))
+        if not warnings:
+            return True
+        return QMessageBox.question(
+            self, "Review before sending",
+            "\n\n".join(warnings) + "\n\nContinue to send review?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes
+
+    def request_mail_send(self, *, scheduled_at=None):
         """Human-approved send of the exact saved draft revision."""
         dialog = self.crm_draft_dialog
         ctx = self.crm_draft_context or {}
-        if not dialog or not dialog.isVisible() or ctx.get("mail_state") == "external_send_reported":
+        if (not dialog or not dialog.isVisible()
+                or ctx.get("mail_state") != "draft"
+                or getattr(dialog, "_mail_send_status_pending", False)):
+            return
+        if not self.crm_mail_body.complete():
+            QMessageBox.warning(dialog, "Message", "Check missing images or reduce formatting (4 images, 300 styles).")
+            return
+        if self.crm_signature.signature_only():
+            QMessageBox.warning(dialog, "Incomplete email", "Write a message above your signature.")
             return
         try:
             groups = self._m03_mail_groups()
@@ -20352,7 +21866,10 @@ class EnkyronWindow(QMainWindow):
                 dialog, "Invalid recipient list", str(error)
             )
             return
-        if self._m03_professional_editor(groups):
+        if not self._confirm_mail_advisories(self.crm_mail_body.toPlainText(), groups,
+                getattr(dialog.m05_files_label, "review_files", [])):
+            return
+        if scheduled_at or self._m03_professional_editor(groups) or self.crm_mail_body.runs():
             if ctx.get("m03_reply_copy_only"):
                 QMessageBox.information(
                     dialog, "Thread sending unavailable",
@@ -20367,11 +21884,10 @@ class EnkyronWindow(QMainWindow):
                     "Enter To, Subject and Body before reviewing this email.")
                 return
             if not self.mail_provider_ready:
-                QMessageBox.information(dialog, "Resend connection needed",
-                    "Configure Resend before requesting a professional send.")
+                self.refresh_mail_send_readiness(dialog, self.crm_mail_from.currentData(), scheduled_at=scheduled_at)
                 return
             self.crm_mail_send.setEnabled(False)
-            self.save_mail_draft(send_after=True)
+            self.save_mail_draft(send_after=True, scheduled_at=scheduled_at)
             return
         if ctx.get("m03_reply_copy_only"):
             QMessageBox.information(
@@ -20390,9 +21906,7 @@ class EnkyronWindow(QMainWindow):
                 "Enter one valid recipient, a subject and a message body.")
             return
         if not self.mail_provider_ready:
-            QMessageBox.information(dialog, "Resend connection needed",
-                "You can save the draft now. Sending requires the "
-                "professional Resend connection to be provisioned.")
+            self.refresh_mail_send_readiness(dialog, mailbox)
             return
         sender = ("guillaume.strohecker@agentrisklayer.com"
                   if mailbox=="direction" else "support@agentrisklayer.com")
@@ -20416,7 +21930,7 @@ class EnkyronWindow(QMainWindow):
         else:
             self.submit_mail_send(ctx["id"],ctx["revision"])
 
-    def submit_mail_send(self,draft_id,revision,confirmation_sha256=None):
+    def submit_mail_send(self,draft_id,revision,confirmation_sha256=None, *, scheduled_at=None):
         dialog=self.crm_draft_dialog
         if not dialog or not dialog.isVisible():
             return
@@ -20434,12 +21948,16 @@ class EnkyronWindow(QMainWindow):
             "draft_id": draft_id, "expected_revision": revision,
             "recipient_verified": True, "confirmed": True,
         }
+        if scheduled_at:
+            payload["scheduled_at"] = scheduled_at
         if confirmation_sha256 is not None:
             payload["confirmation_sha256"] = confirmation_sha256
+            if self.crm_mail_body.saved_runs:
+                payload["styles"] = self.crm_mail_body.saved_runs
         self.bridge.call("mail-send-draft", payload=payload,
-            callback=lambda result,error:self.mail_send_completed(dialog,result,error))
+            callback=lambda result,error:self.mail_send_completed(dialog,result,error,draft_id))
 
-    def mail_send_completed(self,dialog,result,error):
+    def mail_send_completed(self,dialog,result,error,draft_id=None):
         """Resolve a single submitted revision; never suggest blind resending."""
         if not dialog.isVisible():
             return
@@ -20481,11 +21999,132 @@ class EnkyronWindow(QMainWindow):
                     "Check Resend and Sent before any new email. Do not retry.")
             )
         else:
-            QMessageBox.information(
-                self, "Resend send result",
-                str(result.get("notice") or
-                    "Resend accepted the message. Delivery is not confirmed.")
+            notice = str(result.get("notice") or
+                         "Resend accepted the message. Delivery is not confirmed.")
+            if result.get("scheduled_at"):
+                QMessageBox.information(self, "Scheduled with Resend",
+                    self.schedule_label(result["scheduled_at"]) + "\nDelivery pending. Manage this email in Mail → Scheduled.")
+                return
+            followup = result.get("followup")
+            if draft_id and not (
+                    isinstance(followup, dict) and followup.get("updated") is True):
+                self.offer_accepted_outreach_followup(draft_id, notice)
+            else:
+                QMessageBox.information(self, "Resend send result", notice)
+
+    def offer_accepted_outreach_followup(self, draft_id, send_notice, parent=None):
+        """Recover or propose a dated CRM reminder, never another outbound email."""
+        pending = getattr(self, "_outreach_followup_pending_ids", None)
+        if pending is None:
+            pending = self._outreach_followup_pending_ids = set()
+        if draft_id in pending:
+            return
+        pending.add(draft_id)
+        owner = parent or self
+
+        def received(data, error):
+            if parent is not None and not parent.isVisible():
+                pending.discard(draft_id)
+                return
+            if error or not isinstance(data, dict):
+                pending.discard(draft_id)
+                QMessageBox.information(
+                    owner, "Follow-up unavailable",
+                    send_notice + "\n\nCompany reminder could not be prepared. "
+                    "Review company follow-ups manually. Do not resend the email."
+                    + ("\n\nDetails: " + str(error)[:300] if error else "")
+                )
+                return
+            if not data.get("available"):
+                pending.discard(draft_id)
+                reason = data.get("reason")
+                extra = {
+                    "accepted_company_send_not_found": "No matching accepted send and company record found.",
+                    "not_eligible_single_prospect_send": "This is not an eligible single-recipient prospect email.",
+                    "existing_opportunity_preserved": "Existing opportunity preserved. Check its next action and date.",
+                    "existing_followup_preserved": "Existing company follow-up preserved. Check the company follow-up history.",
+                    "contact_no_longer_eligible": "No reminder proposed: contact missing, ambiguous, inactive or opted out.",
+                    "invalid_send_time": "The recorded acceptance time is invalid.",
+                    "invalid_due_date": "The calculated reminder date is invalid.",
+                    "send_changed": "The recorded send changed during review.",
+                    "proposal_changed": "The reminder proposal changed.",
+                }.get(reason, "The reminder is not available for this recorded send.")
+                QMessageBox.information(
+                    owner, "Follow-up unavailable",
+                    send_notice + "\n\n" + extra + "\nReason: " + str(reason or "unknown")[:120]
+                )
+                return
+            proposal = data.get("proposal")
+            digest = data.get("expected_sha256")
+            if (not isinstance(proposal, dict) or proposal.get("draft_id") != draft_id
+                    or not isinstance(digest, str)
+                    or re.fullmatch(r"[a-f0-9]{64}", digest) is None
+                    or not all(isinstance(proposal.get(k), str) and proposal[k]
+                               for k in ("company_id", "company_name", "recipient_email",
+                                         "due_date", "action_text"))):
+                pending.discard(draft_id)
+                QMessageBox.information(
+                    owner, "Follow-up unavailable",
+                    send_notice + "\n\nInvalid reminder proposal. Review manually."
+                )
+                return
+            company_id = proposal["company_id"]
+            prompt = QMessageBox(owner)
+            prompt.setWindowTitle("Schedule follow-up · J+7")
+            prompt.setTextFormat(Qt.TextFormat.PlainText)
+            prompt.setText(
+                "Resend accepted the email. Delivery is not verified.\n\n"
+                "Company: {}\nRecipient: {}\nDue date: {}\n\n{}\n\n"
+                "Save this local reminder? No email will be sent.".format(
+                    proposal["company_name"], proposal["recipient_email"],
+                    proposal["due_date"], proposal["action_text"]
+                )
             )
+            prompt.setStandardButtons(
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            prompt.setDefaultButton(QMessageBox.StandardButton.No)
+            if prompt.exec() != QMessageBox.StandardButton.Yes:
+                pending.discard(draft_id)
+                return
+
+            def saved(result, save_error):
+                pending.discard(draft_id)
+                if (save_error or not isinstance(result, dict)
+                        or not result.get("available") or not result.get("id")
+                        or result.get("company_id") != company_id):
+                    QMessageBox.warning(
+                        owner, "Follow-up not confirmed",
+                        "The email has already been accepted. Review company "
+                        "follow-ups before creating another reminder. Do not resend."
+                    )
+                    return
+                self.load_sales_overview()
+                if (self.navigation.currentRow() == 4
+                        or (self.calendar_detached_window is not None
+                            and self.calendar_detached_window.isVisible())):
+                    self.calendar_view.request_range()
+                if (self.crm_dossier_dialog and self.crm_dossier_dialog.isVisible()
+                        and self.crm_dossier_company_id == company_id):
+                    self.refresh_company_dossier()
+                QMessageBox.information(
+                    owner, "Company follow-up scheduled",
+                    "Local reminder saved for {}. No additional email was sent."
+                    .format(result.get("due_date") or proposal["due_date"])
+                )
+
+            self.bridge.call(
+                "crm-outreach-followup",
+                payload={"draft_id": draft_id, "confirmed": True,
+                         "expected_sha256": digest},
+                callback=saved
+            )
+
+        self.bridge.call(
+            "crm-outreach-followup",
+            payload={"draft_id": draft_id, "confirmed": False},
+            callback=received
+        )
 
     def open_activity_history(self):
         row = self.crm_followup_table.currentRow()
@@ -21048,22 +22687,22 @@ class EnkyronWindow(QMainWindow):
                 )
                 return
             dialog = make_workspace_window(
-                "ENKYRON · Create company from research",
-                size=(760, 620),
+                "ENKYRON · Prospect Qualification",
+                size=(820, 760),
                 minimum=(620, 500)
             )
             dialog.rejected.connect(
                 lambda: setattr(self, "crm_invoice_link_return_proposal_id", None)
             )
             layout = QVBoxLayout(dialog)
-            layout.addWidget(section_title("CREATE / LINK COMPANY FROM RESEARCH"))
+            layout.addWidget(section_title("REVIEW & REGISTER PROSPECT"))
             source = data["prospect"]
             # Explicitly format the entire message (adjacent string literal
             # method binding would otherwise leave literal '{}' placeholders).
             reviewed_summary = (
                 "Research candidate: {}\nSource: {}\nWebsite: {}\n"
-                "Buyer (not verified): {}\n\nNo contacts, clients, "
-                "marketing permission or emails are created by this action."
+                "Buyer (not verified): {}\n\nReview all candidate information. "
+                "No client status, marketing permission or email is created."
             ).format(
                 source.get("company_name") or "Unknown",
                 source.get("source") or "Unknown",
@@ -21093,9 +22732,9 @@ class EnkyronWindow(QMainWindow):
 
             matches = list(data.get("matches", []))
             warning = QLabel(
-                "Potential duplicate companies are flagged by exact name or "
-                "website domain. Review before deciding. Identical names do not "
-                "prove identical legal entities."
+                "Existing matches are shown by name or website domain. "
+                "Additional duplicate checks run before saving. Review the "
+                "identity and any contact carefully; matching clues are not proof."
             )
             warning.setWordWrap(True)
             layout.addWidget(warning)
@@ -21108,12 +22747,21 @@ class EnkyronWindow(QMainWindow):
             self.crm_review_website_input = candidate_website
             form.addRow("Company name", candidate_name)
             form.addRow("Website", candidate_website)
+            self.crm_review_company_fields = {}
+            for key, label, limit in (
+                ("legal_name", "Legal name", 160),
+                ("sector", "Sector", 120),
+                ("city", "City", 120),
+                ("country", "Country", 90),
+            ):
+                field = QLineEdit()
+                field.setMaxLength(limit)
+                field.setPlaceholderText("Unknown — leave blank")
+                self.crm_review_company_fields[key] = field
+                form.addRow(label, field)
             self.crm_review_choice = QComboBox()
-            selected_id = self.crm_company_id
-            selected = next(
-                (c for c in self.crm_company_items if c.get("id") == selected_id),
-                None
-            ) if selected_id else None
+            if matches or data.get("more_matches"):
+                self.crm_review_choice.addItem("Select a verified company association…", None)
             if not matches and not data.get("more_matches"):
                 self.crm_review_choice.addItem(
                     "Create company in Companies & Contacts",
@@ -21126,15 +22774,7 @@ class EnkyronWindow(QMainWindow):
                     ),
                     {"mode": "existing", "company_id": company["id"]}
                 )
-            if selected and selected_id not in {
-                c.get("id") for c in matches
-            }:
-                self.crm_review_choice.addItem(
-                    "Link selected company: {} · {}".format(
-                        selected.get("name") or "", selected_id
-                    ),
-                    {"mode": "existing", "company_id": selected_id}
-                )
+            # Never carry an unrelated selection over from the CRM workspace.
             form.addRow("Association decision", self.crm_review_choice)
 
             def update_review_fields():
@@ -21142,11 +22782,34 @@ class EnkyronWindow(QMainWindow):
                 creating = choice.get("mode") == "create"
                 candidate_name.setEnabled(creating)
                 candidate_website.setEnabled(creating)
+                for field in self.crm_review_company_fields.values():
+                    field.setEnabled(creating)
 
             self.crm_review_choice.currentIndexChanged.connect(
                 lambda _index: update_review_fields()
             )
             update_review_fields()
+            self.crm_review_contact_check = QCheckBox("Create a reviewed contact (optional)")
+            form.addRow(self.crm_review_contact_check)
+            self.crm_review_contact_fields = {}
+            for key, label, source_key, limit in (
+                ("full_name", "Contact name", "buyer_name", 160),
+                ("job_title", "Role / job title", "buyer_role", 160),
+                ("email", "Professional email", "buyer_email", 254),
+                ("phone", "Telephone", None, 80),
+            ):
+                field = QLineEdit(str(source.get(source_key) or "") if source_key else "")
+                field.setMaxLength(limit)
+                field.setPlaceholderText("Unknown — leave blank")
+                field.setEnabled(False)
+                self.crm_review_contact_fields[key] = field
+                form.addRow(label, field)
+
+            def update_contact_fields(checked):
+                for field in self.crm_review_contact_fields.values():
+                    field.setEnabled(checked)
+
+            self.crm_review_contact_check.toggled.connect(update_contact_fields)
             self.crm_review_note = QPlainTextEdit()
             self.crm_review_note.setPlaceholderText(
                 "Document your human verification and reasons for matching "
@@ -21154,21 +22817,346 @@ class EnkyronWindow(QMainWindow):
             )
             self.crm_review_note.setMaximumHeight(105)
             form.addRow("Review rationale *", self.crm_review_note)
-            layout.addLayout(form)
+            form_widget = QWidget()
+            form_widget.setLayout(form)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(form_widget)
+            research_button = QPushButton("Research company")
+            research_button.setToolTip(
+                "Find website candidates in the MCP Registry when no site is recorded; "
+                "then read public HTTPS pages on the reviewed site. No CRM or email action."
+            )
+            qualify_button = QPushButton("Qualify with local AI")
+            qualify_button.setEnabled(False)
+            qualify_button.setToolTip(
+                "Suggest an English sector and commercial rationale from public excerpts using local Ollama."
+            )
+            research_actions = QHBoxLayout()
+            research_actions.addWidget(research_button)
+            research_actions.addWidget(qualify_button)
+            layout.addLayout(research_actions)
+            research_state = {"website": None, "evidence": [], "conflicts": [], "report": ""}
+            discovery_state = {"selected": None, "report": ""}
+            research_result = QPlainTextEdit()
+            research_result.setReadOnly(True)
+            research_result.setMaximumHeight(150)
+            research_result.setPlaceholderText(
+                "Public website results, source URLs and verification status appear here."
+            )
+            form.insertRow(0, "Public research", research_result)
+            layout.addWidget(scroll, 1)
             self.crm_review_check = QCheckBox(
-                "I have reviewed the candidate source and the chosen company mapping."
+                "I have reviewed the source, company mapping and any contact entered."
             )
             layout.addWidget(self.crm_review_check)
+
+            def discover_website():
+                requested_name = candidate_name.text().strip()
+                if len(requested_name) < 3:
+                    QMessageBox.warning(dialog, "Company name required",
+                                        "Enter a public company or publisher name to search.")
+                    return
+                research_button.setEnabled(False)
+                qualify_button.setEnabled(False)
+                research_state.update(website=None, evidence=[], conflicts=[], report="")
+                discovery_state.update(selected=None, report="")
+                research_result.setPlainText("Searching the official MCP Registry for the publisher…")
+
+                def discovery_received(result, error):
+                    if self.crm_review_dialog is not dialog or not dialog.isVisible():
+                        return
+                    research_button.setEnabled(True)
+                    if (candidate_name.text().strip() != requested_name
+                            or candidate_website.text().strip()):
+                        research_result.setPlainText(
+                            "Company name or website changed. Run research again."
+                        )
+                        return
+                    if error or not isinstance(result, dict):
+                        research_result.setPlainText(
+                            "Registry lookup unavailable. No website was inferred.\n"
+                            + str(error or "Invalid registry response")
+                        )
+                        QMessageBox.information(
+                            dialog, "Website discovery unavailable",
+                            "The registry lookup failed. You can enter a verified site "
+                            "manually or cancel and continue with another prospect."
+                        )
+                        return
+                    candidates = result.get("candidates") or []
+                    notices = result.get("notices") or []
+                    lines = ["MCP REGISTRY WEBSITE CANDIDATES — HUMAN REVIEW REQUIRED"]
+                    searches = result.get("searches") or [result.get("source")]
+                    lines.extend("Search: " + item for item in searches if isinstance(item, str))
+                    lines.extend(str(item) for item in notices)
+                    choices = {}
+                    for item in candidates:
+                        if not isinstance(item, dict) or not all(
+                                isinstance(item.get(key), str) and item[key]
+                                for key in ("url", "server", "source", "kind")):
+                            continue
+                        kind = {
+                            "publisher_website": "Publisher-declared website",
+                            "remote_host_hint": "Remote host hint — not a verified website",
+                            "publisher_namespace_hint": "Namespace domain hint — not a verified website",
+                        }.get(item["kind"], "Unverified website candidate")
+                        label = "{} | {} | {}".format(item["url"], item["server"], kind)
+                        if item.get("previous_server"):
+                            label += " | Replaces " + item["previous_server"]
+                        choices[label] = item
+                        lines.extend([label, "  Registry source: " + item["source"]])
+                    if not choices:
+                        lines.append("No suitable current website candidate found. "
+                                     "No URL has been guessed.")
+                    discovery_state["report"] = "\n".join(lines)
+                    research_result.setPlainText(discovery_state["report"])
+                    if not choices:
+                        QMessageBox.information(
+                            dialog, "No website found",
+                            "No suitable current website was found in the MCP Registry. "
+                            "Enter a verified public website manually, or move to the next prospect."
+                        )
+                        return
+                    # Do not silently bind a registry publisher or endpoint host
+                    # to a company. Selection is explicit, even for one result.
+                    chosen, accepted = QInputDialog.getItem(
+                        dialog, "Review website candidate",
+                        "Select a site to research. This is not proof of legal identity.",
+                        list(choices), 0, False
+                    )
+                    if (not accepted or chosen not in choices
+                            or candidate_website.text().strip()
+                            or candidate_name.text().strip() != requested_name):
+                        return
+                    item = choices[chosen]
+                    discovery_state["selected"] = item
+                    candidate_website.setText(item["url"])
+                    self.crm_review_check.setChecked(False)
+                    research_company()
+
+                try:
+                    references = json.loads(source.get("evidence_json") or "[]")
+                except (ValueError, TypeError):
+                    references = []
+                if not isinstance(references, list):
+                    references = []
+                # Only public registry links are relevant to discovery.
+                references = [item for item in references[:20]
+                              if isinstance(item, str) and len(item) <= 500
+                              and item.startswith(("https://registry.modelcontextprotocol.io/",
+                                                  "https://prod.registry.modelcontextprotocol.io/"))]
+                self.bridge.call("crm-prospect-discover",
+                                 payload={"name": requested_name, "evidence": references},
+                                 callback=discovery_received)
+
+            def research_company():
+                requested_website = candidate_website.text().strip()
+                if not requested_website:
+                    discover_website()
+                    return
+                research_button.setEnabled(False)
+                qualify_button.setEnabled(False)
+                self.crm_review_check.setChecked(False)
+                research_state.update(website=None, evidence=[], conflicts=[], report="")
+                research_result.setPlainText("Reading public website pages…")
+
+                def research_received(result, error):
+                    if self.crm_review_dialog is not dialog or not dialog.isVisible():
+                        return
+                    research_button.setEnabled(True)
+                    if candidate_website.text().strip() != requested_website:
+                        research_result.setPlainText(
+                            "Website changed during research. Run research again."
+                        )
+                        return
+                    site_error = error or ("Invalid website research response"
+                                           if not isinstance(result, dict) else None)
+                    if site_error:
+                        result = {}
+                    candidates = result.get("candidates") or {}
+                    lines = ["PUBLISHED CANDIDATES — NOT INDEPENDENTLY VERIFIED"]
+                    if site_error:
+                        lines.append("Website collection unavailable: " + str(site_error)[:300])
+                    else:
+                        lines.append("Website retrieval: " + str(result.get("retrieved_at") or "Unknown"))
+                    discovered = discovery_state.get("selected")
+                    if discovered and discovered.get("url") == requested_website:
+                        lines.extend([
+                            "Website selected from MCP Registry: " + discovered["server"],
+                            "Registry source: " + discovered["source"],
+                            "Website status: " + discovered["kind"],
+                        ])
+                        if discovered.get("previous_server"):
+                            lines.append("Declared replacement for: " + discovered["previous_server"])
+                    for field, item in candidates.items():
+                        lines.append("{}: {}\n  Source: {}".format(
+                            field.replace("_", " ").capitalize(),
+                            item.get("value", ""), item.get("source", "")
+                        ))
+                    for field in result.get("conflicts", []):
+                        lines.append("Multiple published mailboxes — review required" if field == "general_email" else "Conflicting values — not prefilled: " + field)
+                    recommended = result.get("recommended_contact") or {}
+                    if recommended.get("value"):
+                        lines.append("Suggested outreach mailbox — human review required: " + recommended["value"] + "\n  Source: " + recommended["source"])
+                    for option in result.get("contact_options", []):
+                        lines.append("Published mailbox (role hint: {}): {}\n  Source: {}".format(
+                            option["role_hint"], option["value"], option["source"]))
+                    for url in result.get("sources", []):
+                        lines.append("Read: " + url)
+                    for url in result.get("unavailable_pages", []):
+                        reason = (result.get("failure_reasons") or {}).get(url)
+                        lines.append("Unavailable: " + url + (" — " + reason if reason else ""))
+                    if not candidates:
+                        lines.append("No unambiguous structured information found.")
+                    site_evidence = result.get("activity_evidence") or []
+                    evidence = qualification_evidence(requested_website, site_evidence, discovered)
+                    registry_evidence = [item for item in evidence
+                                         if item["source"].startswith(
+                                             "https://registry.modelcontextprotocol.io/v0.1/servers/")]
+                    if registry_evidence:
+                        lines.append("Publisher-supplied MCP Registry evidence — not independent verification:")
+                        for item in registry_evidence:
+                            lines.append("{}\n  Source: {}".format(item["text"], item["source"]))
+                    if registry_evidence and not site_evidence:
+                        lines.append("Qualification can use the registry alone. Website identity and contacts remain unverified.")
+                    lines.append("Activity excerpts available for local AI: {}".format(len(evidence)))
+                    if not evidence:
+                        lines.append("Local AI disabled: no usable public activity excerpts. Try another verified website or continue manually.")
+                    qualify_button.setToolTip(
+                        "Classify the available public excerpts using local Ollama."
+                        if evidence else "No usable public activity evidence. Research another verified site."
+                    )
+                    lines.append("Review all proposals. Unknown fields remain blank.")
+                    report = "\n".join(lines)
+                    research_state.update(website=requested_website, evidence=evidence,
+                                          conflicts=result.get("conflicts") or [], report=report)
+                    research_result.setPlainText(report)
+                    qualify_button.setEnabled(bool(evidence))
+                    changed = False
+                    if (self.crm_review_choice.currentData() or {}).get("mode") == "create":
+                        for key, field in self.crm_review_company_fields.items():
+                            item = candidates.get(key) or {}
+                            if not field.text().strip() and item.get("value"):
+                                field.setText(item["value"])
+                                changed = True
+                    contact_fields = self.crm_review_contact_fields
+                    # A shared mailbox must not be attached to a named buyer.
+                    general = result.get("recommended_contact") or candidates.get("general_email") or {}
+                    if general.get("value") and not any(
+                            field.text().strip() for field in contact_fields.values()):
+                        contact_fields["full_name"].setText("General Enquiries")
+                        contact_fields["job_title"].setText("General Enquiries")
+                        contact_fields["email"].setText(general["value"])
+                        # Prepare the contact for review, not automatic registration.
+                        self.crm_review_contact_check.setChecked(True)
+                        phone = candidates.get("general_phone") or {}
+                        if phone.get("value"):
+                            contact_fields["phone"].setText(phone["value"])
+                        changed = True
+                    if changed:
+                        self.crm_review_check.setChecked(False)
+
+                self.bridge.call("crm-prospect-research", requested_website,
+                                 callback=research_received)
+
+            def qualify_company():
+                requested_website = candidate_website.text().strip()
+                if (requested_website != research_state["website"]
+                        or not research_state["evidence"]):
+                    qualify_button.setEnabled(False)
+                    QMessageBox.warning(dialog, "Research required",
+                                        "Research the current website before requesting AI advice.")
+                    return
+                qualify_button.setEnabled(False)
+                research_button.setEnabled(False)
+                research_result.setPlainText(
+                    research_state["report"] + "\n\nRequesting local Ollama advice…"
+                )
+
+                def qualification_received(result, error):
+                    if self.crm_review_dialog is not dialog or not dialog.isVisible():
+                        return
+                    research_button.setEnabled(True)
+                    if candidate_website.text().strip() != requested_website:
+                        research_state.update(website=None, evidence=[], conflicts=[], report="")
+                        research_result.setPlainText("Website changed. Run research again.")
+                        return
+                    qualify_button.setEnabled(bool(research_state["evidence"]))
+                    if error or not isinstance(result, dict) or not result.get("available"):
+                        reason = error or (result.get("reason", "AI unavailable")
+                                           if isinstance(result, dict) else "Invalid AI response")
+                        research_result.setPlainText(
+                            research_state["report"] + "\n\nLocal AI unavailable: " + str(reason)
+                        )
+                        return
+                    evidence = result.get("evidence") or []
+                    lines = [
+                        research_state["report"],
+                        "",
+                        "LOCAL AI SUGGESTIONS — HUMAN REVIEW REQUIRED",
+                        "Model: " + str(result.get("model") or "Unknown"),
+                        "Sector: " + (result.get("sector") or "Unknown"),
+                        "Activity: " + (result.get("activity_summary") or "Unknown"),
+                        "Commercial rationale: " + (result.get("review_rationale") or "Unknown"),
+                    ]
+                    for item in evidence:
+                        lines.append("Evidence: {}\n  Source: {}".format(
+                            item.get("text", ""), item.get("source", "")
+                        ))
+                    research_result.setPlainText("\n".join(lines))
+                    sector = self.crm_review_company_fields["sector"]
+                    if ((self.crm_review_choice.currentData() or {}).get("mode") == "create"
+                            and not sector.text().strip() and result.get("sector")
+                            and "sector" not in research_state["conflicts"]):
+                        sector.setText(result["sector"])
+                        sector.setToolTip("Local AI sector suggestion — review the cited excerpts.")
+                    if result.get("review_rationale") and not self.crm_review_note.toPlainText().strip():
+                        sources = list(dict.fromkeys(
+                            item.get("source", "") for item in evidence if item.get("source")
+                        ))
+                        draft_note = (
+                            "AI-assisted commercial draft (verify identity and sources before saving):\n"
+                            + result["review_rationale"] + "\nSource: " + ", ".join(sources)
+                        )
+                        discovered = discovery_state.get("selected")
+                        if discovered and discovered.get("url") == requested_website:
+                            registry_note = (
+                                "\nRegistry website candidate: " + discovered["source"]
+                                + ("; declared replacement for " + discovered["previous_server"]
+                                   if discovered.get("previous_server") else "")
+                            )
+                            if len(draft_note + registry_note) <= 1000:
+                                draft_note += registry_note
+                        if len(draft_note) <= 1000:
+                            self.crm_review_note.setPlainText(draft_note)
+                    self.crm_review_check.setChecked(False)
+
+                self.bridge.call("crm-prospect-qualify",
+                                 payload={"evidence": research_state["evidence"]},
+                                 callback=qualification_received)
+
+            research_button.clicked.connect(research_company)
+            qualify_button.clicked.connect(qualify_company)
             actions = QHBoxLayout()
             cancel = QPushButton("Cancel")
             cancel.clicked.connect(dialog.reject)
             actions.addWidget(cancel)
             actions.addStretch()
-            self.crm_review_submit = QPushButton("Save company to CRM")
+            self.crm_review_submit = QPushButton("Save to CRM")
             self.crm_review_submit.setObjectName("primary")
             self.crm_review_submit.setEnabled(self.crm_review_choice.count() > 0)
-            self.crm_review_submit.clicked.connect(self.confirm_prospect_link)
+            self.crm_review_submit.clicked.connect(lambda: self.confirm_prospect_link())
             actions.addWidget(self.crm_review_submit)
+            self.crm_review_outreach_submit = QPushButton("Save & prepare outreach…")
+            self.crm_review_outreach_submit.setEnabled(self.crm_review_choice.count() > 0)
+            self.crm_review_outreach_submit.setVisible(
+                not bool(self.crm_invoice_link_return_proposal_id)
+            )
+            self.crm_review_outreach_submit.clicked.connect(
+                lambda: self.confirm_prospect_link(True)
+            )
+            actions.addWidget(self.crm_review_outreach_submit)
             layout.addLayout(actions)
             self.crm_review_id = candidate_id
             self.crm_review_digest = data["source_digest"]
@@ -21177,7 +23165,7 @@ class EnkyronWindow(QMainWindow):
 
         self.bridge.call("crm-prospect-review", candidate_id, callback=received)
 
-    def confirm_prospect_link(self):
+    def confirm_prospect_link(self, prepare_outreach=False):
         dialog = self.crm_review_dialog
         if not dialog or not dialog.isVisible():
             return
@@ -21191,12 +23179,30 @@ class EnkyronWindow(QMainWindow):
             QMessageBox.warning(dialog, "Human confirmation required",
                                 "Confirm the reviewed association explicitly.")
             return
+        contact = None
+        if self.crm_review_contact_check.isChecked():
+            contact = {key: field.text().strip()
+                       for key, field in self.crm_review_contact_fields.items()}
+            if not contact["full_name"]:
+                QMessageBox.warning(dialog, "Contact name required",
+                                    "Enter a reviewed contact name or deselect contact creation.")
+                return
+        if prepare_outreach and (not contact or not contact.get("email")):
+            QMessageBox.warning(
+                dialog, "Reviewed contact required",
+                "Select contact creation and enter a professional email before preparing outreach."
+            )
+            return
         answer = QMessageBox.question(
             dialog, "Confirm CRM association",
             "Create or associate this company in Companies & Contacts? "
             "The historical research stays in the audit trail and disappears "
-            "from the active Research list after confirmation. "
-            "No contacts or emails will be created.",
+            "from the active Research list after confirmation.\n\n"
+            + ("Create contact: {} ({})\n".format(
+                contact["full_name"], contact["email"] or "no email recorded")
+                if contact else "No contact will be created.\n")
+            + ("Open an unsent outreach draft after saving. " if prepare_outreach else "")
+            + "No email will be sent.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No
         )
@@ -21214,20 +23220,30 @@ class EnkyronWindow(QMainWindow):
         else:
             payload["company_name"] = self.crm_review_name_input.text().strip()
             payload["website"] = self.crm_review_website_input.text().strip()
+            payload["company_details"] = {
+                key: field.text().strip()
+                for key, field in self.crm_review_company_fields.items()
+            }
+        if contact is not None:
+            payload["contact"] = contact
         self.crm_review_submit.setEnabled(False)
+        self.crm_review_outreach_submit.setEnabled(False)
 
         def received(data, error):
             if error or not data or not data.get("company_id"):
                 QMessageBox.warning(dialog, "Association refused",
                                     error or "CRM association was not recorded.")
                 self.crm_review_submit.setEnabled(True)
+                self.crm_review_outreach_submit.setEnabled(True)
                 return
+            was_open = dialog.isVisible()
             dialog.accept()
             self.crm_details.setPlainText(
                 "HUMAN-REVIEWED ASSOCIATION SAVED\n"
                 "Historical prospect: {}\nCRM company: {}\n"
-                "No contact, client status or outbound email created."
-                .format(data["prospect_id"], data["company_id"])
+                "Contact: {}\nNo client status or outbound email created."
+                .format(data["prospect_id"], data["company_id"],
+                        data.get("contact_id") or "Not created")
             )
             self.crm_pending_company_id = data["company_id"]
             self.crm_company_search.clear()
@@ -21249,6 +23265,8 @@ class EnkyronWindow(QMainWindow):
                         "Select the commercial proposal again to refresh its "
                         "invoice preparation checklist."
                     )
+            elif prepare_outreach and was_open and data.get("contact_id"):
+                self.open_prospect_outreach(data["company_id"], data["contact_id"])
 
         self.bridge.call("crm-prospect-link", payload=payload, callback=received)
 
@@ -21284,9 +23302,8 @@ class EnkyronWindow(QMainWindow):
             self.new_ticket_dialog.raise_()
             self.new_ticket_dialog.activateWindow()
             return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("ENKYRON · Open customer ticket")
-        dialog.setMinimumWidth(620)
+        dialog = self.independent_work_window(
+            "ENKYRON · Open customer ticket", (740, 630), (620, 470))
         layout = QVBoxLayout(dialog)
         layout.addWidget(section_title("NEW CUSTOMER REQUEST"))
         hint = QLabel(
@@ -21337,6 +23354,7 @@ class EnkyronWindow(QMainWindow):
         )
         self.intake_description.setMinimumHeight(120)
         form.addRow("Request *", self.intake_description)
+        ticket_files.intake_files(dialog, form)
         layout.addLayout(form)
         buttons = QHBoxLayout()
         cancel = QPushButton("Cancel")
@@ -21352,7 +23370,7 @@ class EnkyronWindow(QMainWindow):
         dialog.finished.connect(
             lambda _result: setattr(self, "new_ticket_company_context", None)
         )
-        dialog.open()
+        dialog.show()
 
     def create_ticket(self):
         dialog = self.new_ticket_dialog
@@ -21376,6 +23394,9 @@ class EnkyronWindow(QMainWindow):
         if not self.intake_submit.isEnabled():
             return
         self.intake_submit.setEnabled(False)
+        pending = dialog.pending_files[:]
+        for control in dialog.file_controls:
+            control.setEnabled(False)
         company_context = self.new_ticket_company_context
 
         def outcome_uncertain(reason):
@@ -21398,6 +23419,7 @@ class EnkyronWindow(QMainWindow):
                 not read_error and isinstance(ticket, dict)
                 and ticket.get("id") == result["id"]
                 and ticket.get("ticket_number") == result["ticket_number"]
+                and [f["sha256"] for f in pending] == [f.get("sha256") for f in result.get("attachments", [])]
                 and ticket.get("title") == data["title"].strip()
                 and ticket.get("client_name") == data["client_name"].strip()
                 and ticket.get("target_reference") == "intake:" + data["source"]
@@ -21465,7 +23487,10 @@ class EnkyronWindow(QMainWindow):
                 )
             )
 
-        self.bridge.call("create-ticket", payload=data, callback=completed)
+        if pending:
+            self.bridge.call("ticket-files-create", payload={"ticket": data, "files": pending}, callback=completed)
+        else:
+            self.bridge.call("create-ticket", payload=data, callback=completed)
 
     def my_tickets_toggled(self, checked):
         self.my_tickets.setText(
@@ -21742,6 +23767,7 @@ class EnkyronWindow(QMainWindow):
                     "Active tests remain NOT AUTHORISED."
                     .format(result["revision"])
                 )
+                self.assessment_guide.scope_saved(result)
 
         dialog = ScopeReviewDialog(
             self, self.bridge, ticket_id, on_saved=scope_recorded
@@ -22401,7 +24427,9 @@ class EnkyronWindow(QMainWindow):
             self.batch_review_detached_window.close()
         self.ticket_views.setCurrentIndex(1)
         self.current_id = ticket_id
+        self.ticket_documents_button.setText("Documents…")
         self.current_ticket = None
+        self.assessment_guide.reset()
         self.ticket_related_mail.setEnabled(True)
         # Restore the control for this ticket, never the previous client's.
         self.record_control.blockSignals(True)
@@ -22492,6 +24520,7 @@ class EnkyronWindow(QMainWindow):
                 return
             ticket = data["ticket"]
             self.current_ticket = ticket
+            ticket_files.refresh_count(self, ticket_id)
             self.ticket_local_operator = data.get("local_operator")
             linked_assessment = (
                 ticket.get("target_kind") == "git"
@@ -22511,13 +24540,13 @@ class EnkyronWindow(QMainWindow):
             self.title.setText("{}   |   {}".format(ticket["ticket_number"], ticket["title"]))
             self._refresh_ticket_identity_labels()
             self.scope.setPlainText(
-                "System owner: {}\nTarget: {} ({})\n\n{}".format(
+                "System owner (historical intake): {}\nTarget: {} ({})\n\n{}".format(
                     ticket["system_owner"], ticket["target_reference"],
                     ticket["target_kind"], ticket["scope_text"]
                 )
             )
             self.binding.setPlainText(
-                "Project: {}\nAssessment: {}\nPermission reference (not verified): {}".format(
+                "Project: {}\nAssessment: {}\nIntake permission reference (not verified): {}".format(
                     ticket.get("linked_project_id") or "Not linked — planning ticket",
                     ticket.get("linked_assessment_id") or "Not linked",
                     ticket.get("permission_reference") or "Not provided"
@@ -22632,6 +24661,7 @@ class EnkyronWindow(QMainWindow):
                 self.control_review_button.isEnabled() and
                 ticket.get("ticket_number") == "ARL-2026-000002")
             self.record_button.setEnabled(self.engine_button.isEnabled())
+            self.assessment_guide.load_ticket(ticket, review, data.get("local_operator"))
             self.status.setText("Ticket loaded from PostgreSQL. This is not a security verdict.")
             if self.tabs.currentIndex() == 1:
                 self.load_master()
@@ -22732,6 +24762,7 @@ class EnkyronWindow(QMainWindow):
                     self.master_create.setText("Preview initial Master revision…")
                     return
                 self.load_master()  # Re-read and verify SHA-256 via the existing Master reader.
+                self.assessment_guide.master_saved()
             self.bridge.call("master-init-record", payload=payload, callback=recorded)
             return
 

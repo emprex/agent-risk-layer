@@ -6,6 +6,8 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {syncProviderAcceptedFollowup} from './enkyron-crm-confirmed-outreach-followup.mjs';
 import {outgoingAttachmentsForDraft} from './enkyron-mail-outgoing.mjs';
+import {fileAcceptedReply} from './enkyron-mail-reply-filing.mjs';
+import {localMailList} from './enkyron-mail-local.mjs';
 import {loadPrivateResendConfig} from './enkyron-mail-private-config.mjs';
 import {createResendInboxReader} from './enkyron-resend-inbox-read.mjs';
 import {OWNER_MAILBOXES} from './enkyron-owner-mail-access.mjs';
@@ -19,7 +21,7 @@ const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const EMAIL=/^[^\s@<>;,]+@[^\s@<>;,]+\.[^\s@<>;,]+$/;
 import {
   prepareProfessionalMailPayload,
-  professionalPayloadFingerprint
+  professionalPayloadFingerprint,validateSchedule,scheduleDetails
 } from './enkyron-mail-professional-payload.mjs';
 
 const MAILBOXES=new Map(OWNER_MAILBOXES.map(x=>[x.key,x.address]));
@@ -185,7 +187,32 @@ export async function mailSent(pool,operator){
     'ORDER BY s.recorded_at DESC LIMIT 100',
     [key]
   )).rows;
-  return {available:true,items:rows};
+  // Keep the complete submission history for CRM/audit. The Mail workspace
+  // displays tracked native replies as conversations, not duplicate send rows.
+  try{
+    const linked=(await pool.query(
+      "SELECT DISTINCT ON (detail->>'draft_id') detail->>'draft_id' AS draft_id,mailbox_key,thread_id "+
+      "FROM enkyron_mail_local_events WHERE workspace_key=$1 AND event_kind='thread_moved' "+
+      "AND detail->>'trigger'='reply_accepted' AND detail->>'draft_id'=ANY($2::text[]) "+
+      "ORDER BY detail->>'draft_id',occurred_at DESC,id DESC",
+      [key,rows.map(row=>String(row.draft_id))])).rows;
+    const byDraft=new Map(linked.map(row=>[row.draft_id,row]));
+    const conversations=[];
+    let hasMore=false;
+    for(let page=0;page<4;page++){
+      const result=await localMailList(pool,operator,{folder:'sent',mailbox:'all',page});
+      conversations.push(...result.items);
+      hasMore=result.has_more;
+      if(!hasMore)break;
+    }
+    return {available:true,items:rows.map(row=>{
+      const match=byDraft.get(String(row.draft_id));
+      return match&&match.mailbox_key===row.mailbox_key
+        ?{...row,reply_thread_id:match.thread_id}:row;
+    }),conversations,conversations_more:hasMore};
+  }catch{
+    return {available:true,items:rows,conversation_unavailable:true};
+  }
 }
 // Link metadata for an existing submitted email. This NEVER calls Resend,
 // changes the recipient, or pretends a provider acceptance is delivery.
@@ -297,7 +324,7 @@ export async function mailCheckProviderStatus(pool,actor,draftId,{
   const event=typeof record.last_event==='string'
     ?record.last_event.slice(0,48):'unknown';
   const allowed=['sent','delivered','bounced','complained','opened',
-    'clicked','failed','suppressed','delivery_delayed','scheduled'];
+    'clicked','failed','suppressed','delivery_delayed','scheduled','canceled','cancelled'];
   return {verified:true,provider_message_id:row.provider_message_id,
     last_event:allowed.includes(event)?event:'unknown',
     note:'Provider status describes Resend tracking, not a confirmed human read.'};
@@ -309,6 +336,9 @@ export function validateMailSendRequest(input){
       ||!Number.isSafeInteger(input.expected_revision)||input.expected_revision<1
       ||input.recipient_verified!==true||input.confirmed!==true)
     throw new Error('CRM explicit recipient and send confirmation required');
+  validateSchedule(input.scheduled_at);
+  if(input.scheduled_at!==undefined&&!input.confirmation_sha256)
+    throw Error('Scheduled email requires an exact review');
   const confirmationSha256=input.confirmation_sha256??null;
   if(confirmationSha256!==null &&
       (typeof confirmationSha256!=='string' ||
@@ -325,6 +355,8 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
   credentialsLoader=loadPrivateResendConfig}={}){
   const {draftId,revision,confirmationSha256}=
     validateMailSendRequest(input);
+  if(input.styles!==undefined && !confirmationSha256)
+    throw new Error('CRM formatted email requires review');
   const scope=workspace(actor),client=await pool.connect();
   let prepared;
   try{
@@ -378,6 +410,7 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
       text:draft.body_text
     };
 
+    const attachedFiles=await outgoingAttachmentsForDraft(draftId);
     if(confirmationSha256){
       // The draft row is already locked FOR UPDATE.
       // Re-read all recipient groups inside the same transaction.
@@ -394,8 +427,12 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
       request=prepareProfessionalMailPayload({
         ...draft,
         ...stored
-      });
+      },input.styles);
 
+      if(input.scheduled_at!==undefined){
+        request.scheduled_at=input.scheduled_at;
+        request.scheduled_files=scheduleDetails(attachedFiles);
+      }
       if(request.from!==from ||
          professionalPayloadFingerprint(request)!==confirmationSha256)
         throw new Error(
@@ -403,8 +440,9 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
         );
     }
     const attemptId=randomUUID(),idempotency=randomUUID();
-    const attachedFiles=await outgoingAttachmentsForDraft(draftId);
-    if(attachedFiles.length)request.attachments=attachedFiles;
+    delete request.scheduled_files;
+    validateSchedule(request.scheduled_at);
+    if(attachedFiles.length)request.attachments=[...(request.attachments||[]),...attachedFiles];
     const hash=createHash('sha256').update(JSON.stringify(request)).digest('hex');
     await client.query(
       'INSERT INTO enkyron_mail_send_attempts '+
@@ -420,7 +458,7 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
     throw error;
   }finally{client.release();}
 
-  let providerId=null;
+  let providerId=null, providerHttpStatus=null;
   try{
     const response=await fetchImpl('https://api.resend.com/emails',{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),
@@ -428,6 +466,7 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
         'Content-Type':'application/json','Idempotency-Key':prepared.idempotency},
       body:JSON.stringify(prepared.request),
     });
+    if(Number.isInteger(response?.status))providerHttpStatus=response.status;
     if(response?.ok){
       const reply=await response.json();
       if(typeof reply?.id==='string'&&UUID.test(reply.id))
@@ -443,6 +482,11 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
     'provider_message_id=$3,completed_at=NOW() WHERE id=$1',
     [prepared.attemptId,outcome,providerId]
   );
+  if(providerId&&prepared.request.scheduled_at){
+    const scheduled_at=prepared.request.scheduled_at;
+    return {outcome,provider_message_id:providerId,scheduled_at,
+      notice:'Resend accepted the schedule for '+scheduled_at+'. Delivery is pending.'};
+  }
   const followup=outcome==='accepted'
     ?await syncProviderAcceptedFollowup(pool,actor,draftId):
     {updated:false,reason:'provider_outcome_uncertain'};
@@ -452,7 +496,7 @@ export async function mailSendDraft(pool,actor,input,{fetchImpl=globalThis.fetch
       ?'Resend accepted the message. Delivery has not been verified. '+
        (followup.updated?'CRM opportunity set to Contacted with follow-up in seven days.':
         'CRM follow-up not changed; review the linked company opportunity.')
-      :'Provider outcome uncertain. Check Resend before trying another email; no automatic retry.',
+      :'Provider outcome uncertain'+(providerHttpStatus!==null?' (Resend HTTP '+providerHttpStatus+')':'')+'. Check Resend before trying another email; no automatic retry.',
   };
 }
 
@@ -488,7 +532,7 @@ export async function mailThreadSendReview(pool,actor,input,{
   const plan=planThreadReply({...source,thread_id:threadId},{
     threadId,emailId,replyAll:input.reply_all,
     additionalCc:input.additional_cc,additionalBcc:input.additional_bcc,
-    text:input.text
+    text:input.text,styles:input.styles
   });
   return {mailbox,...plan};
 }
@@ -583,7 +627,7 @@ export async function mailReplyDraft(pool,actor,input,{
         mailbox,source:{...original,thread_id:threadId},
         reviewed:input.reply_review,replyAll:input.reply_all,
         additionalCc:input.additional_cc,
-        additionalBcc:input.additional_bcc,text:draft.body_text
+        additionalBcc:input.additional_bcc,text:draft.body_text,styles:input.styles
       });
       if(verified.confirmation_sha256!==confirmationSha256
         ||verified.to.length!==1||verified.to[0]!==recipient
@@ -610,7 +654,7 @@ export async function mailReplyDraft(pool,actor,input,{
     if(reported)throw new Error('CRM draft has an external send record');
     const idempotency=uuid(),attemptId=uuid();
     const request=professional
-      ?{text:verified.provider_request.text,
+      ?{...verified.provider_request,
          cc:[...verified.provider_request.cc],
          bcc:[...verified.provider_request.bcc]}
       :{text:draft.body_text};
@@ -618,7 +662,7 @@ export async function mailReplyDraft(pool,actor,input,{
     if(Object.hasOwn(request,'reply_all'))
       throw new Error('M03-J unsafe automatic reply_all');
     const attachedFiles=await outgoingAttachmentsForDraft(draftId);
-    if(attachedFiles.length)request.attachments=attachedFiles;
+    if(attachedFiles.length)request.attachments=[...(request.attachments||[]),...attachedFiles];
     const hash=createHash('sha256').update(JSON.stringify({
       mailbox,threadId,emailId,recipient,request
     })).digest('hex');
@@ -660,13 +704,110 @@ export async function mailReplyDraft(pool,actor,input,{
     'UPDATE enkyron_mail_send_attempts SET outcome=$2,'+
     'provider_message_id=$3,completed_at=NOW() WHERE id=$1',
     [prepared.attemptId,outcome,providerId]);
+  const filing=outcome==='accepted'
+    ?await fileAcceptedReply(pool,actor,{mailbox,threadId,emailId,draftId,
+      providerId,attemptId:prepared.attemptId})
+    :{moved:false,reason:'provider_outcome_uncertain'};
   const followup=outcome==='accepted'
     ?await syncProviderAcceptedFollowup(pool,actor,draftId):
     {updated:false,reason:'provider_outcome_uncertain'};
-  return {outcome,provider_message_id:providerId,followup,
+  return {outcome,provider_message_id:providerId,followup,filing,
     notice:providerId
       ?'Resend accepted this reply. Delivery not confirmed. '+
+       (filing.moved?'Conversation moved locally to Sent. ':
+        filing.reason==='not_in_inbox'?'Existing folder preserved. ':
+        'Conversation not moved: newer message or local filing not verified. ')+
        (followup.updated?'CRM seven-day follow-up updated.':
         'CRM follow-up not changed; review the linked opportunity.')
       :'Reply outcome uncertain. Do not resend without reviewing the provider.'};
+}
+
+// The virtual Scheduled folder intersects Resend metadata with accepted
+// workspace records. Provider identifiers for mutations come only from SQL.
+function pendingTime(email){
+  if(email?.last_event!=='scheduled'||typeof email.scheduled_at!=='string')return null;
+  const at=Date.parse(email.scheduled_at);
+  return at>Date.now()?new Date(at).toISOString():null;
+}
+function sameScheduledMessage(email,row){
+  const sender=String(email?.from||'').trim();
+  const address=sender.match(/<([^<>]+)>$/)?.[1]||sender;
+  return email?.id===row.provider_message_id&&email.subject===row.subject&&
+    address.toLowerCase()===MAILBOXES.get(row.mailbox_key)?.toLowerCase()&&
+    Array.isArray(email.to)&&email.to[0]?.toLowerCase()===row.recipient_email.toLowerCase();
+}
+
+export async function mailScheduled(pool,actor,input,{
+  fetchImpl=globalThis.fetch,credentialsLoader=loadPrivateResendConfig
+}={}){
+  const key=workspace(actor),change=input?.action!=='list';
+  if(!['list','cancel','reschedule'].includes(input?.action))
+    throw Error('Invalid schedule operation');
+  if(change){
+    if(input.confirmed!==true||typeof input.draft_id!=='string'||!UUID.test(input.draft_id)||!MAILBOXES.has(input.mailbox)
+        ||typeof input.expected_at!=='string'||!(Date.parse(input.expected_at)>Date.now()))
+      throw Error('Review the current scheduled email first');
+    if(input.action==='reschedule'){
+      if(!input.scheduled_at||input.scheduled_at===input.expected_at)throw Error('Choose a different delivery time');
+      validateSchedule(input.scheduled_at);
+    }else if(input.scheduled_at!==undefined)throw Error('Unexpected cancellation time');
+  }else if(input.after!==undefined&&(typeof input.after!=='string'||!UUID.test(input.after)))throw Error('Invalid schedule cursor');
+  const grants=(await mailAccess(pool,actor)).mailboxes.filter(m=>m.can_read&&
+    (!change||m.can_send)&&(input.mailbox==='all'||m.key===input.mailbox));
+  if(!grants.length)throw Error('Mailbox permission unavailable');
+  const cfg=await credentialsLoader(),token=await cfg.credentialProvider();
+  const accounts=grants.filter(m=>cfg.mailboxes?.[m.key]).map(m=>m.key);
+  if(!token||!accounts.length)throw Error('Resend access unavailable');
+  const signal=AbortSignal.timeout(12000);
+  async function request(path,method='GET',body){
+    const response=await fetchImpl('https://api.resend.com/emails'+path,{
+      method,redirect:'error',signal,
+      headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},
+      ...(body?{body:JSON.stringify(body)}:{})
+    });
+    if(!response.ok)throw Error('Schedule request unavailable');
+    return response.json();
+  }
+  const select=`SELECT s.draft_id,s.mailbox_key,s.provider_message_id,s.recipient_email,d.subject
+    FROM enkyron_mail_send_attempts s JOIN enkyron_crm_mail_drafts d
+    ON d.workspace_key=s.workspace_key AND d.id=s.draft_id
+    WHERE s.workspace_key=$1 AND s.mailbox_key=ANY($2::text[]) AND s.outcome='accepted' AND `;
+  if(!change){
+    const page=await request('?limit=100'+(input.after?'&after='+input.after:''));
+    if(!Array.isArray(page?.data)||page.data.length>100||typeof page.has_more!=='boolean')
+      throw Error('Incomplete schedule page');
+    const after=page.has_more?page.data.at(-1)?.id:null;
+    if(page.has_more&&(!UUID.test(after)||after===input.after))throw Error('Invalid next page');
+    const pending=new Map(page.data.filter(m=>pendingTime(m)&&UUID.test(m.id)).map(m=>[m.id,m]));
+    const rows=pending.size?(await pool.query(select+'s.provider_message_id::text=ANY($3::text[])',
+      [key,accounts,[...pending.keys()]])).rows:[];
+    const items=[];
+    for(const row of rows){
+      const email=pending.get(row.provider_message_id);
+      const scheduled_at=pendingTime(email);
+      if(!scheduled_at||!sameScheduledMessage(email,row))continue;
+      items.push({draft_id:row.draft_id,mailbox:row.mailbox_key,recipient:row.recipient_email,
+        subject:row.subject,scheduled_at,can_manage:grants.some(g=>g.key===row.mailbox_key&&g.can_send)});
+    }
+    return {items,after};
+  }
+  const rows=(await pool.query(select+'s.draft_id=$3',[key,accounts,input.draft_id])).rows;
+  const row=rows[0];
+  if(rows.length!==1||!UUID.test(row.provider_message_id)||row.mailbox_key!==input.mailbox)
+    throw Error('Scheduled message unavailable');
+  const path='/'+row.provider_message_id;
+  const current=await request(path);
+  if(!sameScheduledMessage(current,row)||pendingTime(current)!==input.expected_at)
+    throw Error('Scheduled message changed. Refresh before continuing.');
+  const cancel=input.action==='cancel';
+  if(!cancel)validateSchedule(input.scheduled_at);
+  // A lost response may follow a successful change. Never replay a write.
+  try{
+    const ack=cancel?await request(path+'/cancel','POST'):
+      await request(path,'PATCH',{scheduled_at:input.scheduled_at});
+    if(ack?.id!==row.provider_message_id)return {verified:false};
+    const fresh=await request(path);
+    return {verified:sameScheduledMessage(fresh,row)&&(cancel?
+      ['canceled','cancelled'].includes(fresh.last_event):pendingTime(fresh)===input.scheduled_at)};
+  }catch{return {verified:false};}
 }

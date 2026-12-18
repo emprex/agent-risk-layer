@@ -2,6 +2,7 @@
 import os
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -143,6 +144,7 @@ class CalendarMailSourceSmoke(unittest.TestCase):
             else:
                 self.fail("Unexpected Calendar operation: " + command)
         stub = SimpleNamespace(
+            mail_day=Mock(), calendar_reminders=Mock(),
             bridge=SimpleNamespace(call=call),
             calendar_view=SimpleNamespace(
                 reveal_saved_task=lambda record: focused.append(record) or True,
@@ -152,6 +154,8 @@ class CalendarMailSourceSmoke(unittest.TestCase):
         )
         with patch("desktop.enkyron.QMessageBox.warning") as warning:
             EnkyronWindow.create_calendar_task(stub, expected)
+            stub.mail_day.refresh.assert_called_once_with()
+            stub.calendar_reminders.refresh.assert_called_once_with()
             warning.assert_not_called()
         self.assertEqual(calls, [
             ("calendar-task-create", expected),
@@ -193,6 +197,7 @@ class CalendarMailSourceSmoke(unittest.TestCase):
                         callback({"task": stored} if stored else None,
                                  "Not found" if stored is None else None)
                 stub = SimpleNamespace(
+                    mail_day=Mock(), calendar_reminders=Mock(),
                     bridge=SimpleNamespace(call=call),
                     calendar_view=SimpleNamespace(
                         _show_item_details=lambda *args: opened.append(args)),
@@ -200,6 +205,8 @@ class CalendarMailSourceSmoke(unittest.TestCase):
                 )
                 with patch("desktop.enkyron.QMessageBox.warning") as warning:
                     EnkyronWindow.create_calendar_task(stub, expected)
+                    stub.mail_day.refresh.assert_called_once_with()
+                    stub.calendar_reminders.refresh.assert_called_once_with()
                     warning.assert_called_once()
                     self.assertIn("do not create a duplicate",
                                   warning.call_args.args[2])
@@ -214,12 +221,15 @@ class CalendarMailSourceSmoke(unittest.TestCase):
             calls.append(command)
             callback({"id": "99999999-aaaa-4bbb-8ccc-dddddddddddd"}, None)
         stub = SimpleNamespace(
+            mail_day=Mock(), calendar_reminders=Mock(),
             bridge=SimpleNamespace(call=call),
             calendar_view=SimpleNamespace(
                 _show_item_details=lambda *args: opened.append(args)),
             load_calendar=lambda: refreshed.append(True),
         )
         EnkyronWindow.create_calendar_task(stub, data)
+        stub.mail_day.refresh.assert_called_once_with()
+        stub.calendar_reminders.refresh.assert_called_once_with()
         self.assertEqual(calls, ["calendar-task-create"])
         self.assertEqual(len(refreshed), 1)
         self.assertEqual(opened, [])

@@ -1,7 +1,8 @@
 // Operator-reviewed, auditable association of historical prospect research.
-// Never auto-import, auto-convert contacts/clients, merge, or send email.
+// Never auto-import, promote clients, merge, or send email. Optional contact creation requires explicit review.
 import { randomUUID, createHash } from 'node:crypto';
-import { validateCompany } from './enkyron-crm.mjs';
+import { validateCompany, validateContact } from './enkyron-crm.mjs';
+import { queryCompanyCandidates, queryContactCandidates } from './enkyron-crm-duplicate-queries.mjs';
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 function workspace(actor){
   if(typeof actor!=='string'||!/^[A-Za-z0-9_.-]{1,80}$/.test(actor))
@@ -35,13 +36,32 @@ export function validateProspectLink(data){
   if(supplied && (!Object.hasOwn(data,'company_name') ||
      !Object.hasOwn(data,'website')))
     throw new Error('CRM reviewed company identity is incomplete');
+  const details=data.company_details;
+  if(details!==undefined && (data.mode!=='create' || !supplied ||
+     !details || typeof details!=='object' || Array.isArray(details) ||
+     Object.keys(details).some(k=>!['legal_name','sector','city','country'].includes(k))))
+    throw new Error('CRM invalid reviewed company details');
   const reviewed=supplied
-    ?validateCompany({name:data.company_name,website:data.website})
+    ?validateCompany({...details,name:data.company_name,website:data.website})
     :null;
+  let contact=null;
+  if(data.contact!==undefined && data.contact!==null){
+    if(typeof data.contact!=='object' || Array.isArray(data.contact) ||
+       Object.keys(data.contact).some(k=>!['full_name','job_title','email','phone'].includes(k)))
+      throw new Error('CRM invalid reviewed contact');
+    const {company_id,...fields}=validateContact({
+      ...data.contact,company_id:'00000000-0000-4000-8000-000000000000'
+    });
+    contact=fields;
+  }
   return {prospect_id,source_digest:data.source_digest,
     mode:data.mode,company_id:data.mode==='existing'?data.company_id:null,
     review_note:data.review_note.trim(),
-    company_name:reviewed?.name??null,website:reviewed?.website??null};
+    company_name:reviewed?.name??null,website:reviewed?.website??null,
+    company_details:reviewed?{
+      legal_name:reviewed.legal_name,sector:reviewed.sector,
+      city:reviewed.city,country:reviewed.country
+    }:null,contact};
 }
 export function sourceDigest(row){
   const keys=['id','company_name','website','buyer_name','buyer_role','buyer_email','source','updated_at'];
@@ -63,7 +83,7 @@ async function matches(executor,key,prospect){
   return (await executor.query(matchSql,[key,prospect.company_name,host(prospect.website)])).rows;
 }
 async function source(executor,id,lock=false){
-  const sql='SELECT id,company_name,website,buyer_name,buyer_role,buyer_email,source,updated_at '
+  const sql='SELECT id,company_name,website,buyer_name,buyer_role,buyer_email,source,updated_at,evidence_json '
      +'FROM sales_prospects WHERE id=$1'+(lock?' FOR SHARE':'');
   const record=(await executor.query(sql,[requireProspectId(id)])).rows[0];
   if(!record)throw new Error('CRM legacy prospect not found');
@@ -97,6 +117,9 @@ export async function associateProspect(pool,input,actor,options={}){
   try{
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(814720266)');
+    // Serialize against the canonical manual company/contact creation path too.
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+      [owner.key+':crm-manual-create']);
     const candidate=await source(client,req.prospect_id,true);
     if(sourceDigest(candidate)!==req.source_digest)
       throw new Error('CRM source changed since review; reopen candidate');
@@ -108,20 +131,23 @@ export async function associateProspect(pool,input,actor,options={}){
     let companyId=req.company_id,created=false;
     if(req.mode==='create'){
       const identity=validateCompany({
+        ...req.company_details,
         name:req.company_name??candidate.company_name,
         website:req.website??candidate.website??''
       });
       const reviewedCandidate={
         company_name:identity.name,website:identity.website
       };
-      if((await matches(client,owner.key,reviewedCandidate)).length)
+      if((await matches(client,owner.key,reviewedCandidate)).length ||
+         (await queryCompanyCandidates(client,identity,owner.key)).length)
         throw new Error('CRM possible duplicate; link reviewed existing company instead');
       companyId=uuid();
       await client.query(
         'INSERT INTO enkyron_crm_companies '
-        +'(id,workspace_key,name,website,relationship_state,source_type,owner_local) '
-        +"VALUES ($1,$2,$3,$4,'prospect','manual',$5)",
-        [companyId,owner.key,identity.name,identity.website||null,owner.actor]
+        +'(id,workspace_key,name,website,relationship_state,source_type,owner_local,legal_name,sector,city,country) '
+        +"VALUES ($1,$2,$3,$4,'prospect','manual',$5,$6,$7,$8,$9)",
+        [companyId,owner.key,identity.name,identity.website||null,owner.actor,
+          identity.legal_name||null,identity.sector||null,identity.city||null,identity.country||null]
       );
       await client.query(
         'INSERT INTO enkyron_crm_events '
@@ -138,6 +164,26 @@ export async function associateProspect(pool,input,actor,options={}){
       )).rows[0];
       if(!company)throw new Error('CRM company not found in local workspace');
     }
+    let contactId=null;
+    if(req.contact){
+      const contact=validateContact({...req.contact,company_id:companyId});
+      if((await queryContactCandidates(client,contact,owner.key)).length)
+        throw new Error('CRM possible duplicate contact; review the existing contact before linking');
+      contactId=uuid();
+      await client.query(
+        'INSERT INTO enkyron_crm_contacts '
+        +'(id,workspace_key,company_id,full_name,job_title,email,phone,owner_local) '
+        +'VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+        [contactId,owner.key,companyId,contact.full_name,contact.job_title||null,
+          contact.email||null,contact.phone||null,owner.actor]
+      );
+      await client.query(
+        'INSERT INTO enkyron_crm_events '
+        +'(id,workspace_key,resource_kind,resource_id,event_type,actor_local) '
+        +"VALUES ($1,$2,'contact',$3,'created',$4)",
+        [uuid(),owner.key,contactId,owner.actor]
+      );
+    }
     const linkId=uuid();
     await client.query(
       'INSERT INTO enkyron_crm_prospect_links '
@@ -153,7 +199,10 @@ export async function associateProspect(pool,input,actor,options={}){
     );
     await client.query('COMMIT');
     return {id:linkId,prospect_id:candidate.id,company_id:companyId,
-      company_created:created,message:'Source linked after explicit review; no contacts or clients created.'};
+      company_created:created,contact_id:contactId,
+      message:contactId
+        ?'Source linked and contact created after explicit review; no client status or email created.'
+        :'Source linked after explicit review; no contacts or clients created.'};
   }catch(error){
     await client.query('ROLLBACK').catch(()=>{});
     throw error;
