@@ -2832,7 +2832,7 @@ class MailInboxView(QWidget):
         view.addWidget(QLabel("Reading pane"))
         self.reading_position = QComboBox()
         self.reading_position.setAccessibleName("Reading pane position")
-        self.reading_position.addItems(["Right", "Bottom"])
+        self.reading_position.addItems(["Right", "Bottom", "Off"])
         self.reading_position.currentIndexChanged.connect(self._position_reader)
         view.addWidget(self.reading_position)
         self.show_initials = QCheckBox("Initials")
@@ -2936,9 +2936,12 @@ class MailInboxView(QWidget):
 
     def _position_reader(self, index):
         self._restore_panes()
-        self.list_title.setVisible(not index)
-        self.reading_split.setOrientation(Qt.Orientation.Vertical if index else Qt.Orientation.Horizontal)
-        self.reading_split.setSizes([220, 420] if index else [380, 700])
+        hidden = index == 2
+        self.list_title.setVisible(index != 1)
+        self.reader_stack.setVisible(not hidden or self._grouping)
+        self.reading_split.setOrientation(Qt.Orientation.Vertical if index == 1 else Qt.Orientation.Horizontal)
+        if not hidden:
+            self.reading_split.setSizes([220, 420] if index == 1 else [380, 700])
 
     def _conversation_layout(self, *_):
         self.hover_actions.hide()
@@ -3208,11 +3211,12 @@ class MailInboxView(QWidget):
         self.show_initials.toggled.connect(lambda v: prefs.setValue("initials", v))
         self.preview_lines.currentIndexChanged.connect(lambda i: prefs.setValue("previewLines", i))
         self.show_folders.setChecked(prefs.value("folders", True, type=bool))
-        self.reading_position.setCurrentIndex(int(prefs.value("bottom", False, type=bool)))
+        position = prefs.value("readerPosition", int(prefs.value("bottom", False, type=bool)), type=int)
+        self.reading_position.setCurrentIndex(max(0, min(2, position)))
         self.collapse.setChecked(prefs.value("collapsed", False, type=bool))
         self.zoom.setValue(prefs.value("zoom", 12, type=int))
         self.show_folders.toggled.connect(lambda v: prefs.setValue("folders", v))
-        self.reading_position.currentIndexChanged.connect(lambda i: prefs.setValue("bottom", bool(i)))
+        self.reading_position.currentIndexChanged.connect(lambda i: prefs.setValue("readerPosition", i))
         self.collapse.toggled.connect(lambda v: prefs.setValue("collapsed", v))
 
     def _account_preferences(self):
@@ -4664,6 +4668,7 @@ class MailInboxView(QWidget):
             return
         self.hover_actions.hide()
         self._grouping = active
+        self.reader_stack.setVisible(active or self.reading_position.currentIndex() != 2)
         self.list_layout.setEnabled(not active)
         self.filters.setEnabled(not active)
         self.filter_button.setEnabled(not active)
@@ -5381,6 +5386,7 @@ class MailInboxView(QWidget):
     def _expand_reader(self):
         if self.expand_action.isChecked() and self._reader_selection() is not None:
             self._split_sizes = self.splitter.sizes()
+            self.reader_stack.show()
             self.folder_pane.hide()
             self.list_pane.hide()
             self.expand_action.setText("Back to list")
@@ -5393,6 +5399,7 @@ class MailInboxView(QWidget):
             return
         self.folder_pane.setVisible(self.show_folders.isChecked())
         self.list_pane.show()
+        self.reader_stack.setVisible(self.reading_position.currentIndex() != 2 or self._grouping)
         self.splitter.setSizes(self._split_sizes)
         del self._split_sizes
         self.expand_action.setChecked(False)
