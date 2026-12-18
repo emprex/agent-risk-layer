@@ -4606,7 +4606,7 @@ class MailInboxView(QWidget):
             if isinstance(entry, dict) and entry.get("key") == "sent":
                 visible.insert(i + 1, {"key": "scheduled", "name": "Scheduled"})
                 break
-        for folder in sorted(visible, key=lambda f: not isinstance(f, dict) or f.get("key") not in favorites):
+        for folder in sorted(visible, key=lambda f: (favorites.index(f.get("key")) if isinstance(f, dict) and f.get("key") in favorites else len(favorites))):
             if not isinstance(folder, dict):
                 continue
             key = folder.get("key")
@@ -4651,14 +4651,40 @@ class MailInboxView(QWidget):
             if selected == clear:
                 self.localTrashClearRequested.emit()
             return
-        if not folder or folder.get("system") is not False:
+        if not folder:
             return
         menu = QMenu(self)
-        rename = menu.addAction("Rename folder…")
-        delete = menu.addAction("Delete empty folder…")
+        favorites = self._favorites()
+        actions = {}
+        if key in favorites:
+            index = favorites.index(key)
+            for delta, title in ((-1, "Move favorite up"), (1, "Move favorite down")):
+                action = menu.addAction(title)
+                action.setEnabled(0 <= index + delta < len(favorites))
+                actions[action] = delta
+        rename = delete = None
+        if folder.get("system") is False:
+            rename = menu.addAction("Rename folder…")
+            delete = menu.addAction("Delete empty folder…")
+        if menu.isEmpty():
+            return
         selected = menu.exec(self.folder_tree.viewport().mapToGlobal(pos))
-        if selected in (rename, delete):
+        if selected in actions:
+            self._reorder_favorite(key, actions[selected])
+        elif selected is not None and selected in (rename, delete):
             self._edit_folder(key, delete=selected == delete)
+
+    def _reorder_favorite(self, key, delta):
+        keys = self._favorites()
+        if key not in keys or delta not in (-1, 1):
+            return
+        index = keys.index(key)
+        target = index + delta
+        if not 0 <= target < len(keys):
+            return
+        keys[index], keys[target] = keys[target], keys[index]
+        self.preferences.setValue(self._account_preferences() + "favorites", keys)
+        self._local_folder_rows(self.local_folders)
 
     def _edit_folder(self, key, delete=False):
         folder = next((f for f in self.local_folders if isinstance(f, dict)
