@@ -2866,6 +2866,9 @@ class MailInboxView(QWidget):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
             view.addWidget(button)
             self.view_toggles.append(button)
+        self.newest_messages_first = QCheckBox("Newest message first")
+        self.newest_messages_first.setToolTip("Apply to the next opened conversation")
+        view.addWidget(self.newest_messages_first)
         self.show_deferred = QCheckBox("Show deferred")
         self.show_deferred.toggled.connect(lambda _: self._filter(self.search.text()))
         view.addWidget(self.show_deferred)
@@ -2974,6 +2977,8 @@ class MailInboxView(QWidget):
         self.by_date.setChecked(False)
         self.compact_list.setChecked(False)
         self.show_initials.setChecked(True)
+        self.newest_messages_first.setChecked(False)
+        self.show_deferred.setChecked(False)
         self.preview_lines.setCurrentIndex(1)
         self.reading_position.setCurrentIndex(0)
         self._position_reader(0)
@@ -3221,6 +3226,8 @@ class MailInboxView(QWidget):
         self._deferred_timer.setInterval(30000)
         self._deferred_timer.timeout.connect(self._refresh_deferred)
         self._deferred_timer.start()
+        self.newest_messages_first.setChecked(prefs.value("newestMessagesFirst", False, type=bool))
+        self.newest_messages_first.toggled.connect(lambda v: prefs.setValue("newestMessagesFirst", v))
         self.by_date.setChecked(prefs.value("groupByDate", False, type=bool))
         self.compact_list.setChecked(prefs.value("compactList", False, type=bool))
         self.by_date.toggled.connect(lambda v: prefs.setValue("groupByDate", v))
@@ -6877,6 +6884,8 @@ class MailInboxView(QWidget):
         if (self.connection_state != "connected" or mailbox != self.current_thread_mailbox
                 or thread_id != self.current_thread_id or not isinstance(messages, list)):
             return False
+        if self.newest_messages_first.isChecked():
+            messages = sorted(messages[:50], key=lambda m: str(m.get("created_at") or "") if isinstance(m, dict) else "", reverse=True)
         record = self._reader_record() or {}
         self.provider_spam_warning.setVisible(
             record.get("provider_folder") == "spam" and record.get("folder_key") == "inbox")
