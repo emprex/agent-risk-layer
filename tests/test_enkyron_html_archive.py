@@ -1014,6 +1014,47 @@ class ArchivedReader(unittest.TestCase):
         self.assertFalse(panel.timer.isActive())
         self.assertEqual(panel.tasks.count(), 0)
 
+    def test_ribbon_categories_are_bound_to_the_open_conversation(self):
+        view, rows = self._hover_view()
+        key = '12345678-1234-4321-8000-123456789aaa'
+        view.set_local_labels([dict(id=key, name='Research & sales')])
+        emitted = []
+        view.localAssignLabelRequested.connect(lambda *args: emitted.append(args))
+        menu = view.categorize.menu()
+        self.assertFalse(view.categorize.isEnabled())
+        for i, row in enumerate(rows):
+            view.thread_list.setCurrentRow(i)
+            view.show_messages(row['mailbox'], row['id'], [dict(row, text='Review')])
+            if i:
+                menu.actions()[0].trigger()
+                self.assertEqual(len(emitted), 1)
+            self.assertTrue(view.categorize.isEnabled())
+            menu.aboutToShow.emit()
+            menu.actions()[0].trigger()
+            self.assertEqual(emitted[-1], (row['mailbox'], row['id'], key, True))
+        self.assertEqual(len(emitted), 2)
+
+    def test_ribbon_view_uses_layout_settings_and_respects_batch_selection(self):
+        view, rows = self._hover_view()
+        view.ribbon_tabs.setCurrentIndex(3)
+        view._reset_layout()
+        for width in (1050, 1370):
+            view.resize(width, 700)
+            self.app.processEvents()
+            for button, setting in zip(view.view_toggles, (view.compact_list, view.by_date)):
+                self.assertTrue(button.isVisible())
+                self.assertLessEqual(button.geometry().right(), button.parentWidget().width())
+                button.click()
+                self.assertTrue(setting.isChecked())
+                setting.trigger()
+                self.assertFalse(button.isChecked())
+        view._batch_mode(True)
+        self.assertTrue(view._grouping)
+        self.assertFalse(view.categorize.isEnabled())
+        self.assertTrue(all(not button.isEnabled() for button in view.view_toggles))
+        view._batch_mode(False)
+        self.assertTrue(all(button.isEnabled() for button in view.view_toggles))
+
     def test_ribbon_layout_zoom_and_unsent_reply(self):
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QTest

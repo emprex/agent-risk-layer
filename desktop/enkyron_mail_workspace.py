@@ -2046,6 +2046,8 @@ class MailInboxView(QWidget):
             "QPushButton, QToolButton {background:white; color:#183a4d; border:1px solid #d4e0e6;"
             "border-radius:5px; padding:5px 8px;}"
             "QPushButton:hover,QToolButton:hover {background:#def0f3;}"
+            "QToolButton:checked {background:#d4edef;color:#105663;border-color:#62a5ad;}"
+            "QToolButton:focus,QPushButton:focus {border-color:#146b7b;}"
             "QPushButton:disabled,QToolButton:disabled {background:#f7f9fa; color:#738493;}"
             "QPushButton#enkyronMailCompose {background:#146b7b;color:white;font-weight:bold;}"
             "QPushButton#enkyronMailCompose:hover {background:#105663;}")
@@ -2357,6 +2359,22 @@ class MailInboxView(QWidget):
         self.trash_action = tool("Trash", "Move to local Trash",
                                  lambda: self._reader_move("trash"))
         self.move_action = tool("Move", "Move to folder", self._choose_destination)
+        self.categorize = QToolButton()
+        self.categorize.setText("Categorize")
+        self.categorize.setToolTip("Apply or remove a category on the selected conversation")
+        self.categorize.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.categorize.setStyleSheet("QToolButton {padding-right:16px;}"
+                                     "QToolButton::menu-indicator {subcontrol-position:right center;right:3px;}")
+        self.categorize.setMenu(QMenu(self.categorize))
+        self.categorize.menu().aboutToShow.connect(self._ribbon_categories)
+        tools.addWidget(self.categorize)
+        filing_icons = ((self.read_action, "unread"), (self.archive_action, "archive"),
+                              (self.spam_action, "spam"), (self.trash_action, "trash"),
+                              (self.move_action, "folder"), (self.categorize, "categories"))
+        for button, key in filing_icons:
+            button.setIcon(_folder_icon(key))
+            button.setIconSize(QSize(16, 16))
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.more_action = tool("More…", "Move, label, flag or change read status",
                                 self._reader_more)
         tools.addStretch()
@@ -2759,6 +2777,14 @@ class MailInboxView(QWidget):
         self.preview_lines.currentIndexChanged.connect(self._conversation_layout)
         view.addWidget(QLabel("Preview"))
         view.addWidget(self.preview_lines)
+        # Reuse the list actions so both menus, saved settings and Reset agree.
+        self.view_toggles = []
+        for setting in (self.compact_list, self.by_date):
+            button = QToolButton()
+            button.setDefaultAction(setting)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+            view.addWidget(button)
+            self.view_toggles.append(button)
         action(view, "Reset layout", self._reset_layout)
         view.addStretch()
         self.ribbon_tabs.currentChanged.connect(self._ribbon_page)
@@ -4248,6 +4274,18 @@ class MailInboxView(QWidget):
         self._category_menu(menu.addMenu("Categories"), (mailbox, thread_id), entry)
         menu.exec(self.thread_list.mapToGlobal(pos))
 
+    def _ribbon_categories(self):
+        menu = self.categorize.menu()
+        menu.clear()
+        record = self._reader_record()
+        if record is None or self._grouping:
+            return
+        ref = (self.current_thread_mailbox, self.current_thread_id)
+        self._category_menu(menu, ref, record, lambda: (
+            not self._grouping and self.categorize.isEnabled()
+            and ref == (self.current_thread_mailbox, self.current_thread_id)
+            and self._reader_record() is record))
+
     def _category_menu(self, labels, ref, record, valid=lambda: True):
         for entry in self.local_labels:
             ident = entry.get("id")
@@ -4354,6 +4392,9 @@ class MailInboxView(QWidget):
         self.hover_actions.hide()
         self._grouping = active
         self.list_layout.setEnabled(not active)
+        for button in self.view_toggles:
+            button.setEnabled(not active)
+        self.categorize.setEnabled(not active)
         self.selection_count.clear()
         if active:
             self._selected(None, self.thread_list.currentItem())
@@ -4393,6 +4434,7 @@ class MailInboxView(QWidget):
         self.archive_action.setEnabled(sources != {"archive"})
         self.trash_action.setEnabled(sources != {"trash"})
         self._spam_target = "inbox" if sources == {"spam"} else "spam"
+        self.spam_action.setIcon(_folder_icon(self._spam_target))
         self.spam_action.setText("Not spam" if self._spam_target == "inbox" else "Spam")
         self.spam_action.setToolTip("Move selection to local " + self._spam_target.title())
         self.spam_action.setAccessibleName(self.spam_action.toolTip())
@@ -5094,6 +5136,8 @@ class MailInboxView(QWidget):
         self.archive_action.show()
         self.trash_action.show()
         self._spam_target = "spam"
+        self.spam_action.setIcon(_folder_icon("spam"))
+        self.read_action.setIcon(_folder_icon("unread"))
         self.spam_action.setText("Spam")
 
     def _mail_shortcut(self, target):
@@ -6113,7 +6157,9 @@ class MailInboxView(QWidget):
         self._fit_reader_tools()
 
     def _fit_reader_tools(self):
-        needed = self.primary_tools.sizeHint().width() + self.filing_tools.sizeHint().width() + 64
+        margins = self.command_rows.contentsMargins()
+        needed = (self.primary_tools.sizeHint().width() + self.filing_tools.sizeHint().width()
+                  + margins.left() + margins.right() + self.command_rows.spacing() + 12)
         self.command_rows.setDirection(QHBoxLayout.Direction.TopToBottom if self.width() < needed
                                        else QHBoxLayout.Direction.LeftToRight)
 
@@ -6168,6 +6214,7 @@ class MailInboxView(QWidget):
         record = self._reader_record()
         if record is None:
             return
+        self.read_action.setIcon(_folder_icon("read" if record.get("unread") else "unread"))
         self.flag_action.setText("★" if record.get("flagged") else "☆")
         self.flag_action.setToolTip("Remove star" if record.get("flagged") else "Star conversation")
         self.flag_action.setAccessibleName(self.flag_action.toolTip())
@@ -6357,6 +6404,7 @@ class MailInboxView(QWidget):
         self.archive_action.setVisible(folder != "archive")
         self.trash_action.setVisible(folder != "trash")
         self._spam_target = "inbox" if folder in ("spam", "trash", "archive") else "spam"
+        self.spam_action.setIcon(_folder_icon(self._spam_target))
         self.spam_action.setText("Not spam" if folder == "spam" else
                                  "Move to Inbox" if self._spam_target == "inbox" else "Spam")
         hint = "Move to local Inbox" if self._spam_target == "inbox" else "Move to local Spam"
