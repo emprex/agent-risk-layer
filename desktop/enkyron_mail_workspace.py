@@ -2457,6 +2457,10 @@ class MailInboxView(QWidget):
         self.open_action = tool("Open", "Open in a separate window",
                                 lambda: self._open_current_thread(self._reader_selection()))
         self.find_action = tool("Find", "Find text in this conversation", self._reader_find)
+        self.previous_message = tool("Previous", "Select previous visible conversation",
+                                     lambda: self._step_conversation(-1))
+        self.next_message = tool("Next", "Select next visible conversation",
+                                 lambda: self._step_conversation(1))
         self._reader_size = 12
         self.smaller = tool("A−", "Decrease message text size", lambda: self._reader_zoom(-1))
         self.larger = tool("A+", "Increase message text size", lambda: self._reader_zoom(1))
@@ -5698,6 +5702,28 @@ class MailInboxView(QWidget):
         self.body.setPlainText("Loading conversation…")
         self.reader_stack.setCurrentIndex(1)
         self.threadRequested.emit(source, thread_id)
+
+    def _step_conversation(self, direction):
+        if (direction not in (-1, 1) or self._grouping
+                or self.connection_state != "connected"
+                or not self.reply_editor.isHidden()):
+            return
+        current = self.thread_list.currentItem()
+        if current is None:
+            return
+        index = self.thread_list.row(current) + direction
+        while 0 <= index < self.thread_list.count():
+            candidate = self.thread_list.item(index)
+            ref = candidate.data(Qt.ItemDataRole.UserRole)
+            if (not candidate.isHidden()
+                    and candidate.flags() & Qt.ItemFlag.ItemIsSelectable
+                    and isinstance(ref, tuple) and len(ref) == 2
+                    and (ref[0] in self._mailboxes
+                         or ref[0] in ("local-sent", "local-drafts", "filed-record"))):
+                self.thread_list.setCurrentItem(candidate)
+                self.thread_list.scrollToItem(candidate)
+                return
+            index += direction
 
     def _open_current_thread(self, current):
         if self._grouping:
