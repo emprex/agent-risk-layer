@@ -5864,6 +5864,12 @@ class EnkyronWindow(QMainWindow):
         if not inbox.reply_body.complete():
             QMessageBox.warning(self, "Reply", "Check missing images or reduce formatting (4 images, 300 styles).")
             return
+        if not self._confirm_mail_advisories(
+                inbox.reply_body.toPlainText(),
+                {"to_recipients": [ctx["recipient"]],
+                 "cc_recipients": [v for v in re.split(r"[,;]", inbox.reply_cc.text()) if v.strip()]},
+                getattr(getattr(inbox, "m05_reply_file_label", None), "review_files", [])):
+            return
         if (getattr(getattr(inbox, "m05_reply_file_label", None), "review_files", None)
                 or inbox.reply_body.runs() or inbox.reply_all_toggle.isChecked()
                 or inbox.reply_cc.text().strip()
@@ -21804,6 +21810,21 @@ class EnkyronWindow(QMainWindow):
             return stamp
         return None
 
+    def _confirm_mail_advisories(self, body, groups, files):
+        if __package__:
+            from .enkyron_mail_send_review import review_warnings
+        else:
+            from enkyron_mail_send_review import review_warnings
+        warnings = review_warnings(body, groups, len(files or []))
+        if not warnings:
+            return True
+        return QMessageBox.question(
+            self, "Review before sending",
+            "\n\n".join(warnings) + "\n\nContinue to send review?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes
+
     def request_mail_send(self, *, scheduled_at=None):
         """Human-approved send of the exact saved draft revision."""
         dialog = self.crm_draft_dialog
@@ -21824,6 +21845,9 @@ class EnkyronWindow(QMainWindow):
             QMessageBox.warning(
                 dialog, "Invalid recipient list", str(error)
             )
+            return
+        if not self._confirm_mail_advisories(self.crm_mail_body.toPlainText(), groups,
+                getattr(dialog.m05_files_label, "review_files", [])):
             return
         if scheduled_at or self._m03_professional_editor(groups) or self.crm_mail_body.runs():
             if ctx.get("m03_reply_copy_only"):
