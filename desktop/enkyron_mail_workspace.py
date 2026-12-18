@@ -2467,6 +2467,8 @@ class MailInboxView(QWidget):
                                      lambda: self._step_conversation(-1))
         self.next_message = tool("Next", "Select next visible conversation",
                                  lambda: self._step_conversation(1))
+        self.next_unread = tool("Next unread", "Select next unread visible conversation",
+                                lambda: self._step_conversation(1, unread_only=True))
         self._reader_size = 12
         self.smaller = tool("A−", "Decrease message text size", lambda: self._reader_zoom(-1))
         self.larger = tool("A+", "Increase message text size", lambda: self._reader_zoom(1))
@@ -5709,7 +5711,7 @@ class MailInboxView(QWidget):
         self.reader_stack.setCurrentIndex(1)
         self.threadRequested.emit(source, thread_id)
 
-    def _step_conversation(self, direction):
+    def _step_conversation(self, direction, unread_only=False):
         if (direction not in (-1, 1) or self._grouping
                 or self.connection_state != "connected"
                 or not self.reply_editor.isHidden()):
@@ -5726,10 +5728,21 @@ class MailInboxView(QWidget):
                     and isinstance(ref, tuple) and len(ref) == 2
                     and (ref[0] in self._mailboxes
                          or ref[0] in ("local-sent", "local-drafts", "filed-record"))):
+                if unread_only:
+                    row = candidate.data(Qt.ItemDataRole.UserRole + 2)
+                    record = self.items[row] if isinstance(row, int) and 0 <= row < len(self.items) else None
+                    if (not isinstance(record, dict) or ref[0] not in self._mailboxes
+                            or str(record.get("id") or "") != ref[1]
+                            or record.get("mailbox", ref[0]) != ref[0]
+                            or record.get("unread") is not True):
+                        index += direction
+                        continue
                 self.thread_list.setCurrentItem(candidate)
                 self.thread_list.scrollToItem(candidate)
                 return
             index += direction
+        if unread_only:
+            QMessageBox.information(self, "Next unread", "No further unread conversation in the current view.")
 
     def _open_current_thread(self, current):
         if self._grouping:
