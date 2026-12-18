@@ -20484,7 +20484,31 @@ class EnkyronWindow(QMainWindow):
         )
         files_toolbar=QHBoxLayout()
 
-        files_add=QPushButton("Attach files…")
+        class AttachmentDropButton(QPushButton):
+            def dragEnterEvent(button, event):
+                urls = event.mimeData().urls()
+                if button.isEnabled() and urls and all(url.isLocalFile() for url in urls):
+                    event.acceptProposedAction()
+                else:
+                    event.ignore()
+
+            def dropEvent(button, event):
+                urls = event.mimeData().urls()
+                if not button.isEnabled() or not urls or not all(url.isLocalFile() for url in urls):
+                    event.ignore()
+                    return
+                try:
+                    add_outgoing(dialog.m05_files_key, [url.toLocalFile() for url in urls])
+                    self._m05_outgoing_show(dialog.m05_files_key, dialog.m05_files_label)
+                except Exception as error:
+                    QMessageBox.warning(dialog, "Attachment not added", str(error)[:200])
+                    event.ignore()
+                    return
+                event.acceptProposedAction()
+
+        files_add=AttachmentDropButton("Attach files…")
+        files_add.setAcceptDrops(not read_only)
+        files_add.setToolTip("Choose files or drop local files here")
         files_add.setVisible(not read_only)
         files_toolbar.addWidget(files_add)
 
