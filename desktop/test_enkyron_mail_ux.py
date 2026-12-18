@@ -34,13 +34,11 @@ class MailUXTests(unittest.TestCase):
         self.view.set_local_folders([
             {"key":"inbox","name":"Inbox","system":True,"unread_count":2},
             {"key":"sent","name":"Sent","system":True,"unread_count":0},
-            {"key":"user_mission","name":"Mission inquiries",
-             "system":False,"unread_count":1},
+            {"key":"user_mission","name":"Mission inquiries","system":False,"unread_count":1},
         ])
-        labels={self.view.folder_tree.topLevelItem(i).data(
-            0,Qt.ItemDataRole.UserRole):
-            self.view.folder_tree.topLevelItem(i).text(0)
-            for i in range(self.view.folder_tree.topLevelItemCount())}
+        labels={self.view.folder_tree.topLevelItem(i).data(0,Qt.ItemDataRole.UserRole):
+                self.view.folder_tree.topLevelItem(i).text(0)
+                for i in range(self.view.folder_tree.topLevelItemCount())}
         self.assertEqual(labels["inbox"],"Inbox  (2)")
         self.assertEqual(labels["sent"],"Sent")
         self.assertEqual(labels["user_mission"],"Mission inquiries  (1)")
@@ -58,18 +56,26 @@ class MailUXTests(unittest.TestCase):
     def test_drag_inbox_thread_to_user_folder_uses_existing_move_signal(self):
         self.view.set_local_folders([
             {"key":"inbox","name":"Inbox","system":True,"unread_count":1},
-            {"key":"user_mission","name":"Mission inquiries",
-             "system":False,"unread_count":0},
+            {"key":"user_mission","name":"Mission inquiries","system":False,"unread_count":0},
         ])
         self.assertTrue(self.view.show_threads("all",[{
             "mailbox":"support","id":THREAD,"subject":"Invitation",
             "folder_key":"inbox","unread":True,
             "last_message_at":"2026-11-17T07:41:00Z"}]))
-        item=self.view.thread_list.item(0)
+        # Date-group headers are display rows, not conversations. Select the
+        # exact envelope rather than assuming the first displayed row is mail.
+        rows=[self.view.thread_list.item(i) for i in range(self.view.thread_list.count())]
+        messages=[item for item in rows if item.data(Qt.ItemDataRole.UserRole)==("support",THREAD)]
+        self.assertEqual(len(messages),1)
+        item=messages[0]
+        for other in rows:
+            if other is not item:
+                self.assertFalse(self.view.thread_list.mimeData([other]).hasFormat(
+                    "application/x-enkyron-local-mail-thread"))
         preview=self.view.thread_list.compact_drag_preview(item)
         self.assertEqual((preview.width(),preview.height()),(206,46))
-        # No dependency on pre-show QListWidget geometry in offscreen Qt.
         mime=self.view.thread_list.mimeData([item])
+        self.assertTrue(mime.hasFormat("application/x-enkyron-local-mail-thread"))
         folder=self.view.folder_tree.topLevelItem(1)
         self.view.resize(900,600)
         self.view.show()
@@ -78,27 +84,23 @@ class MailUXTests(unittest.TestCase):
         self.assertGreater(rect.width(),0)
         self.assertGreaterEqual(rect.height(),30)
         at=rect.center()
-        self.assertEqual(self.view.folder_tree._drop_target(mime,at),
-                         ("support",THREAD,"user_mission"))
+        self.assertEqual(self.view.folder_tree._drop_target(mime,at),("support",THREAD,"user_mission"))
         self.view.folder_tree._highlight_folder(folder)
         self.assertIs(self.view.folder_tree._hover_folder,folder)
         self.view.folder_tree._highlight_folder(None)
         self.assertIsNone(self.view.folder_tree._hover_folder)
         dropped=[]
-        self.view.localMoveRequested.connect(
-            lambda *args: dropped.append(args))
-        event=QDropEvent(QPointF(at),
-                         Qt.DropAction.MoveAction,mime,
-                         Qt.MouseButton.LeftButton,
-                         Qt.KeyboardModifier.NoModifier)
+        self.view.localMoveRequested.connect(lambda *args: dropped.append(args))
+        event=QDropEvent(QPointF(at),Qt.DropAction.MoveAction,mime,
+                         Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier)
         self.view.folder_tree.dropEvent(event)
         self.assertEqual(dropped,[("support",THREAD,"user_mission")])
-        self.assertEqual(self.view.folder_tree._drop_target(
-            mime,self.view.folder_tree.visualItemRect(
-                self.view.folder_tree.topLevelItem(0)).center()),None)
-        self.assertEqual(self.view.thread_list.count(),1)
-        self.assertEqual(self.view.thread_list.item(0).data(
-            Qt.ItemDataRole.UserRole),("support",THREAD))
+        self.assertEqual(self.view.folder_tree._drop_target(mime,
+            self.view.folder_tree.visualItemRect(self.view.folder_tree.topLevelItem(0)).center()),None)
+        remaining=[self.view.thread_list.item(i).data(Qt.ItemDataRole.UserRole)
+                   for i in range(self.view.thread_list.count())]
+        self.assertEqual(remaining.count(("support",THREAD)),1)
+        self.assertEqual(self.view.thread_list.count(),len(rows))
 
     def test_loaded_inbox_never_claims_empty(self):
         self.assertTrue(self.view.show_threads("all", [{
@@ -106,15 +108,11 @@ class MailUXTests(unittest.TestCase):
             "subject": "Security discussion", "folder_key": "inbox"
         }]))
         self.assertEqual(self.view.thread_list.count(), 1)
-        self.assertEqual(
-            self.view.reader_empty_text.text(),
-            "Select a conversation to read it")
+        self.assertEqual(self.view.reader_empty_text.text(),"Select a conversation to read it")
         self.view.search.setText("no-match-xyz")
         self.assertIn("No matching", self.view.reader_empty_text.text())
         self.view.search.clear()
-        self.assertEqual(
-            self.view.reader_empty_text.text(),
-            "Select a conversation to read it")
+        self.assertEqual(self.view.reader_empty_text.text(),"Select a conversation to read it")
 
     def test_non_mail_items_cannot_be_dragged(self):
         self.view.show_local_records("sent",[],False)

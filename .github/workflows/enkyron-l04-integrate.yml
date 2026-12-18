@@ -4,6 +4,7 @@ on:
     branches: ['fix/enkyron-guided-assessment-627-20261208']
     paths:
       - 'desktop/enkyron*mail*'
+      - 'desktop/test_enkyron_mail*.py'
       - 'tests/*enkyron*mail*'
       - 'scripts/enkyron-l04-apply-reviewed-patch.py'
       - '.github/workflows/enkyron-l04-integrate.yml'
@@ -42,7 +43,7 @@ jobs:
       - name: Shared composer, draft restoration and existing regressions
         run: |
           "$RUNNER_TEMP/enkyron-l04-venv/bin/python" -m py_compile desktop/enkyron_mail_workspace.py desktop/enkyron_mail_document.py desktop/enkyron_mail_format.py
-          "$RUNNER_TEMP/enkyron-l04-venv/bin/python" -m unittest discover -s tests -p 'qt_enkyron_mail_structured.py' -v
+          "$RUNNER_TEMP/enkyron-l04-venv/bin/python" -m unittest discover -s tests -p 'qt_enkyron_mail_*.py' -v
           "$RUNNER_TEMP/enkyron-l04-venv/bin/python" -m unittest desktop.test_enkyron_mail_html desktop.test_enkyron_mail_ux -v
           git diff --check
           sha256sum desktop/enkyron_mail_workspace.py

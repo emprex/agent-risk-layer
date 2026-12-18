@@ -93,6 +93,9 @@ for name in ('_range', '_replace'):
                   'text = self.editor.document().toPlainText()')
 change_method('SignatureButton', '_replace', '            start = end = len(before.rstrip())',
     '            start = end = len(before.rstrip())\n            probe = self.editor.textCursor()\n            probe.setPosition(len(text[:start].encode("utf-16-le")) // 2)\n            if probe.currentTable() is not None:\n                edge = probe.currentTable().lastPosition() + 1\n                start = end = len(text.encode("utf-16-le")[:edge * 2].decode("utf-16-le"))')
+change_method('SignatureButton', '_insert_saved',
+    'self.editor.toPlainText()[:bounds[1]]',
+    'self.editor.document().toPlainText()[:bounds[1]]')
 ast.parse(source)
 compile(source, str(PATH), 'exec')
 PATH.write_text(source, encoding='utf-8')

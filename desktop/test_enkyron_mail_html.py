@@ -32,13 +32,14 @@ class InertHTMLMailTests(unittest.TestCase):
         self.assertIn("Dear Guillaume", cards)
         self.assertIn("Nepal-Europe", cards)
         self.assertIn("investment seminar", cards)
-        self.assertIn("[Image blocked: Conference banner]", cards)
+        # The reader now keeps alt text, rather than repeating an image warning
+        # inside every message. Resource and active-markup checks remain strict.
+        self.assertIn("<em>Conference banner</em>", cards)
         self.assertNotIn("tracker.invalid", cards)
         self.assertNotIn("<img", cards)
         self.assertNotIn("<style", cards)
         self.assertNotIn("<script", cards)
         self.assertNotIn(">None<", cards)
-        # Check what the actual Qt reader displays, not only the generated HTML.
         app = QApplication.instance() or QApplication([])
         reader = QTextBrowser()
         try:
@@ -48,6 +49,7 @@ class InertHTMLMailTests(unittest.TestCase):
             visible = reader.toPlainText()
             self.assertIn("Dear Guillaume", visible)
             self.assertIn("investment seminar", visible)
+            self.assertIn("Conference banner", visible)
             self.assertNotIn("None", visible)
         finally:
             reader.close()
@@ -71,16 +73,16 @@ class InertHTMLMailTests(unittest.TestCase):
         self.assertIn("Bad link", safe)
         self.assertIn("Register", safe)
         self.assertIn("https://example.org/register", safe)
-        self.assertIn("[Image blocked: Event flyer]", safe)
+        self.assertIn("<em>Event flyer</em>", safe)
 
     def test_images_are_blocked_until_explicit_opt_in(self):
         source = '<p>Hello <img src="https://images.example.invalid/pixel" alt="Tracking pixel"></p>'
         blocked = safe_mail_html(source)
-        self.assertIn("[Image blocked: Tracking pixel]", blocked)
+        self.assertIn("<em>Tracking pixel</em>", blocked)
         self.assertNotIn("<img", blocked)
+        self.assertNotIn("images.example.invalid", blocked)
         permitted = safe_mail_html(source, allow_remote_images=True)
-        self.assertIn('<img src="https://images.example.invalid/pixel" alt="Tracking pixel">',
-                      permitted)
+        self.assertIn('<img src="https://images.example.invalid/pixel" alt="Tracking pixel">', permitted)
         app = QApplication.instance() or QApplication([])
         browser = InlineMailBrowser()
         try:
@@ -110,7 +112,8 @@ class InertHTMLMailTests(unittest.TestCase):
             "html_preview_truncated": True,
         }])
         self.assertIn("Hello", cards)
-        self.assertIn("HTML preview only", cards)
+        self.assertIn("Partial message", cards)
+        self.assertIn("Read full text to check the archive", cards)
         self.assertNotIn("https://t.invalid", cards)
         self.assertNotIn("<img", cards)
 
