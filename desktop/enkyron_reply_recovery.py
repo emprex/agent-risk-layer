@@ -104,6 +104,12 @@ class ReplyRecovery:
     def restore(self, data):
         v = self.view
         body = v.reply_body
+        if self.threaded:
+            key = data["key"]
+            if not re.fullmatch(r"new-[a-f0-9]{32}", key) or verified_outgoing(key)[0] != data["files"]:
+                raise ValueError("Attachment recovery mismatch")
+            if not isinstance(data["cc"], str) or not isinstance(data["bcc"], str) or type(data["all"]) is not bool:
+                raise ValueError("Invalid recovered recipients")
         body.pictures.clear()
         body.setPlainText(data["text"])
         body.setUndoRedoEnabled(False)
@@ -115,9 +121,6 @@ class ReplyRecovery:
             body.setUndoRedoEnabled(True)
         v.reply_signature.block = data["signature"]
         if self.threaded:
-            key = data["key"]
-            if not re.fullmatch(r"new-[a-f0-9]{32}", key) or verified_outgoing(key)[0] != data["files"]:
-                raise ValueError
             self.window._m05_reply_file_key = key
             self.window._m05_outgoing_show(key, v.m05_reply_file_label)
             v.reply_cc.setText(data["cc"])
@@ -147,9 +150,11 @@ class ReplyRecovery:
                 return True
             if not v.reply_body.complete():
                 raise ValueError
-            data = dict(text=v.reply_body.toPlainText().strip(), runs=v.reply_body.runs(),
+            data = dict(text=v.reply_body.toPlainText(), runs=v.reply_body.runs(),
                         signature=v.reply_signature.block)
             if self.threaded:
+                if verified_outgoing(self.window._m05_reply_file_key)[0] != v.m05_reply_file_label.review_files:
+                    raise ValueError("Attachment recovery mismatch")
                 data.update(key=self.window._m05_reply_file_key,
                             files=v.m05_reply_file_label.review_files,
                             cc=v.reply_cc.text(), bcc=v.reply_bcc.text(),
