@@ -52,3 +52,17 @@ class TemplateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AdvancedSendTests(__import__("unittest").TestCase):
+    def test_followup_payload_limits(self):
+        from desktop.enkyron_mail_send_review import quick_followup_supported
+        self.assertTrue(quick_followup_supported([], "", "", []))
+        for args in [([1], "", "", []), ([], "a@example.org", "", []),
+                     ([], "", "b@example.org", []), ([], "", "", ["file"])]:
+            self.assertFalse(quick_followup_supported(*args))
+
+    def test_authoritative_recipient_expansion(self):
+        from desktop.enkyron_mail_send_review import reviewed_recipient_warnings
+        self.assertEqual(len(reviewed_recipient_warnings({"to": ["a"] * 6, "cc": ["b"] * 4})), 1)
+        self.assertEqual(reviewed_recipient_warnings({"to": ["a"], "bcc": ["b"] * 20}), [])
