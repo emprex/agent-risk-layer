@@ -2457,6 +2457,8 @@ class MailInboxView(QWidget):
         self.open_action = tool("Open", "Open in a separate window",
                                 lambda: self._open_current_thread(self._reader_selection()))
         self.find_action = tool("Find", "Find text in this conversation", self._reader_find)
+        self.message_details = tool("Details", "Inspect available message metadata or export EML",
+                                    self._message_details)
         self.print_action = tool("Print", "Print a plain-text copy of the conversation",
                                  lambda: self._print_conversation(False))
         self.pdf_action = tool("PDF", "Export a plain-text copy of the conversation",
@@ -6597,6 +6599,75 @@ class MailInboxView(QWidget):
         if row is not None:
             point = self.more_action.mapToGlobal(self.more_action.rect().bottomLeft())
             self._local_context_menu(row, self.thread_list.mapFromGlobal(point))
+
+    def _message_details(self):
+        if (self._reader_selection() is None or self._grouping
+                or not self.reply_editor.isHidden()):
+            return
+        from PySide6.QtWidgets import QDialog, QFileDialog
+        from email.message import EmailMessage
+        from email.policy import SMTP
+        from pathlib import Path
+        messages = [m for m in self._attachment_snapshot if isinstance(m, dict)]
+        if not messages:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Message details")
+        dialog.resize(680, 440)
+        layout = QVBoxLayout(dialog)
+        notice = QLabel("Available stored metadata only. EML is reconstructed text, not original MIME; attachments and transport headers are not included.")
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        picker = QComboBox(dialog)
+        for i, message in enumerate(messages, 1):
+            picker.addItem(f"{i}. {str(message.get('subject') or '(No subject)')[:150]}")
+        layout.addWidget(picker)
+        details = QPlainTextEdit(dialog)
+        details.setReadOnly(True)
+        layout.addWidget(details)
+        def fields(message):
+            for key, label in (("from", "From"), ("to", "To"), ("cc", "Cc"),
+                               ("subject", "Subject"), ("created_at", "Stored date"),
+                               ("message_id", "Message-ID"), ("provider_message_id", "Provider ID"),
+                               ("id", "Local ID")):
+                value = message.get(key)
+                if isinstance(value, list):
+                    value = ", ".join(str(v) for v in value[:100])
+                if isinstance(value, str) and value:
+                    yield label, " ".join(value.splitlines())[:4000]
+        def refresh(*_):
+            details.setPlainText("\n".join(f"{k}: {v}" for k, v in fields(messages[picker.currentIndex()])))
+        picker.currentIndexChanged.connect(refresh)
+        refresh()
+        def export():
+            message = messages[picker.currentIndex()]
+            eml = EmailMessage(policy=SMTP)
+            try:
+                for key, value in fields(message):
+                    if key in ("From", "To", "Cc", "Subject"):
+                        eml[key] = value
+                eml["X-Enkyron-Export"] = "Reconstructed text; not original MIME"
+                eml.set_content(format_mail_messages([message]))
+                payload = eml.as_bytes()
+            except (ValueError, TypeError, UnicodeError) as exc:
+                QMessageBox.warning(dialog, "EML unavailable", "Stored message metadata cannot be exported safely.")
+                return
+            filename, _ = QFileDialog.getSaveFileName(dialog, "Export reconstructed EML",
+                                                       "message.eml", "Email (*.eml)")
+            if not filename:
+                return
+            if not filename.lower().endswith(".eml"):
+                filename += ".eml"
+            try:
+                # Never silently overwrite an existing message export.
+                with Path(filename).open("xb") as output:
+                    output.write(payload)
+            except OSError:
+                QMessageBox.warning(dialog, "Export failed", "Choose a new writable filename.")
+        button = QPushButton("Export reconstructed EML…", dialog)
+        button.clicked.connect(export)
+        layout.addWidget(button)
+        dialog.exec()
 
     def _print_conversation(self, pdf=False):
         """Print only loaded, sanitized conversation text, never remote resources."""
