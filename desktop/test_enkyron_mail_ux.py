@@ -135,5 +135,67 @@ class MailUXTests(unittest.TestCase):
         self.assertIsInstance(self.view.folder_tree,MailFolderTree)
 
 
+class AttachmentRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from pathlib import Path
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        env = patch.dict(os.environ, {"XDG_DATA_HOME": str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+        self.key = "new-" + "a" * 32
+        self.saved = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+    def test_multiple_files_survive_reopen_and_binding(self):
+        from desktop.enkyron_mail_outgoing import add_outgoing, bind_outgoing, verified_outgoing
+        paths = [self.root / "first.txt", self.root / "second.txt"]
+        for index, path in enumerate(paths):
+            path.write_bytes(("synthetic-" + str(index)).encode())
+        records = add_outgoing(self.key, paths)
+        expected = [path.read_bytes() for path in paths]
+        for path in paths:
+            path.unlink()
+        self.assertEqual(verified_outgoing(self.key)[0], records)
+        self.assertEqual(bind_outgoing(self.key, self.saved), self.saved)
+        manifest, files = verified_outgoing(self.saved)
+        self.assertEqual(manifest, records)
+        self.assertEqual([item[2] for item in files], expected)
+
+    def test_missing_manifest_is_not_empty_draft(self):
+        from desktop.enkyron_mail_outgoing import list_outgoing, add_outgoing, _m05_outgoing_folder
+        self.assertEqual(list_outgoing(self.key), [])
+        source = self.root / "first.txt"
+        source.write_text("synthetic")
+        add_outgoing(self.key, [source])
+        (_m05_outgoing_folder(self.key) / "manifest.json").unlink()
+        with self.assertRaises(ValueError):
+            list_outgoing(self.key)
+        with self.assertRaises(ValueError):
+            add_outgoing(self.key, [source])
+
+    def test_invalid_batch_does_not_replace_existing_files(self):
+        from desktop.enkyron_mail_outgoing import add_outgoing, verified_outgoing
+        source = self.root / "first.txt"
+        source.write_text("synthetic")
+        records = add_outgoing(self.key, [source])
+        invalid = self.root / "invalid.exe"
+        invalid.write_bytes(b"synthetic")
+        with self.assertRaises(ValueError):
+            add_outgoing(self.key, [source, invalid])
+        self.assertEqual(verified_outgoing(self.key)[0], records)
+
+    def test_corrupted_blob_is_rejected(self):
+        from desktop.enkyron_mail_outgoing import add_outgoing, verified_outgoing, _m05_outgoing_folder
+        source = self.root / "first.txt"
+        source.write_bytes(b"original")
+        record = add_outgoing(self.key, [source])[0]
+        (_m05_outgoing_folder(self.key) / (record["id"] + ".blob")).write_bytes(b"modified")
+        with self.assertRaises(ValueError):
+            verified_outgoing(self.key)
+
+
 if __name__ == "__main__":
     unittest.main()
