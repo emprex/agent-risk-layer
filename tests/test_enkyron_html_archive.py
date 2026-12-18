@@ -642,6 +642,35 @@ class ArchivedReader(unittest.TestCase):
         self.assertEqual(view.subject.text(), title)
         self.assertIn('Visible message', view.body.toPlainText())
 
+    def test_reader_reply_uses_current_thread_with_ribbon_collapsed(self):
+        view, rows = self._hover_view()
+        replies = []
+        view.replyRequested.connect(lambda *args: replies.append(args))
+        view.collapse.setChecked(True)
+        for index, row in enumerate(rows):
+            view.thread_list.setCurrentRow(index)
+            self.app.processEvents()
+            self.assertFalse(view.reader_reply.isVisible())
+            self.assertTrue(view.show_messages(row['mailbox'], row['id'], [dict(row, text='Hello')]))
+            self.assertTrue(view.reader_reply.isVisible())
+            view.reader_reply.click()
+            self.assertEqual(replies[-1], (row['mailbox'], row['id']))
+        self.assertEqual(len(replies), 2)
+
+    def test_reader_headers_escape_addresses_and_preserve_cc(self):
+        view, rows = self._hover_view()
+        row = rows[0]
+        message = {'from': 'Demo & Co <demo@example.org>', 'to': ['team@example.org'],
+                   'cc': ['cc@example.org', '<img src="https://example.org/track">'],
+                   'text': 'Hello', 'created_at': '2026-12-18T10:00:00Z'}
+        self.assertTrue(view.show_messages(row['mailbox'], row['id'], [message]))
+        text = view.body.toPlainText()
+        self.assertIn('Demo & Co <demo@example.org>', text)
+        self.assertIn('Cc: cc@example.org', text)
+        self.assertIn('2026', text)
+        self.assertNotIn('<img ', view.body.toHtml())
+        self.assertFalse(view.body.allow_remote_images)
+
     def test_reader_thread_headers_and_attachment_reference(self):
         from PySide6.QtCore import QUrl
         view, rows = self._hover_view()

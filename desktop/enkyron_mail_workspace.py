@@ -935,26 +935,39 @@ def format_mail_message_cards(messages, allow_remote_images=False, *, plain_view
         initials, background, ink = _sender_badge(item.get("from"))
         # Keep differing subjects in the thread, including replies and forwards.
         show_subject = len(messages) > 1 and subject != safe(thread_subject, 300)
+        # Style the address separately without hiding or rewriting the envelope.
+        raw = str(item.get("from") or "")[:254]
+        parts = re.fullmatch(r"([^<>]+) (<[^<>]+@[^<>]+>)", raw)
+        identity = "<b>" + sender + "</b>"
+        if parts:
+            identity = ("<b>" + escape(parts[1]) + "</b> "
+                        "<span style='color:#38596b;'><small>" + escape(parts[2]) + "</small></span>")
+        cc = item.get("cc")
+        copy = safe(", ".join(str(x) for x in cc[:20]), 500) if isinstance(cc, list) else ""
         details = " · ".join(part for part in (
-            "To: " + recipient if recipient else "", sent) if part)
-        info = notes + "".join(attachment_lines)
+            "To: " + recipient if recipient else "", "Cc: " + copy if copy else "") if part)
+        files = "".join(attachment_lines)
         cards.append(
             "<table width='100%' cellspacing='0' cellpadding='0' bgcolor='#ffffff'>"
-            "<tr><td width='44' align='center' valign='middle' bgcolor='" + background + "'>"
+            "<tr><td width='42' align='center' valign='middle' bgcolor='" + background + "'>"
             "<b style='color:" + ink + ";'>" + escape(initials) + "</b></td>"
-            "<td style='padding:9px 12px;background-color:#f3f8fa;'>"
-            "<b style='color:#173852;'>" + sender + "</b>"
+            "<td style='padding:6px 9px;color:#12344b;'>"
+            + identity
             + ("<p style='color:#496479;margin:3px 0 0;'><small>" + details + "</small></p>"
                if details else "")
             + ("<p style='margin:4px 0 0;'>" + subject + "</p>" if show_subject else "")
-            + "</td></tr>"
-            + ("<tr><td colspan='2' bgcolor='#fff8e8' style='padding:7px 12px;'><small>"
-               + info + "</small></td></tr>" if info else "")
-            + "<tr><td colspan='2' style='padding:14px 12px;'>" + body + "</td></tr></table>"
+            + "</td><td align='right' valign='top' style='padding:7px 2px;color:#486578;'>"
+            + "<small>" + sent + "</small></td></tr>"
+            + "<tr><td colspan='3' style='font-size:5px;'>&nbsp;</td></tr>"
+            + ("<tr><td colspan='3' bgcolor='#fff5df' style='padding:5px 9px;'><small>"
+               + notes + "</small></td></tr>" if notes else "")
+            + ("<tr><td colspan='3' bgcolor='#f0f6f9' style='padding:6px 9px;'><small>"
+               + files + "</small></td></tr>" if files else "")
+            + "<tr><td colspan='3' style='padding:15px 4px;'>" + body + "</td></tr></table>"
         )
     return "<html><body style='font-family:DejaVu Sans;" + (
-        "background-color:#edf3f7;color:#20354a;'>" +
-        "<p style='font-size:6px;margin:0;'>&nbsp;</p>".join(cards) + "</body></html>"
+        "background-color:#ffffff;color:#20354a;'>" +
+        "<p style='background-color:#e1ebef;font-size:3px;margin:8px 0;'>&nbsp;</p>".join(cards) + "</body></html>"
     ) if cards else ""
 
 
@@ -2350,6 +2363,11 @@ class MailInboxView(QWidget):
         tools = QHBoxLayout(self.reader_actions)
         tools.setContentsMargins(0, 0, 0, 0)
         tools.setSpacing(5)
+        self.reader_reply = tool("Reply", "Reply to this conversation (Ctrl+R)",
+                                 lambda: self.reply_button.click())
+        self.reader_reply.setStyleSheet(
+            "QToolButton {background:#146b7b;color:white;border-color:#146b7b;}"
+            "QToolButton:hover {background:#105663;}")
         self.expand_action = tool("Expand", "Use the full reading area (F8)", self._expand_reader)
         self.expand_action.setCheckable(True)
         self.format_action = tool("Plain text", "Switch message format", self._switch_format)
@@ -6325,6 +6343,7 @@ class MailInboxView(QWidget):
         submission = self.selected_sent_submission()
         if submission is not None:
             self._show_delivery(self.items[submission])
+        self.reader_reply.setVisible(self.selected_folder not in ("sent", "drafts"))
         self.reader_actions.setVisible(bool(messages) and row is not None)
         if not messages or row is None:
             self._restore_panes()
