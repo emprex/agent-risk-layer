@@ -1212,10 +1212,10 @@ class MailComposer(QTextEdit):
         menu.deleteLater()
 
     def check_spelling(self, language):
-        """Optional local dictionary; never send message text to a service."""
+        """Review local Hunspell suggestions without altering unrelated content."""
         import shutil
         import subprocess
-        if language not in ("fr_FR", "en_US"):
+        if self.isReadOnly() or language not in ("fr_FR", "en_US"):
             return
         executable = shutil.which("hunspell")
         if not executable:
@@ -1237,26 +1237,108 @@ class MailComposer(QTextEdit):
         dialog = QDialog(self)
         dialog.setWindowTitle("Spelling review")
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("Review unrecognized words; no automatic changes."))
-        review = QPlainTextEdit(dialog)
-        review.setReadOnly(True)
-        review.setPlainText("\n".join(words) if words else "No unrecognized words.")
-        layout.addWidget(review)
-        if words:
-            choose = QComboBox(dialog)
-            choose.addItems(words)
-            layout.addWidget(choose)
-            locate = QPushButton("Find in message", dialog)
-            def find_word():
-                cursor = self.document().find(choose.currentText(), 0,
-                    QTextDocument.FindFlag.FindWholeWords)
-                if not cursor.isNull():
-                    self.setTextCursor(cursor)
-                    dialog.accept()
-                    self.setFocus()
-            locate.clicked.connect(find_word)
-            layout.addWidget(locate)
-        dialog.resize(420, 320)
+        layout.addWidget(QLabel("Review unrecognized words; replacements are manual."))
+        choose = QComboBox(dialog)
+        choose.addItems(words)
+        layout.addWidget(choose)
+        replacement = QComboBox(dialog)
+        replacement.setEditable(True)
+        replacement.setAccessibleName("Replacement")
+        layout.addWidget(replacement)
+        status = QLabel(dialog)
+        status.setWordWrap(True)
+        layout.addWidget(status)
+        suggest = QPushButton("Get suggestions", dialog)
+        locate = QPushButton("Find in message", dialog)
+        replace = QPushButton("Replace next occurrence", dialog)
+        ignore = QPushButton("Ignore word for this review", dialog)
+        close = QPushButton("Close", dialog)
+        for button in (suggest, locate, replace, ignore, close):
+            layout.addWidget(button)
+
+        def find_word():
+            word = choose.currentText()
+            if not word:
+                return None
+            flags = (QTextDocument.FindFlag.FindWholeWords |
+                     QTextDocument.FindFlag.FindCaseSensitively)
+            cursor = self.document().find(word, 0, flags)
+            return None if cursor.isNull() else cursor
+
+        def refresh():
+            replacement.clear()
+            active = bool(choose.currentText())
+            for button in (suggest, locate, replace, ignore):
+                button.setEnabled(active)
+            status.setText("Select a word and request local suggestions." if active
+                           else "No more words to review.")
+
+        def get_suggestions():
+            word = choose.currentText()
+            replacement.clear()
+            if not word or len(word) > 128 or not all(ch.isalpha() or ch in "'’-" for ch in word):
+                status.setText("Enter a replacement manually.")
+                return
+            try:
+                result = subprocess.run(
+                    [executable, "-d", language, "-a", "-i", "UTF-8"],
+                    input="^" + word + "\n", text=True, encoding="utf-8",
+                    capture_output=True, timeout=3, check=True)
+            except (OSError, subprocess.SubprocessError, UnicodeError):
+                status.setText("Local suggestions are unavailable.")
+                return
+            suggestions = []
+            for line in result.stdout.splitlines():
+                if line.startswith(("& ", "? ")) and ": " in line:
+                    suggestions.extend(line.split(": ", 1)[1].split(", "))
+            replacement.addItems(list(dict.fromkeys(suggestions))[:30])
+            status.setText("Choose a suggestion or type your own replacement."
+                           if suggestions else "No suggestions; type a replacement manually.")
+
+        def locate_word():
+            cursor = find_word()
+            if cursor is None:
+                status.setText("Word no longer found.")
+                return
+            self.setTextCursor(cursor)
+            dialog.accept()
+            self.setFocus()
+
+        def replace_word():
+            word = choose.currentText()
+            value = replacement.currentText().strip()
+            cursor = find_word()
+            if self.isReadOnly() or cursor is None or not value or value == word:
+                status.setText("Choose a different replacement for an existing word.")
+                return
+            if len(value) > 256 or any(ord(ch) < 32 or ch in "\ufffc\u2028\u2029" for ch in value):
+                status.setText("Enter a short, single-line text replacement.")
+                return
+            # Use the first character's existing format; do not rebuild the document.
+            start = cursor.selectionStart()
+            probe = self.document().find(word, start,
+                QTextDocument.FindFlag.FindWholeWords | QTextDocument.FindFlag.FindCaseSensitively)
+            probe.setPosition(start)
+            probe.movePosition(probe.MoveOperation.NextCharacter, probe.MoveMode.KeepAnchor)
+            fmt = probe.charFormat()
+            cursor.beginEditBlock()
+            cursor.insertText(value, fmt)
+            cursor.endEditBlock()
+            self.setTextCursor(cursor)
+            if find_word() is None:
+                choose.removeItem(choose.currentIndex())
+                refresh()
+            else:
+                status.setText("One occurrence replaced. Review the next occurrence.")
+
+        choose.currentIndexChanged.connect(refresh)
+        suggest.clicked.connect(get_suggestions)
+        locate.clicked.connect(locate_word)
+        replace.clicked.connect(replace_word)
+        ignore.clicked.connect(lambda: choose.removeItem(choose.currentIndex()))
+        close.clicked.connect(dialog.accept)
+        refresh()
+        dialog.resize(440, 300)
         dialog.exec()
 
     def insert_text_table(self):
