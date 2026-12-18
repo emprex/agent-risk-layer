@@ -2870,6 +2870,7 @@ class MailInboxView(QWidget):
         self.newest_messages_first.setToolTip("Apply to the next opened conversation")
         view.addWidget(self.newest_messages_first)
         self.show_deferred = QCheckBox("Show deferred")
+        self.show_deferred.setToolTip("Include locally snoozed and ignored conversations in Inbox")
         self.show_deferred.toggled.connect(lambda _: self._filter(self.search.text()))
         view.addWidget(self.show_deferred)
         action(view, "Reset layout", self._reset_layout)
@@ -3257,7 +3258,9 @@ class MailInboxView(QWidget):
         return json.dumps([mailbox, thread_id], separators=(",", ":"))
 
     def _set_deferred(self, mailbox, thread_id, until):
-        if not self.reply_editor.isHidden() or self._grouping:
+        if (not self.reply_editor.isHidden() or self._grouping
+                or self.connection_state != "connected" or self._folder != "inbox"
+                or mailbox not in self._mailboxes):
             return
         entries = self._deferred_entries()
         key = self._deferred_key(mailbox, thread_id)
@@ -5096,6 +5099,10 @@ class MailInboxView(QWidget):
                 details.append(source.title())
             if self._local_search_query or self.active_criteria:
                 details.append(str(item.get("folder_key") or folder))
+            if item.get("replied") is True:
+                details.append("Replied")
+            if item.get("forwarded") is True:
+                details.append("Forwarded")
             if details:
                 label += "\n" + "  ·  ".join(details)
             entry = QListWidgetItem(label)
