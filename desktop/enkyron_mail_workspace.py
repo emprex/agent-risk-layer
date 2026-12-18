@@ -2457,6 +2457,10 @@ class MailInboxView(QWidget):
         self.open_action = tool("Open", "Open in a separate window",
                                 lambda: self._open_current_thread(self._reader_selection()))
         self.find_action = tool("Find", "Find text in this conversation", self._reader_find)
+        self.print_action = tool("Print", "Print a plain-text copy of the conversation",
+                                 lambda: self._print_conversation(False))
+        self.pdf_action = tool("PDF", "Export a plain-text copy of the conversation",
+                               lambda: self._print_conversation(True))
         self.previous_message = tool("Previous", "Select previous visible conversation",
                                      lambda: self._step_conversation(-1))
         self.next_message = tool("Next", "Select next visible conversation",
@@ -6593,6 +6597,43 @@ class MailInboxView(QWidget):
         if row is not None:
             point = self.more_action.mapToGlobal(self.more_action.rect().bottomLeft())
             self._local_context_menu(row, self.thread_list.mapFromGlobal(point))
+
+    def _print_conversation(self, pdf=False):
+        """Print only loaded, sanitized conversation text, never remote resources."""
+        if (self._reader_selection() is None or self._grouping
+                or not self.reply_editor.isHidden() or not self._attachment_snapshot):
+            return
+        from PySide6.QtPrintSupport import QPrinter, QPrintDialog
+        from PySide6.QtWidgets import QFileDialog, QDialog
+        document = QTextDocument()
+        # Render the conversation through the existing plain-text formatter.
+        source = QTextDocument()
+        source.setHtml(format_mail_message_cards(
+            self._attachment_snapshot, plain_view=True,
+            thread_subject=self.subject.text(), expanded_quotes=self._expanded_quotes))
+        document.setPlainText(self.subject.text() + "\n\n" + source.toPlainText())
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printer.setDocName("ENKYRON Mail")
+        if pdf:
+            filename, _ = QFileDialog.getSaveFileName(
+                self, "Export conversation as PDF", "conversation.pdf", "PDF (*.pdf)")
+            if not filename:
+                return
+            if not filename.lower().endswith(".pdf"):
+                filename += ".pdf"
+                from pathlib import Path
+                if Path(filename).exists() and QMessageBox.question(
+                        self, "Replace PDF?", "The PDF already exists. Replace it?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    return
+            printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+            printer.setOutputFileName(filename)
+        elif QPrintDialog(printer, self).exec() != QDialog.DialogCode.Accepted:
+            return
+        document.print_(printer)
+        if printer.printerState() == QPrinter.PrinterState.Error:
+            QMessageBox.warning(self, "Print failed", "The conversation could not be printed or exported.")
 
     def _reader_find(self):
         self.find_result.clear()
