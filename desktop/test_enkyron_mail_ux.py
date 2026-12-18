@@ -29,6 +29,33 @@ class MailUXTests(unittest.TestCase):
         self.view.deleteLater()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
+    def test_attachment_drop_zone_accepts_local_batch_only(self):
+        from PySide6.QtCore import QMimeData, QUrl
+        from desktop.enkyron_mail_workspace import AttachmentDropZone
+        batches = []
+        zone = AttachmentDropZone(batches.append)
+        try:
+            def drop(urls):
+                mime = QMimeData()
+                mime.setUrls(urls)
+                event = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, mime,
+                                   Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+                zone.dropEvent(event)
+                return event.isAccepted()
+            local = [QUrl.fromLocalFile("/tmp/first.txt"), QUrl.fromLocalFile("/tmp/second.txt")]
+            self.assertTrue(drop(local))
+            self.assertEqual(batches, [["/tmp/first.txt", "/tmp/second.txt"]])
+            self.assertFalse(drop(local + [QUrl("https://example.invalid/file.txt")]))
+            self.assertFalse(drop([]))
+            zone.setEnabled(False)
+            self.assertFalse(drop(local))
+            zone.setEnabled(True)
+            zone.setAcceptDrops(False)
+            self.assertFalse(drop(local))
+            self.assertEqual(len(batches), 1)
+        finally:
+            zone.deleteLater()
+
     def test_folder_counts_reuse_live_db_metadata(self):
         self.view.set_local_folders([
             {"key":"inbox","name":"Inbox","system":True,"unread_count":2},
