@@ -40,11 +40,15 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libegl1 libopengl0 libxkbcommon0
           python3 -m venv "$RUNNER_TEMP/enkyron-l04-venv"
           "$RUNNER_TEMP/enkyron-l04-venv/bin/python" -m pip install --disable-pip-version-check 'PySide6_Essentials==6.10.1'
-      - name: Shared composer, draft restoration and existing regressions
+      - name: Structured composer and draft restoration
         run: |
           "$RUNNER_TEMP/enkyron-l04-venv/bin/python" -m py_compile desktop/enkyron_mail_workspace.py desktop/enkyron_mail_document.py desktop/enkyron_mail_format.py
-          "$RUNNER_TEMP/enkyron-l04-venv/bin/python" -m unittest discover -s tests -p 'qt_enkyron_mail_*.py' -v
-          "$RUNNER_TEMP/enkyron-l04-venv/bin/python" -m unittest desktop.test_enkyron_mail_html desktop.test_enkyron_mail_ux -v
+          timeout 120s "$RUNNER_TEMP/enkyron-l04-venv/bin/python" -m unittest discover -s tests -p 'qt_enkyron_mail_structured.py' -v
+      - name: Public signature action after tables
+        run: timeout 120s "$RUNNER_TEMP/enkyron-l04-venv/bin/python" -m unittest discover -s tests -p 'qt_enkyron_mail_signature_cursor.py' -v
+      - name: Existing reader and folder regression tests
+        run: |
+          timeout 120s "$RUNNER_TEMP/enkyron-l04-venv/bin/python" -m unittest desktop.test_enkyron_mail_html desktop.test_enkyron_mail_ux -v
           git diff --check
           sha256sum desktop/enkyron_mail_workspace.py
   publish-reviewed-patch:
