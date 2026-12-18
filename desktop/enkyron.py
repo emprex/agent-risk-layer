@@ -2727,18 +2727,22 @@ class EnkyronWindow(QMainWindow):
             return
         query = (self.mail_inbox._local_search_query or ""
                  if search is None else str(search).strip())
+        criteria = dict(self.mail_inbox.active_criteria)
+        searching = bool(query or criteria)
+        keep_panel = searching or self.mail_inbox.filter_button.isChecked()
         if not isinstance(page, int) or not 0 <= page <= 1000:
             return
         if not after_action:
             self.mail_inbox._clear_threads(
-                "Searching saved messages…" if query else "Loading saved mail…",
-                preserve_search=bool(query)
+                "Searching saved messages…" if searching else "Loading saved mail…",
+                preserve_search=keep_panel
             )
-        request_folder = "all" if query else folder
+        request_folder = "all" if searching else folder
         def received(data, error):
             if (self.mail_inbox.selected_mailbox not in (None, mailbox)
                     or folder != self.mail_inbox.selected_folder
                     or self._mail_list_request is not request
+                    or criteria != self.mail_inbox.active_criteria
                     or (query and field != self.mail_inbox.search_scope.currentData())
                     or quick != self.mail_inbox.quick_filter.currentData()
                     or sort != self.mail_inbox.mail_sort.currentData()
@@ -2761,9 +2765,9 @@ class EnkyronWindow(QMainWindow):
             self.mail_inbox.show_threads(
                 mailbox, data.get("items") or [],
                 bool(data.get("has_more")), folder,
-                search_query=query if query else None, page=page, after_action=after_action
+                search_query=query if keep_panel else None, page=page, after_action=after_action
             )
-            if folder in ("archive", "spam", "trash") and not query and page == 0 and quick == "all":
+            if folder in ("archive", "spam", "trash") and not searching and page == 0 and quick == "all":
                 def filed(records, problem):
                     if (self._mail_list_request is not request
                             or self.mail_inbox.selected_folder != folder
@@ -2779,7 +2783,8 @@ class EnkyronWindow(QMainWindow):
                     payload={"folder":folder,"mailbox":mailbox},callback=filed)
         self.bridge.call("mail-local-list",
             payload={"mailbox":mailbox,"folder":request_folder,
-                     "search":query,"page":page,"sort":sort,"filter":quick,"field":field},callback=received)
+                     "search":query,"page":page,"sort":sort,"filter":quick,"field":field,
+                     **({"criteria": criteria} if criteria else {})},callback=received)
 
     def archive_mail_batch(self):
         """Archive up to four saved messages in NEMORYTH, if schema 113 exists.
@@ -2842,7 +2847,7 @@ class EnkyronWindow(QMainWindow):
                 return
             if (self.mail_inbox._local_page != 0
                     or self.mail_inbox.search.text().strip()
-                    or self.mail_inbox._local_search_query):
+                    or self.mail_inbox._local_search_query or self.mail_inbox.active_criteria):
                 return
             mailbox = self.mail_inbox.selected_mailbox or "all"
             quick = self.mail_inbox.quick_filter.currentData()
@@ -4355,7 +4360,31 @@ class EnkyronWindow(QMainWindow):
             )
             label.setWordWrap(True)
             layout.addWidget(label)
+            toolbar = QHBoxLayout()
+            file_search = QLineEdit()
+            file_search.setPlaceholderText("Search filenames…")
+            file_search.setAccessibleName("Search filenames")
+            file_search.setClearButtonEnabled(True)
+            toolbar.addWidget(file_search, 1)
+            kind = QComboBox()
+            kind.setAccessibleName("Attachment type")
+            kind.addItems(["All types", "PDF", "Images", "Text", "Other"])
+            toolbar.addWidget(kind)
+            state_filter = QComboBox()
+            state_filter.setAccessibleName("Attachment status")
+            for title, value in (("All states", ""), ("Metadata only", "metadata_only"),
+                                 ("Quarantined", "quarantined_unscanned"), ("Unavailable", "other")):
+                state_filter.addItem(title, value)
+            toolbar.addWidget(state_filter)
+            total = QLabel()
+            total.setObjectName("attachmentSummary")
+            toolbar.addWidget(total)
+            layout.addLayout(toolbar)
             choices=QListWidget()
+            choices.setAccessibleName("Received files")
+            choices.setAlternatingRowColors(True)
+            choices.setStyleSheet("QListWidget::item {padding:6px;} QListWidget::item:selected "
+                                  "{background:#d5eef1;color:#143d49;}")
             duplicates = []
             for group in _received_rows(self, mailbox, thread_id, items):
                 for offset, (rec, note) in enumerate(group):
@@ -4375,15 +4404,10 @@ class EnkyronWindow(QMainWindow):
                         duplicates.append((item, choices.count() - offset - 1))
                         item.setHidden(True)
             layout.addWidget(choices,1)
-            if duplicates:
-                copies = QCheckBox(f"Show all copies ({len(duplicates)} grouped)")
-                def show_copies(checked):
-                    for duplicate, first in duplicates:
-                        if not checked and choices.currentItem() is duplicate:
-                            choices.setCurrentRow(first)
-                        duplicate.setHidden(not checked)
-                copies.toggled.connect(show_copies)
-                layout.addWidget(copies)
+            copies = QCheckBox(f"Show all copies ({len(duplicates)} grouped)")
+            copies.setVisible(bool(duplicates))
+            layout.addWidget(copies)
+            duplicate_rows = {choices.row(item): first for item, first in duplicates}
             status=QLabel("Select a file.")
             status.setWordWrap(True)
             layout.addWidget(status)
@@ -4403,7 +4427,7 @@ class EnkyronWindow(QMainWindow):
 
             def selected():
                 item=choices.currentItem()
-                return item.data(Qt.ItemDataRole.UserRole) if item else None
+                return item.data(Qt.ItemDataRole.UserRole) if item and not item.isHidden() else None
 
             def reference(rec):
                 if not isinstance(rec, dict) or rec.get("state") not in (
@@ -4455,9 +4479,45 @@ class EnkyronWindow(QMainWindow):
                     and rec.get("state")=="metadata_only")
 
             choices.currentItemChanged.connect(lambda *_:refresh())
-            if choices.count():
-                choices.setCurrentRow(0)
-            refresh()
+            def filter_files(*_):
+                term = file_search.text().strip().casefold()
+                desired = state_filter.currentData()
+                visible = []
+                size_sum = 0
+                current = choices.currentRow()
+                for index in range(choices.count()):
+                    item = choices.item(index)
+                    rec = item.data(Qt.ItemDataRole.UserRole)
+                    name = str(rec.get("filename") or "Unnamed file").casefold()
+                    file_type = (1 if name.endswith(".pdf") else
+                                 2 if name.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp")) else
+                                 3 if name.endswith((".txt", ".md", ".csv", ".json", ".xml")) else 4)
+                    state = rec.get("state")
+                    if state not in ("metadata_only", "quarantined_unscanned"):
+                        state = "other"
+                    match = (term in name and (not desired or desired == state)
+                             and kind.currentIndex() in (0, file_type)
+                             and (copies.isChecked() or index not in duplicate_rows))
+                    item.setHidden(not match)
+                    if match:
+                        visible.append(index)
+                        try:
+                            size_sum += max(0, int(rec.get("size")))
+                        except (ValueError, TypeError, OverflowError):
+                            pass
+                if current not in visible:
+                    first = duplicate_rows.get(current)
+                    choices.setCurrentRow(first if first in visible else visible[0] if visible else -1)
+                total.setText(f"{len(visible)} shown · {(size_sum+1023)//1024:,} KB")
+                refresh()
+                if not visible and not busy["value"]:
+                    status.setText("No matching files. Clear the filename or change the filters.")
+
+            file_search.textChanged.connect(filter_files)
+            kind.currentIndexChanged.connect(filter_files)
+            state_filter.currentIndexChanged.connect(filter_files)
+            copies.toggled.connect(filter_files)
+            filter_files()
 
             def retrieve():
                 rec=selected()

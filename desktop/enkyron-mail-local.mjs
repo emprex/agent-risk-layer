@@ -176,6 +176,24 @@ export async function withMailExcerpts(pool, actor, command, result) {
   return output;
 }
 
+// Compound filters are explicit, local-only and evaluated before pagination.
+// Every message-level condition must match the same cached message.
+function mailCriteria(value={}) {
+  if (!value || typeof value!=='object' || Array.isArray(value))
+    throw Error('Invalid Mail criteria');
+  const result={};
+  for (const [key, term] of Object.entries(value)) {
+    if (['unread','flagged','attachments'].includes(key) && term===true)
+      result[key]=true;
+    else if (['from','to','subject','body','filename'].includes(key) &&
+             typeof term==='string' && term.trim() && term.length<=120 &&
+             !/[\u0000-\u001f\u007f]/.test(term))
+      result[key]=term.trim();
+    else throw Error('Invalid Mail criteria');
+  }
+  return result;
+}
+
 export async function localMailList(pool,actor,input={}){
   const key=scope(actor),folder=requireFolderKey(input.folder||'inbox');
   const mailbox=input.mailbox||'all';
@@ -184,7 +202,8 @@ export async function localMailList(pool,actor,input={}){
   if(search.length>120||/[\u0000-\u001f\u007f]/.test(search))
     throw Error('Invalid Mail search');
   // "all" is for an explicit operator search, never the default folder view.
-  if(folder==='all'&&!search)throw Error('A search term is required across folders');
+  const criteria=mailCriteria(input.criteria);
+  if(folder==='all'&&!search&&!Object.keys(criteria).length)throw Error('A search term is required across folders');
   const page=input.page??0;
   if(!Number.isSafeInteger(page)||page<0||page>1000)
     throw Error('Invalid Mail page');
@@ -199,17 +218,33 @@ export async function localMailList(pool,actor,input={}){
     throw Error('Invalid Mail filter');
   // Apply to the complete folder or search before LIMIT. Older schemas
   // without quarantine metadata still support read and follow-up filters.
-  let condition = filter === 'unread' ? 'AND t.unread IS TRUE ' :
-    filter === 'flagged' ? 'AND t.flagged IS TRUE ' : '';
-  if (filter === 'attachments') {
+  const params=[key,folder,mailbox,search,page*50,OWN_EMAILS,field];
+  let condition='';
+  if(filter==='unread'||criteria.unread) condition+='AND t.unread IS TRUE ';
+  if(filter==='flagged'||criteria.flagged) condition+='AND t.flagged IS TRUE ';
+  const parts=[];
+  for (const [name,column] of [['from','m.sender'],['to','m.recipients::text'],
+                              ['subject','m.subject'],['body','m.body_text']]) {
+    if(criteria[name]) {
+      params.push(criteria[name]);
+      parts.push(`POSITION(LOWER($${params.length}::text) IN LOWER(${column}))>0`);
+    }
+  }
+  if (filter==='attachments'||criteria.attachments||criteria.filename) {
     const ready = await pool.query("SELECT to_regclass('enkyron_mail_attachment_quarantine') IS NOT NULL AS ready");
     if (!ready.rows[0]?.ready) throw Error('Attachment filter requires Mail archive schema 113');
-    condition = `AND EXISTS (
-      SELECT 1 FROM enkyron_mail_attachment_quarantine q
-      JOIN enkyron_mail_local_messages am USING (workspace_key,mailbox_key,message_id)
-      WHERE am.workspace_key=t.workspace_key AND am.mailbox_key=t.mailbox_key
-        AND am.thread_id=t.thread_id) `;
+    let filename='';
+    if(criteria.filename) {
+      params.push(criteria.filename);
+      filename=`AND POSITION(LOWER($${params.length}::text) IN LOWER(q.original_filename))>0`;
+    }
+    parts.push(`EXISTS (SELECT 1 FROM enkyron_mail_attachment_quarantine q
+      WHERE q.workspace_key=m.workspace_key AND q.mailbox_key=m.mailbox_key
+        AND q.message_id=m.message_id ${filename})`);
   }
+  if(parts.length) condition+=`AND EXISTS (
+    SELECT 1 FROM enkyron_mail_local_messages m WHERE m.workspace_key=t.workspace_key
+      AND m.mailbox_key=t.mailbox_key AND m.thread_id=t.thread_id AND ${parts.join(' AND ')}) `;
   const rows=(await pool.query(
     'SELECT t.mailbox_key AS mailbox,t.thread_id AS id,t.subject,'+
     'COALESCE(external_mail.sender,external_to.recipient,\'\') AS sender,'+
@@ -267,7 +302,7 @@ export async function localMailList(pool,actor,input={}){
     't.last_message_at,sort_hint.latest_created_at,'+
     't.unread,t.flagged,t.folder_key,t.provider_folder '+
     'ORDER BY sort_at '+direction+',t.mailbox_key,t.thread_id LIMIT 51 OFFSET $5',
-    [key,folder,mailbox,search,page*50,OWN_EMAILS,field]
+    params
   )).rows;
   return {mailbox,folder,search,page,sort,filter,field,items:rows.slice(0,50),
     has_more:rows.length>50,source:'local'};

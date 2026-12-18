@@ -2089,6 +2089,7 @@ class MailInboxView(QWidget):
             "QPushButton:hover {background:#105663;}")
         root.addWidget(self.ribbon)
         root.addLayout(toolbar)
+        self._build_filters(root, toolbar)
 
         self.connection_label = QLabel(
             "Email is offline. Connect the mail service to receive messages."
@@ -2948,6 +2949,7 @@ class MailInboxView(QWidget):
         self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.quick_filter.show()
         self.search_scope.show()
+        self.filter_button.show()
         self.search_submit.show()
         self.thread_list.setDragEnabled(True)
         self.thread_list.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
@@ -3009,7 +3011,7 @@ class MailInboxView(QWidget):
         layout.addWidget(self.step_button)
         self.shortcuts_button = QToolButton()
         self.shortcuts_button.setText("Search folders")
-        self.shortcuts_button.setToolTip("Save and reopen searches for this account during this session")
+        self.shortcuts_button.setToolTip("Session searches and saved filters for this account")
         self.shortcuts_button.clicked.connect(self._search_menu)
         self.shortcuts_button.setStyleSheet("QToolButton {border:0; color:#165f72; padding:3px 6px;}"
                                             "QToolButton:hover {background:#e4f2f6;}")
@@ -3654,6 +3656,189 @@ class MailInboxView(QWidget):
         self.preferences.setValue(self._account_preferences() + "favorites", keys)
         self._local_folder_rows(self.local_folders)
 
+    _filter_names = {"from": "From", "to": "To", "subject": "Subject",
+                     "body": "Message text", "filename": "Filename"}
+    _filter_flags = {"unread": "Unread", "flagged": "Starred", "attachments": "Has attachments"}
+
+    def _build_filters(self, root, toolbar):
+        self.active_criteria = {}
+        self.filter_button = QToolButton()
+        self.filter_button.setText("Filters")
+        self.filter_button.setToolTip("Combine search conditions and save named filters")
+        self.filter_button.setStyleSheet(self.search_submit.styleSheet() +
+            " QToolButton:checked {color:white;background:#146b7b;}")
+        self.filter_button.setCheckable(True)
+        self.filter_button.hide()
+        toolbar.addWidget(self.filter_button)
+        self.filters = QFrame()
+        self.filters.setObjectName("mailCriteria")
+        self.filters.setStyleSheet(
+            "QFrame#mailCriteria {background:#edf4f7;border-radius:6px;}"
+            "QLineEdit, QPushButton, QComboBox {background:white;color:#183a4d;"
+            "border:1px solid #c8d9e0;border-radius:4px;padding:5px;}"
+            "QPushButton:hover {background:#dceff2;} QLineEdit:focus {border-color:#147687;}"
+            "QPushButton#applyCriteria {background:#146b7b;color:white;padding:5px 14px;}")
+        root.addWidget(self.filters)
+        self.filters.hide()
+        self.filter_button.toggled.connect(self.filters.setVisible)
+        stack = QVBoxLayout(self.filters)
+        stack.setContentsMargins(8, 7, 8, 7)
+        fields = QHBoxLayout()
+        stack.addLayout(fields)
+        self.criteria_edits = {}
+        for key, title in self._filter_names.items():
+            edit = QLineEdit()
+            edit.setClearButtonEnabled(True)
+            edit.setMaxLength(120)
+            edit.setPlaceholderText(title + " contains…")
+            edit.setAccessibleName(title + " contains")
+            edit.returnPressed.connect(self._apply_filters)
+            fields.addWidget(edit, 1)
+            self.criteria_edits[key] = edit
+        row = QHBoxLayout()
+        stack.addLayout(row)
+        self.criteria_checks = {}
+        for key, title in self._filter_flags.items():
+            check = QCheckBox(title)
+            row.addWidget(check)
+            self.criteria_checks[key] = check
+        row.addStretch()
+        self.saved_filters = QComboBox()
+        self.saved_filters.setAccessibleName("Saved filters for this mailbox")
+        self.saved_filters.setMinimumContentsLength(14)
+        self.saved_filters.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.saved_filters.activated.connect(self._restore_filter)
+        row.addWidget(self.saved_filters)
+        for title, slot in (("Save as…", self._save_filter), ("Delete", self._delete_filter),
+                            ("Clear", self._clear_filters), ("Apply", self._apply_filters)):
+            button = QPushButton(title)
+            button.clicked.connect(slot)
+            row.addWidget(button)
+            if title == "Apply":
+                button.setObjectName("applyCriteria")
+                button.setToolTip("Match all conditions across saved conversations in this account")
+            if title == "Delete":
+                self.delete_filter = button
+                button.setEnabled(False)
+                self.saved_filters.currentIndexChanged.connect(lambda i: self.delete_filter.setEnabled(i > 0))
+        self.filter_button.toggled.connect(self._refresh_filters)
+        self.filters.setToolTip("All fields must match the same saved message. Searches use cached content only.")
+
+    def _filter_key(self):
+        return self._account_preferences() + "filters/" + str(self.selected_mailbox)
+
+    def _named_filters(self):
+        if not self._mailboxes or self.selected_mailbox not in ("all", "support", "direction"):
+            return {}
+        try:
+            data = json.loads(self.preferences.value(self._filter_key(), "{}", type=str))
+        except (ValueError, TypeError):
+            return {}
+        valid = {}
+        if not isinstance(data, dict):
+            return valid
+        for name, spec in list(data.items())[:30]:
+            if not name.strip() or len(name) > 50 or not isinstance(spec, dict):
+                continue
+            criteria = spec.get("criteria")
+            if not isinstance(criteria, dict) or not all(
+                    (k in self._filter_names and isinstance(v, str) and v.strip() and len(v) <= 120)
+                    or (k in self._filter_flags and v is True) for k, v in criteria.items()):
+                continue
+            term = spec.get("term")
+            if (isinstance(term, str) and len(term) <= 120 and (term.strip() or criteria or spec.get("quick"))
+                    and all(type(spec.get(k)) is int and 0 <= spec[k] < control.count()
+                            for k, control in (("scope", self.search_scope), ("quick", self.quick_filter),
+                                               ("sort", self.mail_sort)))):
+                valid[name] = spec
+        return valid
+
+    def _refresh_filters(self, *_):
+        selected = self.saved_filters.currentData()
+        self.saved_filters.clear()
+        self.saved_filters.addItem("Saved filters")
+        for name in sorted(self._named_filters(), key=str.casefold):
+            self.saved_filters.addItem(name, name)
+        self.saved_filters.setCurrentIndex(max(0, self.saved_filters.findData(selected)))
+
+    def _filter_spec(self):
+        criteria = {key: edit.text().strip() for key, edit in self.criteria_edits.items()
+                    if edit.text().strip()}
+        criteria.update({key: True for key, check in self.criteria_checks.items() if check.isChecked()})
+        return dict(criteria=criteria, term=self.search.text().strip(), scope=self.search_scope.currentIndex(),
+                    quick=self.quick_filter.currentIndex(), sort=self.mail_sort.currentIndex())
+
+    def _save_filter(self):
+        spec = self._filter_spec()
+        if not (spec["criteria"] or spec["term"] or spec["quick"]):
+            QMessageBox.information(self, "Save filter", "Enter a search term or select a condition first.")
+            return
+        key = self._filter_key()
+        name, ok = QInputDialog.getText(self, "Save filter",
+            "Name (up to 50 characters). Search terms will be stored locally in plain text.")
+        name = name.strip()
+        if not ok or not name or key != self._filter_key():
+            return
+        entries = self._named_filters()
+        if len(name) > 50 or len(entries) >= 30 or name.casefold() in {n.casefold() for n in entries}:
+            QMessageBox.warning(self, "Save filter", "Use a unique name of up to 50 characters. Limit 30 per mailbox.")
+            return
+        entries[name] = spec
+        self.preferences.setValue(key, json.dumps(entries))
+        self._refresh_filters()
+        self.saved_filters.setCurrentIndex(self.saved_filters.findData(name))
+
+    def _delete_filter(self):
+        name = self.saved_filters.currentData()
+        key = self._filter_key()
+        entries = self._named_filters()
+        if name in entries and QMessageBox.question(self, "Delete filter",
+                "Delete the selected saved filter? Messages are unchanged.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes and key == self._filter_key():
+            del entries[name]
+            self.preferences.setValue(key, json.dumps(entries))
+            self._refresh_filters()
+
+    def _restore_filter(self, index):
+        spec = self._named_filters().get(self.saved_filters.itemData(index))
+        if spec:
+            self._run_filter(spec)
+
+    def _apply_filters(self):
+        self._run_filter(self._filter_spec())
+
+    def _clear_filters(self):
+        self._run_filter(dict(criteria={}, term="", scope=0, quick=0, sort=self.mail_sort.currentIndex()))
+        self.saved_filters.setCurrentIndex(0)
+
+    def _set_criteria(self, criteria):
+        self.active_criteria = dict(criteria)
+        for key, edit in self.criteria_edits.items():
+            edit.setText(criteria.get(key, ""))
+        for key, check in self.criteria_checks.items():
+            check.setChecked(bool(criteria.get(key)))
+        self.filter_button.setText(f"Filters ({len(criteria)})" if criteria else "Filters")
+        self.filter_button.setAccessibleName(self.filter_button.text())
+        self.filter_button.setToolTip(
+            "Active across saved folders · " + ", ".join(
+                title for key, title in {**self._filter_names, **self._filter_flags}.items()
+                if key in criteria) if criteria else "Combine search conditions and save named filters")
+
+    def _run_filter(self, spec):
+        if (not self.local_mode or self.connection_state != "connected" or not self._mailboxes
+                or self._folder in ("sent", "drafts") or self._grouping or self._batch_pending
+                or not self._confirm_inline_reply_discard()):
+            return
+        self.hide_reply_editor()
+        self._set_criteria(spec["criteria"])
+        for control, key in ((self.search_scope, "scope"), (self.quick_filter, "quick"), (self.mail_sort, "sort")):
+            with QSignalBlocker(control):
+                control.setCurrentIndex(spec[key])
+        with QSignalBlocker(self.search):
+            self.search.setText(spec["term"])
+        self.localSearchRequested.emit(spec["term"])
+
     def _search_menu(self):
         menu = QMenu(self)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -3664,7 +3849,7 @@ class MailInboxView(QWidget):
         query = self.search.text().strip()
         spec = (query, self.search_scope.currentIndex(), self.quick_filter.currentIndex())
         save = menu.addAction("Save current search for this session")
-        save.setEnabled(active and bool(query) and spec not in entries and len(entries) < 20)
+        save.setEnabled(active and bool(query) and not self.active_criteria and spec not in entries and len(entries) < 20)
         menu.addSeparator()
         choices = {}
         for term, scope, quick in entries:
@@ -3674,10 +3859,16 @@ class MailInboxView(QWidget):
             choices[item] = (term, scope, quick)
         clear = menu.addAction("Clear saved searches")
         clear.setEnabled(bool(entries))
+        menu.addSeparator()
+        persistent = menu.addAction("Open saved filters…")
+        persistent.setEnabled(active and not self._grouping)
         chosen = menu.exec(self.shortcuts_button.mapToGlobal(self.shortcuts_button.rect().bottomLeft()))
         if account != self.selected_mailbox:
             return
-        if chosen == save:
+        if chosen == persistent:
+            self.filter_button.setChecked(True)
+            self.saved_filters.setFocus()
+        elif chosen == save:
             entries.append(spec)
         elif chosen == clear:
             entries.clear()
@@ -3689,6 +3880,7 @@ class MailInboxView(QWidget):
                 or self._batch_pending or not self._confirm_inline_reply_discard()):
             return
         self.hide_reply_editor()
+        self._set_criteria({})
         term, scope, quick = spec
         with QSignalBlocker(self.search_scope), QSignalBlocker(self.quick_filter), QSignalBlocker(self.search):
             self.search_scope.setCurrentIndex(scope)
@@ -4065,6 +4257,7 @@ class MailInboxView(QWidget):
         self.quick_filter.setEnabled(folder not in ("sent", "drafts"))
         self.search_scope.setEnabled(folder not in ("sent", "drafts"))
         self.search_submit.setVisible(folder not in ("sent", "drafts"))
+        self.filter_button.setVisible(folder not in ("sent", "drafts"))
         self.empty_trash_button.setVisible(folder == "trash")
         for row in range(self.folder_tree.topLevelItemCount()):
             node = self.folder_tree.topLevelItem(row)
@@ -4392,6 +4585,8 @@ class MailInboxView(QWidget):
         self.hover_actions.hide()
         self._grouping = active
         self.list_layout.setEnabled(not active)
+        self.filters.setEnabled(not active)
+        self.filter_button.setEnabled(not active)
         for button in self.view_toggles:
             button.setEnabled(not active)
         self.categorize.setEnabled(not active)
@@ -4527,6 +4722,9 @@ class MailInboxView(QWidget):
         self._local_page = 0
         if not preserve_search:
             self._local_search_query = None
+            self._set_criteria({})
+            self.filter_button.setChecked(False)
+            self.saved_filters.clear()
         self.thread_list.blockSignals(True)
         self.thread_list.clear()
         self.thread_list.blockSignals(False)
@@ -4662,7 +4860,7 @@ class MailInboxView(QWidget):
         live = bool(preserve_reader and self.local_mode and folder == "inbox"
                     and page == 0 and self._local_page == 0
                     and not self.search.text().strip()
-                    and not self._local_search_query)
+                    and not self._local_search_query and not self.active_criteria)
         if preserve_reader and (not live or self._grouping):
             return False
         # Keep the reader only when the same account and thread survive filing.
@@ -4725,7 +4923,7 @@ class MailInboxView(QWidget):
             details = [date] if date else []
             if self.local_mode and mailbox == "all":
                 details.append(source.title())
-            if self._local_search_query:
+            if self._local_search_query or self.active_criteria:
                 details.append(str(item.get("folder_key") or folder))
             if details:
                 label += "\n" + "  ·  ".join(details)
@@ -4733,7 +4931,7 @@ class MailInboxView(QWidget):
             self._paint_categories(entry, item)
             if self.local_mode:
                 account = source.title() if mailbox == "all" else str(self._mailboxes[source])
-                if self._local_search_query:
+                if self._local_search_query or self.active_criteria:
                     account += " · " + str(item.get("folder_key") or folder)
                 _conversation_preview(entry, item)
                 entry.setData(ConversationDelegate.role + 1, unread)
@@ -5164,6 +5362,9 @@ class MailInboxView(QWidget):
             self.localPageRequested.emit(0)
 
     def _search_saved_mail(self):
+        if self.filter_button.isChecked():
+            self._apply_filters()
+            return
         if self.local_mode and self.connection_state == "connected":
             # Executing a server search reloads the current thread list; a
             # typed inline reply is still UNSAVED until its submission.
@@ -5291,7 +5492,7 @@ class MailInboxView(QWidget):
             self.thread_list.setCurrentRow(-1)
         if self.connection_state != "connected" or not self.reply_editor.isHidden():
             return
-        if total == 0 and self.local_mode and (self.quick_filter.currentIndex() or query):
+        if total == 0 and self.local_mode and (self.quick_filter.currentIndex() or query or self.active_criteria):
             self._show_empty("No matching conversations", "Clear the filter or change the search.")
         elif total == 0:
             title = {'inbox':'Inbox is empty', 'archive':'Archive is empty',
@@ -6040,6 +6241,8 @@ class MailInboxView(QWidget):
         self.undo_batch.setEnabled(False)
         self.quick_filter.setEnabled(False)
         self.search_scope.setEnabled(False)
+        self.filters.setEnabled(False)
+        self.filter_button.setEnabled(False)
         self.mail_sort.setEnabled(False)
         self.thread_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._open_composer(mailbox, "Reply")
@@ -6115,6 +6318,8 @@ class MailInboxView(QWidget):
             self.reply_recovery.stop()
         self.quick_filter.setEnabled(self._folder not in ("sent", "drafts"))
         self.search_scope.setEnabled(self._folder not in ("sent", "drafts"))
+        self.filters.setEnabled(not self._grouping)
+        self.filter_button.setEnabled(not self._grouping)
         self.mail_sort.setEnabled(True)
         self.reply_editor.hide()
         self.reply_files.hide()

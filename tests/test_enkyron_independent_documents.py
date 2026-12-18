@@ -13,6 +13,7 @@ try:
     from PySide6 import QtWidgets as W
     from PySide6.QtCore import Qt
     from desktop import enkyron_ticket_files as files
+    from desktop.enkyron import _received_rows, _display_date
 except ModuleNotFoundError as error:
     if error.name != "PySide6":
         raise
@@ -25,12 +26,12 @@ def workspace():
     tree = ast.parse(path.read_text(encoding="utf8"))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "EnkyronWindow")
     methods = {"independent_work_window", "open_dossier_linked_documents",
-               "open_new_ticket", "preview_mail_attachment_text", "open_mail_attachments"}
+               "open_new_ticket", "open_mail_attachments"}
     cls.body = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in methods]
     tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef)
                  and n.name in {"make_workspace_window", "section_title"}] + [cls]
     env = {name: getattr(W, name) for name in dir(W) if name.startswith("Q")}
-    env.update(Qt=Qt, ticket_files=files)
+    env.update(Qt=Qt, ticket_files=files, _received_rows=_received_rows, _display_date=_display_date)
     exec(compile(tree, str(path), "exec"), env)
     return env["EnkyronWindow"]()
 
@@ -101,6 +102,21 @@ class IndependentDocuments(unittest.TestCase):
 
     def test_mail_preview_is_nonmodal(self):
         w = self.owner
-        w.preview_mail_attachment_text("support", "t", {"filename":"sample.txt"})
+        # Current attachment entry point opens a non-modal picker before inline preview.
+        w.bridge.call.side_effect = None
+        w.open_mail_attachments("support", "t")
+        w.bridge.call.call_args.kwargs["callback"](dict(available=True, items=[
+            dict(filename="sample.txt", size=12, state="metadata_only",
+                 message_id="a"*36, attachment_id="file-a")]), None)
+        dialog = next(iter(w._independent_work_windows.values()))
+        self.assertTrue(dialog.isVisible())
+        self.assertFalse(dialog.isModal())
+        self.assertIsNone(dialog.parent())
+        self.assertTrue(dialog.windowFlags() & Qt.WindowType.WindowMinMaxButtonsHint)
+        dialog.resize(850, 420)
+        dialog.move(100, 120)
+        self.assertTrue(dialog.findChild(W.QLineEdit).isVisible())
+        self.assertEqual(dialog.findChild(W.QListWidget).count(), 1)
+        self.assertEqual(w.bridge.call.call_count, 1)
         self.assertIsNone(self.app.activeModalWidget())
         self.assertEqual(len(w._independent_work_windows), 1)

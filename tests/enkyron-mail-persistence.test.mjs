@@ -62,6 +62,26 @@ test('Mail survives sync and reopening with its filing and read status', async t
     assert.equal(result.has_more,false);
   }
   assert.equal((await call('localMailList',{filter:'flagged'})).items.length,0);
+  await db.exec('ALTER TABLE enkyron_mail_attachment_quarantine ADD COLUMN original_filename text');
+  await db.query("UPDATE enkyron_mail_attachment_quarantine SET original_filename=mailbox_key||'-April.PDF'");
+  const compound = criteria=>call('localMailList',{folder:'all',mailbox,criteria});
+  const spec={from:'DEMO',to:'support@',subject:'review',body:'London',unread:true,
+    attachments:true,filename:'april.pdf'};
+  assert.deepEqual((await compound(spec)).items.map(m=>m.id),[thread_id]);
+  assert.equal((await compound({...spec,filename:'direction-'})).items.length,0);
+  assert.equal((await compound({...spec,flagged:true})).items.length,0);
+  assert.equal((await compound({...spec,body:'%'})).items.length,0);
+  assert.equal((await compound({...spec,from:"' OR 1=1 --"})).items.length,0);
+  const secondId=randomUUID();
+  await db.query(`INSERT INTO enkyron_mail_local_messages
+    (workspace_key,mailbox_key,thread_id,message_id,sender,recipients,subject,body_text,created_at)
+    VALUES ('local:demo','support',$1,$2,'other@example.org','[]','Re: Review','Paris',$3)`,
+    [thread_id,secondId,date]);
+  assert.equal((await compound({from:'other',filename:'April'})).items.length,0);
+  assert.equal((await compound({from:'demo',body:'Paris'})).items.length,0);
+  await db.query("DELETE FROM enkyron_mail_local_messages WHERE message_id=$1",[secondId]);
+  for(const bad of [{},{to:''},{filename:'a'.repeat(121)},{unread:'yes'},{evil:true},[],null])
+    await assert.rejects(compound(bad),/criteria|search term/);
   await db.exec("DELETE FROM enkyron_mail_local_threads WHERE subject='Later'; DROP TABLE enkyron_mail_attachment_quarantine");
   await call('setLocalThreadRead',{...sel,unread:false});
   await call('flagLocalThread',{...sel,flagged:true});
