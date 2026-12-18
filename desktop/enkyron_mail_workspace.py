@@ -1242,6 +1242,20 @@ class MailComposer(QTextEdit):
         review.setReadOnly(True)
         review.setPlainText("\n".join(words) if words else "No unrecognized words.")
         layout.addWidget(review)
+        if words:
+            choose = QComboBox(dialog)
+            choose.addItems(words)
+            layout.addWidget(choose)
+            locate = QPushButton("Find in message", dialog)
+            def find_word():
+                cursor = self.document().find(choose.currentText(), 0,
+                    QTextDocument.FindFlag.FindWholeWords)
+                if not cursor.isNull():
+                    self.setTextCursor(cursor)
+                    dialog.accept()
+                    self.setFocus()
+            locate.clicked.connect(find_word)
+            layout.addWidget(locate)
         dialog.resize(420, 320)
         dialog.exec()
 
