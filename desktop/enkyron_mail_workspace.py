@@ -1208,8 +1208,63 @@ class MailComposer(QTextEdit):
             spelling = menu.addMenu("Spelling")
             for language, title in (("fr_FR", "French"), ("en_US", "English")):
                 spelling.addAction(title, lambda checked=False, lang=language: self.check_spelling(lang))
+            cursor = self.cursorForPosition(event.pos())
+            cursor.select(cursor.SelectionType.WordUnderCursor)
+            word = cursor.selectedText()
+            if word and len(word) <= 128 and all(ch.isalpha() or ch in "'’-" for ch in word):
+                corrections = menu.addMenu("Correct word")
+                for language, title in (("fr_FR", "French"), ("en_US", "English")):
+                    choices = corrections.addMenu(title)
+                    choices.aboutToShow.connect(
+                        lambda m=choices, lang=language, target=cursor, original=word:
+                        self.populate_word_corrections(m, lang, target, original))
         menu.exec(event.globalPos())
         menu.deleteLater()
+
+    def populate_word_corrections(self, menu, language, cursor, word):
+        import shutil
+        import subprocess
+        menu.clear()
+        executable = shutil.which("hunspell")
+        if not executable or language not in ("fr_FR", "en_US"):
+            menu.addAction("Local dictionary unavailable").setEnabled(False)
+            return
+        try:
+            result = subprocess.run(
+                [executable, "-d", language, "-a", "-i", "UTF-8"],
+                input="^" + word + "\n", text=True, encoding="utf-8",
+                capture_output=True, timeout=3, check=True)
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            menu.addAction("Local dictionary unavailable").setEnabled(False)
+            return
+        suggestions = []
+        for line in result.stdout.splitlines():
+            if line.startswith(("& ", "? ")) and ": " in line:
+                suggestions.extend(line.split(": ", 1)[1].split(", "))
+        suggestions = [value for value in dict.fromkeys(suggestions)
+                       if value and len(value) <= 256 and value != word
+                       and not any(ord(ch) < 32 or ch in "\ufffc\u2028\u2029" for ch in value)]
+        if not suggestions:
+            menu.addAction("No corrections suggested").setEnabled(False)
+        for value in suggestions[:12]:
+            action = menu.addAction(value.replace("&", "&&"))
+            action.triggered.connect(
+                lambda checked=False, text=value: self.replace_context_word(cursor, word, text))
+
+    def replace_context_word(self, cursor, original, value):
+        if self.isReadOnly() or cursor.document() != self.document() or cursor.selectedText() != original:
+            return
+        if not value or len(value) > 256 or any(ord(ch) < 32 or ch in "\ufffc\u2028\u2029" for ch in value):
+            return
+        probe = self.textCursor()
+        probe.setPosition(cursor.selectionStart())
+        probe.movePosition(probe.MoveOperation.NextCharacter, probe.MoveMode.KeepAnchor)
+        fmt = probe.charFormat()
+        cursor.beginEditBlock()
+        cursor.insertText(value, fmt)
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self.setFocus()
 
     def check_spelling(self, language):
         """Review local Hunspell suggestions without altering unrelated content."""
