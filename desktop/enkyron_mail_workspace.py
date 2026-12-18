@@ -1179,6 +1179,51 @@ class MailComposer(QTextEdit):
         self.setTextCursor(cursor)
         self.setFocus()
 
+    def contextMenuEvent(self, event):
+        menu = self.createStandardContextMenu()
+        if not self.isReadOnly():
+            menu.addSeparator()
+            menu.addAction("Paste supported formatting", self.paste_supported)
+            spelling = menu.addMenu("Spelling")
+            for language, title in (("fr_FR", "French"), ("en_US", "English")):
+                spelling.addAction(title, lambda checked=False, lang=language: self.check_spelling(lang))
+        menu.exec(event.globalPos())
+        menu.deleteLater()
+
+    def check_spelling(self, language):
+        """Optional local dictionary; never send message text to a service."""
+        import shutil
+        import subprocess
+        if language not in ("fr_FR", "en_US"):
+            return
+        executable = shutil.which("hunspell")
+        if not executable:
+            QMessageBox.information(self, "Spelling",
+                                    "Install hunspell and the French or English dictionary to check spelling locally.")
+            return
+        text = self.toPlainText()
+        if len(text) > 120000:
+            QMessageBox.warning(self, "Spelling", "Check a shorter message.")
+            return
+        try:
+            result = subprocess.run([executable, "-d", language, "-l", "-i", "UTF-8"],
+                                    input=text, text=True, encoding="utf-8",
+                                    capture_output=True, timeout=3, check=True)
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            QMessageBox.warning(self, "Spelling", "The local dictionary is unavailable.")
+            return
+        words = list(dict.fromkeys(result.stdout.splitlines()))[:200]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Spelling review")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Review unrecognized words; no automatic changes."))
+        review = QPlainTextEdit(dialog)
+        review.setReadOnly(True)
+        review.setPlainText("\n".join(words) if words else "No unrecognized words.")
+        layout.addWidget(review)
+        dialog.resize(420, 320)
+        dialog.exec()
+
     def insert_text_table(self):
         """A portable text table, not an unsupported HTML table."""
         if self.isReadOnly():
