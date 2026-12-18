@@ -66,7 +66,10 @@ class MailUXTests(unittest.TestCase):
         # exact envelope rather than assuming the first displayed row is mail.
         rows=[self.view.thread_list.item(i) for i in range(self.view.thread_list.count())]
         messages=[item for item in rows if item.data(Qt.ItemDataRole.UserRole)==("support",THREAD)]
-        self.assertEqual(len(messages),1)
+        identities=[(row.text(), repr(row.data(Qt.ItemDataRole.UserRole)),
+                     type(row.data(Qt.ItemDataRole.UserRole)).__name__)
+                    for row in rows]
+        self.assertEqual(len(messages),1,repr(identities))
         item=messages[0]
         for other in rows:
             if other is not item:
