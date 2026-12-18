@@ -1179,6 +1179,27 @@ class MailComposer(QTextEdit):
         self.setTextCursor(cursor)
         self.setFocus()
 
+    def canInsertFromMimeData(self, source):
+        # Files and remote URLs belong to the attachment workflow, not the body.
+        return bool(source and source.hasText() and not source.hasUrls()
+                    and not self.isReadOnly())
+
+    def insertFromMimeData(self, source):
+        if self.canInsertFromMimeData(source):
+            self.insertPlainText(source.text())
+
+    def dragEnterEvent(self, event):
+        if self.canInsertFromMimeData(event.mimeData()):
+            super().dragEnterEvent(event)
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        if self.canInsertFromMimeData(event.mimeData()):
+            super().dropEvent(event)
+        else:
+            event.ignore()
+
     def contextMenuEvent(self, event):
         menu = self.createStandardContextMenu()
         if not self.isReadOnly():
