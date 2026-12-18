@@ -6439,6 +6439,45 @@ class EnkyronWindow(QMainWindow):
             payload={"mailbox": mailbox, "thread_id": thread_id},
             callback=received)
 
+    def _m05_attachment_drop_zone(self, key_getter, label_getter):
+        owner = self
+
+        class AttachmentDropZone(QPushButton):
+            def accepts_files(zone, event):
+                urls = event.mimeData().urls()
+                return zone.isEnabled() and bool(urls) and all(
+                    url.isLocalFile() and url.toLocalFile() for url in urls)
+
+            def dragEnterEvent(zone, event):
+                if zone.accepts_files(event):
+                    event.acceptProposedAction()
+                else:
+                    event.ignore()
+
+            def dragMoveEvent(zone, event):
+                zone.dragEnterEvent(event)
+
+            def dropEvent(zone, event):
+                if not zone.accepts_files(event):
+                    event.ignore()
+                    return
+                try:
+                    key, label = key_getter(), label_getter()
+                    add_outgoing(key, [url.toLocalFile() for url in event.mimeData().urls()])
+                    owner._m05_outgoing_show(key, label)
+                except Exception as error:
+                    QMessageBox.warning(zone.window(), "Attachment not added", str(error)[:200])
+                    event.ignore()
+                    return
+                event.acceptProposedAction()
+
+        zone = AttachmentDropZone("Drop files here or click to attach…")
+        zone.setAcceptDrops(True)
+        zone.setAutoDefault(False)
+        zone.setMinimumHeight(44)
+        zone.setToolTip("Drop one or more local files, or click to browse")
+        return zone
+
     def _m05_outgoing_attach(self, key, label):
         parent = label.window()
         names, _ = QFileDialog.getOpenFileNames(
@@ -6558,7 +6597,9 @@ class EnkyronWindow(QMainWindow):
             inbox.m05_reply_file_label.setWordWrap(False)
 
             toolbar=QHBoxLayout()
-            attach=QPushButton("Attach files…")
+            attach=self._m05_attachment_drop_zone(
+                lambda: self._m05_reply_file_key,
+                lambda: inbox.m05_reply_file_label)
             attach.clicked.connect(
                 lambda:self._m05_outgoing_attach(
                     self._m05_reply_file_key,
@@ -6585,7 +6626,10 @@ class EnkyronWindow(QMainWindow):
             inbox.m05_reply_file_label.setTextFormat(Qt.TextFormat.PlainText)
             files = QScrollArea()
             files.setWidget(inbox.m05_reply_file_label)
-            files.setWidgetResizable(True)
+            files.setWidgetResizable(False)
+            inbox.m05_reply_file_label.file_strip = files
+            inbox.m05_reply_file_label.remove_button = remove
+            files.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             files.setFrameShape(QFrame.Shape.NoFrame)
             files.setFixedHeight(inbox.m05_reply_file_label.fontMetrics().height()
                                  + files.horizontalScrollBar().sizeHint().height() + 4)
@@ -20484,29 +20528,8 @@ class EnkyronWindow(QMainWindow):
         )
         files_toolbar=QHBoxLayout()
 
-        class AttachmentDropButton(QPushButton):
-            def dragEnterEvent(button, event):
-                urls = event.mimeData().urls()
-                if button.isEnabled() and urls and all(url.isLocalFile() for url in urls):
-                    event.acceptProposedAction()
-                else:
-                    event.ignore()
-
-            def dropEvent(button, event):
-                urls = event.mimeData().urls()
-                if not button.isEnabled() or not urls or not all(url.isLocalFile() for url in urls):
-                    event.ignore()
-                    return
-                try:
-                    add_outgoing(dialog.m05_files_key, [url.toLocalFile() for url in urls])
-                    self._m05_outgoing_show(dialog.m05_files_key, dialog.m05_files_label)
-                except Exception as error:
-                    QMessageBox.warning(dialog, "Attachment not added", str(error)[:200])
-                    event.ignore()
-                    return
-                event.acceptProposedAction()
-
-        files_add=AttachmentDropButton("Attach files…")
+        files_add=self._m05_attachment_drop_zone(
+            lambda: dialog.m05_files_key, lambda: dialog.m05_files_label)
         files_add.setAcceptDrops(not read_only)
         files_add.setToolTip("Choose files or drop local files here")
         files_add.setVisible(not read_only)
