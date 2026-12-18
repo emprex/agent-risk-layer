@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QDate, QTime, QProcess, QTimer, Qt, QSize, QUrl, QSaveFile, QIODevice, QSettings
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices, QShortcut, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QFileDialog,
@@ -6447,6 +6447,17 @@ class EnkyronWindow(QMainWindow):
         dialog = getattr(self, "crm_draft_dialog", None)
         if getattr(dialog, "m05_files_label", None) is label:
             self._queue_mail_autosave()
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        if hasattr(label, "remove_button"):
+            label.remove_button.setEnabled(bool(files))
+            label.file_strip.setVisible(bool(files))
+            total = sum(item["size"] for item in files if type(item.get("size")) is int and item["size"] > 0)
+            size = f"{total / 1048576:.1f} MB" if total >= 1048576 else f"{(total + 1023) // 1024} KB"
+            label.setText(f"Files ({len(files)}) · {size}   " + "   ·   ".join(
+                item["filename"] for item in files))
+            label.adjustSize()
+            label.file_strip.horizontalScrollBar().setValue(0)
+            return
         label.setText("Files ({}): {}".format(
             len(files),", ".join(x['filename'] for x in files))
             if files else "No files attached")
@@ -20155,21 +20166,57 @@ class EnkyronWindow(QMainWindow):
             "ENKYRON · Edit draft" if existing else "ENKYRON · New draft"
         )
         dialog = make_workspace_window(
-            title, size=(770, 620), minimum=(610, 500),
+            title, size=(860, 660), minimum=(610, 500),
             dialog_type=GuardedCompanyWindow
         )
         dialog.close_guard = self.confirm_mail_draft_close
         layout = QVBoxLayout(dialog)
-        layout.addWidget(section_title(
+        dialog.setObjectName("enkyronComposeWindow")
+        dialog.setStyleSheet("""
+            #enkyronComposeWindow {background:#f5f9fb; color:#16394b;}
+            #enkyronComposeWindow QLabel {color:#385568;}
+            #enkyronComposeWindow QLineEdit, #enkyronComposeWindow QComboBox,
+            #enkyronComposeWindow QPushButton, #enkyronComposeWindow QToolButton {
+                background:white; color:#17394b; border:1px solid #c7d7df;
+                padding:5px 8px; border-radius:5px;}
+            #enkyronComposeWindow QComboBox {padding-right:22px;}
+            #enkyronComposeWindow QToolButton:disabled {color:#768995;}
+            #enkyronComposeWindow QLineEdit:focus, #enkyronComposeWindow QComboBox:focus,
+            #enkyronComposeWindow QPushButton:focus {border-color:#147687;}
+            #enkyronComposeWindow QPushButton:hover, #enkyronComposeWindow QToolButton:hover,
+            #enkyronComposeWindow QToolButton:checked {background:#dceff2;}
+            #enkyronComposeWindow QPushButton:disabled {background:#eef3f5;color:#728691;}
+            #enkyronComposeWindow QPushButton#enkyronMailSend:enabled {
+                background:#146b7b;color:white;font-weight:600;padding:6px 14px;}
+            #enkyronComposeWindow QPushButton#enkyronMailSend:hover {background:#105663;}
+            #enkyronComposeWindow QLineEdit#composeSubject {font-weight:600;}
+            #enkyronComposeWindow QLabel#draftStatus {color:#116778;font-weight:600;}
+        """)
+        layout.setContentsMargins(14, 10, 14, 12)
+        layout.setSpacing(5)
+        header = QHBoxLayout()
+        heading = QLabel(
             "MESSAGE SUBMITTED THROUGH RESEND" if submitted else
             "EXTERNAL SEND (OPERATOR REPORTED)" if reported else
-            "EDIT DRAFT" if existing else "NEW DRAFT"
-        ))
+            "Edit draft" if existing else "New message"
+        )
+        heading.setStyleSheet("font-size:17px;font-weight:600;color:#12384c;")
+        header.addWidget(heading)
+        dialog.save_status = QLabel()
+        dialog.save_status.setObjectName("draftStatus")
+        dialog.save_status.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.save_status.setWordWrap(True)
+        header.addStretch()
+        header.addWidget(dialog.save_status)
+        layout.addLayout(header)
         prospect = QLabel(
             "Company: {}".format(draft.get("company_name_at_creation") or "Unknown")
         )
         prospect.setTextFormat(Qt.TextFormat.PlainText)
         self.crm_mail_company_label = prospect
+        prospect.setWordWrap(True)
+        if not read_only and not draft.get("company_name_at_creation"):
+            prospect.setText("Company: Independent email" if not draft.get("company_id") else "Company: Linked CRM record")
         layout.addWidget(prospect)
         warning = QLabel(
             "The operator recorded an external send. ENKYRON has not verified "
@@ -20178,8 +20225,7 @@ class EnkyronWindow(QMainWindow):
             "ENKYRON has recorded a submission to Resend. "
             "The provider's acceptance is not delivery confirmation. "
             "This submitted message is read-only; do not resend it." if submitted else
-            "Compose a message, save it locally or send with explicit recipient "
-            "confirmation when Resend is configured. Saving never sends."
+            "Saving never sends. Review recipients before sending through Resend."
         )
         if draft.get("_outreach_proposal"):
             warning.setText(
@@ -20269,14 +20315,25 @@ class EnkyronWindow(QMainWindow):
         cc_label = form.labelForField(self.crm_mail_cc)
         bcc_label = form.labelForField(self.crm_mail_bcc)
 
+        more, cc, bcc = self.crm_mail_more, self.crm_mail_cc, self.crm_mail_bcc
+
+        def copy_summary():
+            counts = []
+            for title, edit in (("Cc", cc), ("Bcc", bcc)):
+                count = sum(bool(part.strip()) for part in re.split(r"[,;]", edit.text()))
+                if count:
+                    counts.append(f"{title} ({count})")
+            more.setText("Hide Cc / Bcc" if more.isChecked() else " · ".join(counts) or "Cc / Bcc")
+
+        cc.textChanged.connect(copy_summary)
+        bcc.textChanged.connect(copy_summary)
+
         def toggle_extra_recipients(expanded):
-            self.crm_mail_cc.setVisible(expanded)
-            self.crm_mail_bcc.setVisible(expanded)
+            cc.setVisible(expanded)
+            bcc.setVisible(expanded)
             cc_label.setVisible(expanded)
             bcc_label.setVisible(expanded)
-            self.crm_mail_more.setText(
-                "Hide Cc / Bcc" if expanded else "Cc / Bcc"
-            )
+            copy_summary()
 
         self.crm_mail_more.toggled.connect(toggle_extra_recipients)
         self.crm_mail_more.setChecked(
@@ -20284,6 +20341,7 @@ class EnkyronWindow(QMainWindow):
         )
         toggle_extra_recipients(self.crm_mail_more.isChecked())
         self.crm_mail_subject = QLineEdit()
+        self.crm_mail_subject.setObjectName("composeSubject")
         self.crm_mail_subject.setMaxLength(200)
         self.crm_mail_subject.setPlaceholderText("Subject")
         self.crm_mail_subject.setText(draft.get("subject") or "")
@@ -20292,6 +20350,8 @@ class EnkyronWindow(QMainWindow):
         layout.addLayout(form)
         self.crm_mail_body = MailComposer()
         layout.addWidget(self.crm_mail_body.bar)
+        self.crm_mail_body.setStyleSheet(self.crm_mail_body.styleSheet() +
+            " QTextEdit {font-size:11pt; padding:12px;}")
         self.crm_mail_body.bar.setVisible(not read_only)
         self.crm_mail_body.setPlaceholderText(
             "Write your message here."
@@ -20328,8 +20388,16 @@ class EnkyronWindow(QMainWindow):
         layout.addLayout(files_toolbar)
 
         dialog.m05_files_label=QLabel()
-        dialog.m05_files_label.setWordWrap(True)
-        layout.addWidget(dialog.m05_files_label)
+        strip = QScrollArea()
+        strip.setFrameShape(QFrame.Shape.NoFrame)
+        strip.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        strip.setFixedHeight(dialog.m05_files_label.fontMetrics().height()
+                             + strip.horizontalScrollBar().sizeHint().height() + 6)
+        strip.setWidget(dialog.m05_files_label)
+        dialog.m05_files_label.file_strip = strip
+        dialog.m05_files_label.remove_button = files_remove
+        dialog.m05_files_label.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(strip)
 
         files_add.clicked.connect(
             lambda:self._m05_outgoing_attach(
@@ -20382,9 +20450,7 @@ class EnkyronWindow(QMainWindow):
         close = QPushButton("Close")
         close.clicked.connect(dialog.reject)
         buttons.addWidget(close)
-        dialog.save_status = QLabel()
-        dialog.save_status.setTextFormat(Qt.TextFormat.PlainText)
-        buttons.addWidget(dialog.save_status)
+
         buttons.addStretch()
         self.crm_mail_save = QPushButton("Save draft")
         self.crm_mail_save.setObjectName("enkyronMailSave")
@@ -20463,6 +20529,14 @@ class EnkyronWindow(QMainWindow):
         if not read_only:
             self.crm_mail_to.textEdited.connect(self.mail_recipient_text_edited)
             self.crm_mail_to_completer.activated[str].connect(self.choose_mail_recipient)
+        if not read_only:
+            # Keep Enter in recipient fields from activating an unrelated action.
+            for button in dialog.findChildren(QPushButton):
+                button.setAutoDefault(False)
+            focus = (self.crm_mail_to if not self.crm_mail_to.text().strip() else
+                     self.crm_mail_subject if not self.crm_mail_subject.text().strip() else
+                     self.crm_mail_body)
+            focus.setFocus()
         dialog.show()
         if draft.get("_outreach_proposal") and not read_only:
             self._prepare_outreach_brochure(dialog)
@@ -20475,6 +20549,9 @@ class EnkyronWindow(QMainWindow):
                     (draft.get("subject") or "").strip(), (draft.get("body_text") or "").strip())
             timer = QTimer(dialog)
             dialog.autosave = timer
+            self.crm_mail_save.setToolTip("Save and close · Ctrl+S saves without closing")
+            dialog.save_shortcut = QShortcut(QKeySequence.StandardKey.Save, dialog)
+            dialog.save_shortcut.activated.connect(lambda: self._autosave_mail_draft(dialog))
             timer.setSingleShot(True)
             timer.setInterval(5000)
             timer.timeout.connect(lambda: self._autosave_mail_draft(dialog))
