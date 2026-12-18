@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {
   mailAddress,validateRecipientGroups
 } from './enkyron-mail-recipient-policy.mjs';
+import {renderMailFormatting,MAIL_FORMAT_LIMITS} from './enkyron-mail-formatting.mjs';
 
 const SENDERS=Object.freeze({
   direction:'guillaume.strohecker@agentrisklayer.com',
@@ -53,6 +54,12 @@ export function prepareProfessionalMailPayload(draft, styles){
 }
 
 export function professionalPayloadFingerprint(payload){
+  // The reviewed text alternative may be longer than the canonical draft:
+  // named links expose their HTTPS target and image placeholders become text.
+  const text=payload?.text;
+  if(typeof text!=='string'||!text.trim()||text.length>MAIL_FORMAT_LIMITS.alternative||
+      /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text))
+    throw Error('M03 invalid message body');
   const normalized=prepareProfessionalMailPayload({
     mailbox_key:Object.entries(SENDERS)
       .find(([,address])=>address===payload?.from)?.[0],
@@ -61,8 +68,9 @@ export function professionalPayloadFingerprint(payload){
     cc_recipients:payload?.cc,
     bcc_recipients:payload?.bcc,
     subject:payload?.subject,
-    body_text:payload?.text
+    body_text:'Validated presentation'
   });
+  normalized.text=text;
 
   if (payload.html !== undefined) normalized.html = payload.html;
   if (payload.attachments !== undefined) normalized.attachments = payload.attachments;
@@ -75,71 +83,22 @@ export function professionalPayloadFingerprint(payload){
     .digest('hex');
 }
 
-// Positions are UTF-16 offsets into the saved text, matching QTextCursor.
-// The editor cannot supply markup, arbitrary CSS or a hidden link target.
+// UTF-16 offsets refer to the canonical saved text. Only enumerated styles,
+// bounded PNGs, explicit HTTPS links and text-verified tables are accepted.
 export function mailPresentation(text, styles) {
-  if (styles === undefined) return {};
+  if (styles === undefined) {
+    if (text.includes('\uFFFC')) throw Error('Missing inline image. Reinsert it before sending.');
+    return {};
+  }
   const attachments = [];
-  const html = formatMailText(text,styles,attachments);
-  if (html.includes('\uFFFC')) throw Error('Missing inline image. Reinsert it before sending.');
-  return attachments.length ? {text:text.replaceAll('\uFFFC','[Image]'),html,attachments} : {html};
+  const rendered = renderMailFormatting(text,styles,attachments);
+  return {...(rendered.changedText ? {text:rendered.text} : {}),
+    html:rendered.html,...(attachments.length ? {attachments} : {})};
 }
 
+// Retained entry point for existing send/reply callers and regression tests.
 export function formatMailText(text, runs, attachments=[]) {
-  if (!Array.isArray(runs) || !runs.length || runs.length > 300)
-    throw Error('Invalid email formatting');
-  const fonts = ['', 'Arial', 'Georgia', 'Verdana', 'Courier New'];
-  const sizes = [0, 10, 11, 12, 14, 16, 18, 24];
-  const colors = ['', '#1565c0', '#00796b', '#873ea8', '#b32636', '#934700', '#475569'];
-  const escape = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;')
-    .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
-  const plain = s => escape(s).replace(/\r?\n/g,'<br>');
-  let end = 0, html = '<div style="white-space:pre-wrap">';
-  for (const run of runs) {
-    if (Array.isArray(run) && run.length === 4 && run[2] === 'png') {
-      const [a,b,,content] = run;
-      if (!Number.isSafeInteger(a) || a < end || b !== a + 1 || text[a] !== '\uFFFC' ||
-          typeof content !== 'string' || content.length > 350000 || attachments.length >= 4)
-        throw Error('Invalid inline image');
-      const bytes = Buffer.from(content,'base64');
-      if (bytes.toString('base64') !== content || bytes.length < 45 ||
-          bytes.subarray(0,16).toString('hex') !== '89504e470d0a1a0a0000000d49484452' ||
-          bytes.readUInt32BE(16) < 1 || bytes.readUInt32BE(16) > 640 ||
-          bytes.readUInt32BE(20) < 1 || bytes.readUInt32BE(20) > 640 ||
-          bytes.subarray(-12).toString('hex') !== '0000000049454e44ae426082')
-        throw Error('Invalid inline PNG');
-      const id = 'img-' + a + '-' + createHash('sha256').update(bytes).digest('hex');
-      attachments.push({filename:'image-'+attachments.length+'.png',content,content_id:id,content_type:'image/png'});
-      html += plain(text.slice(end,a)) + '<img alt="Image" style="max-width:100%;height:auto" src="cid:'+id+'">';
-      end = b;
-      continue;
-    }
-
-    if (!Array.isArray(run) || run.length !== 6 || !run.every(Number.isSafeInteger))
-      throw Error('Invalid email style');
-    const [a,b,bits,font,size,color] = run;
-    if (a < end || b <= a || b > text.length || bits < 0 || bits > 7 ||
-        !Object.hasOwn(fonts,font) || !Object.hasOwn(sizes,size) || !Object.hasOwn(colors,color) ||
-        [a,b].some(p => /[\uDC00-\uDFFF]/.test(text.charAt(p))))
-      throw Error('Invalid email style range');
-    const css = [];
-    if (bits & 1) css.push('font-weight:bold');
-    if (bits & 2) css.push('font-style:italic');
-    if (bits & 4) css.push('text-decoration:underline');
-    if (font) css.push('font-family:' + fonts[font]);
-    if (size) css.push('font-size:' + sizes[size] + 'pt');
-    if (color) css.push('color:' + colors[color]);
-    const value = text.slice(a,b);
-    let body = plain(value);
-    if ((bits & 4) && /^https:\/\/[^\s<>"\\]+$/.test(value)) {
-      const url = new URL(value);
-      if (url.username || url.password) throw Error('Invalid link');
-      body = '<a href="' + escape(value) + '">' + body + '</a>';
-    }
-    html += plain(text.slice(end,a)) + '<span style="' + css.join(';') + '">' + body + '</span>';
-    end = b;
-  }
-  return html + plain(text.slice(end)) + '</div>';
+  return renderMailFormatting(text,runs,attachments).html;
 }
 
 // Only canonical UTC instants from the explicit scheduling review are accepted.
