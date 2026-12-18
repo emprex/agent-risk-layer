@@ -78,3 +78,31 @@ class NotificationTests(unittest.TestCase):
             self.view.set_owner_mailboxes({})
             next(iter(self.view._notifiers)).waitForFinished(5000)
             self.assertEqual(len(opened), 1)
+
+    def test_notification_menu_stays_visible_and_shares_layout_settings(self):
+        from PySide6.QtWidgets import QWidget
+        v = self.view
+        v.install_day_panel(QWidget())
+        v.show()
+        button = v.notification_button
+        self.assertEqual(button.menu().actions(), [v.alerts, v.subject_preview])
+        self.assertIn(v.alerts, v.list_layout.menu().actions())
+        self.assertFalse(button.icon().isNull())
+        for width in (1370, 1050):
+            v.resize(width, 740)
+            for index in range(v.ribbon_tabs.count()):
+                v.ribbon_tabs.setCurrentIndex(index)
+                self.app.processEvents()
+                self.assertTrue(button.isVisible())
+                self.assertLess(button.geometry().right(), v.new_email_button.geometry().left())
+                self.assertGreater(button.geometry().left(), v.ribbon_tabs.geometry().right())
+                self.assertLess(v.collapse.geometry().right(), width)
+                self.assertEqual(button.text(), "Notifications On" if width >= 1100 else "Alerts On")
+        v.collapse.click()
+        self.assertTrue(button.isVisible())
+        button.menu().actions()[0].trigger()
+        self.assertEqual(button.accessibleName(), "Notifications Off")
+        self.assertFalse(v.subject_preview.isEnabled())
+        v.alerts.trigger()
+        self.assertEqual(button.accessibleName(), "Notifications On")
+        self.assertTrue(v.subject_preview.isEnabled())

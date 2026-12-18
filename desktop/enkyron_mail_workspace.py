@@ -248,6 +248,27 @@ def _folder_icon(key):
     return QIcon(pix)
 
 
+def _notification_icon(enabled):
+    pix = QPixmap(40, 40)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor("#146b7b" if enabled else "#566574"), 3,
+                        Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.drawArc(9, 6, 22, 22, 0, 180 * 16)
+    painter.drawLine(20, 3, 20, 6)
+    for x, edge in ((9, 5), (31, 35)):
+        painter.drawLine(x, 17, x, 24)
+        painter.drawLine(x, 24, edge, 29)
+    painter.drawLine(5, 29, 35, 29)
+    painter.drawArc(16, 30, 8, 6, 180 * 16, 180 * 16)
+    if not enabled:
+        painter.drawLine(4, 4, 36, 36)
+    painter.end()
+    pix.setDevicePixelRatio(2)
+    return QIcon(pix)
+
+
 def _envelope_icon():
     pix = QPixmap(152, 120)
     pix.fill(Qt.GlobalColor.transparent)
@@ -2175,6 +2196,22 @@ class MailInboxView(QWidget):
         self.subject_preview = layout_menu.addAction("Show subject in notifications")
         self.alerts.setCheckable(True)
         self.subject_preview.setCheckable(True)
+        self.notification_button = QToolButton()
+        self.notification_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.notification_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.notification_button.setIconSize(QSize(19, 19))
+        self.notification_button.setStyleSheet(
+            "QToolButton {background:white;border:1px solid #beced5;border-radius:4px;"
+            "padding:6px 16px 6px 7px;color:#19465b;}"
+            "QToolButton:hover {background:#e5f1f4;}"
+            "QToolButton::menu-indicator {subcontrol-position:right center;right:3px;}")
+        menu = QMenu(self.notification_button)
+        menu.addAction(self.alerts)
+        menu.addAction(self.subject_preview)
+        self.notification_button.setMenu(menu)
+        self.quick_access.insertWidget(self.quick_access.indexOf(self.new_email_button),
+                                       self.notification_button)
+        self.notification_button.hide()
         self._notifiers = set()
         self._folded_dates = set()
         self._section_day = datetime.now().date()
@@ -2954,6 +2991,8 @@ class MailInboxView(QWidget):
         self.alerts.setChecked(self.preferences.value("notifications", True, type=bool))
         self.subject_preview.setChecked(self.preferences.value("notifySubject", False, type=bool))
         self.subject_preview.setEnabled(self.alerts.isChecked())
+        self._alert_caption()
+        self.notification_button.show()
         self.alerts.toggled.connect(self._toggle_alerts)
         self.subject_preview.toggled.connect(lambda v: self.preferences.setValue("notifySubject", v))
         self.notify_since = QDateTime.currentMSecsSinceEpoch()
@@ -2961,7 +3000,18 @@ class MailInboxView(QWidget):
         self._show_empty("Inbox is empty",
                          "Press Send / Receive to import from Resend.")
 
+    def _alert_caption(self):
+        enabled = self.alerts.isChecked()
+        state = "On" if enabled else "Off"
+        button = self.notification_button
+        label = "Notifications " + state
+        button.setAccessibleName(label)
+        button.setToolTip(label + " · Change desktop alerts and subject preview")
+        button.setText(label if self.width() >= 1100 else "Alerts " + state)
+        button.setIcon(_notification_icon(enabled))
+
     def _toggle_alerts(self, enabled):
+        self._alert_caption()
         self.preferences.setValue("notifications", enabled)
         self.subject_preview.setEnabled(enabled)
         self.notify_since = QDateTime.currentMSecsSinceEpoch()
@@ -6024,6 +6074,8 @@ class MailInboxView(QWidget):
         self.reply_target.clear()
 
     def resizeEvent(self, event):
+        if self.local_mode and hasattr(self, "notification_button"):
+            self._alert_caption()
         super().resizeEvent(event)
         if hasattr(self, "sync_note"):
             self._sync_feedback()
