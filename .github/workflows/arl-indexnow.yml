@@ -56,7 +56,11 @@ jobs:
               print('No public page changes to submit.')
               raise SystemExit(0)
 
-          key, = [p[5:-4] for p in tree if re.fullmatch(r'site/[a-zA-Z0-9-]{32}\.txt', p)]
+          # Pin the public IndexNow key. Other verification files also use 32-character names.
+          key = '20341f751a855106fe2704528ad66897'
+          key_path = 'site/' + key + '.txt'
+          if key_path not in tree or git('show', after + ':' + key_path) != key.encode():
+              raise SystemExit('Missing or mismatched public IndexNow key file')
           key_url = base + '/' + key + '.txt'
           pending[key_url] = key.encode()
           urls = sorted(set(pending) - {key_url})

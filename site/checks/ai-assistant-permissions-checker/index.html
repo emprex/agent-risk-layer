@@ -12,14 +12,14 @@
 <script src="/checks/review.js" defer></script>
 </head><body class="arl-page">
 <header class="arl-site-header"><div class="arl-site-shell arl-site-header-inner"><a class="arl-site-brand" href="/" aria-label="AgentRiskLayer home">AgentRiskLayer</a><nav class="arl-site-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/cyber-investigations.html">Cyber Investigations</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html">Research</a><a class="arl-site-cta" href="/#request">Request an assessment</a></nav></div></header>
-<main class="shell arl-guide">
+<main class="shell arl-guide" aria-labelledby="page-title">
 <p class="eyebrow">AgentRiskLayer / London, UK</p>
-<h1>AI assistant permissions checker</h1><p class="lede">A manual checklist for a product owner and an engineer. For each item record confirmed, missing or unknown, together with the evidence and its owner. No account connection or upload is needed.</p>
+<h1 id="page-title">AI assistant permissions checker</h1><p class="lede">A manual checklist for a product owner and an engineer. For each item record confirmed, missing or unknown, together with the evidence and its owner. No account connection or upload is needed.</p>
 <section class="arl-insight"><h2>Identity and reach</h2><p>Which principal executes the tool call? Compare the user’s access with the service account’s effective role. Record the resource and tenant boundary for each read and write.</p></section>
 <section class="arl-insight"><h2>Tools and consent</h2><p>List the actions available to this session. Separate reading, drafting, publishing and deleting. For each external action, identify who approves the exact destination and content.</p></section>
 <section class="arl-insight"><h2>Revocation and evidence</h2><p>What happens when access is removed? Record when the revocation takes effect and which decision log proves it. If the evidence is incomplete, request a scoped review. For repository discovery, see <a href="/guardian.html">ARL Guardian</a>.</p></section>
-<section class="arl-insight" data-review>
-<h2>Review one assistant session</h2>
+<section class="arl-insight" data-review aria-labelledby="review-title">
+<h2 id="review-title">Review one assistant session</h2>
 <p>Mark a control Missing if it is absent and Unknown if evidence is unavailable. Your answers stay in this tab. This self-review does not certify security.</p>
 <ul>
 <li>Can you identify the account that executes each tool call?</li>
