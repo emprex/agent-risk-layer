@@ -4,9 +4,9 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QComboBox,
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextCursor
 if __package__:
-    from .enkyron_mail_templates import TemplateLibrary, CATEGORIES, render_text
+    from .enkyron_mail_templates import TemplateLibrary, CATEGORIES, render_text, render_styled
 else:
-    from enkyron_mail_templates import TemplateLibrary, CATEGORIES, render_text
+    from enkyron_mail_templates import TemplateLibrary, CATEGORIES, render_text, render_styled
 
 def open_templates(parent, editor, subject, values):
     library = TemplateLibrary()
@@ -95,9 +95,7 @@ def open_templates(parent, editor, subject, values):
             raise ValueError("Resolved template exceeds composer limits")
         if not resolved_body.strip():
             raise ValueError("Empty template")
-        runs = body.structured_runs()
-        if runs and resolved_body != body.toPlainText():
-            raise ValueError("Use plain text for dynamic body variables in styled templates")
+        resolved_body, runs = render_styled(body.toPlainText(), body.structured_runs(), context)
         state["preview"] = (resolved_subject, resolved_body, runs)
         preview.setPlainText(resolved_subject + "\n\n" + resolved_body)
         if runs:
