@@ -16,9 +16,11 @@ def _m05_outgoing_folder(key):
 def list_outgoing(key):
     folder = _m05_outgoing_folder(key)
     manifest = folder/'manifest.json'
-    if not manifest.exists(): return []
     if folder.is_symlink() or manifest.is_symlink():
         raise ValueError('Unsafe attachment storage')
+    if not folder.exists(): return []
+    if not manifest.is_file():
+        raise ValueError('Attachment manifest missing or unreadable. Check the original files.')
     return _manifest_items(manifest.read_text(encoding='utf-8'))
 
 def _manifest_items(raw):
@@ -88,6 +90,11 @@ def add_outgoing(key, paths):
     except Exception:
         for file in created:
             file.unlink(missing_ok=True)
+        if not (folder/'manifest.json').exists():
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
         raise
     return items
 
