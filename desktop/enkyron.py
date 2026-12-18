@@ -6886,9 +6886,13 @@ class EnkyronWindow(QMainWindow):
             QMessageBox.warning(self, "Follow-up text",
                                 "Enter a follow-up (maximum 12 KB).")
             return
-        if (inbox.reply_body.runs() or inbox.reply_cc.text().strip()
-                or inbox.reply_bcc.text().strip()
-                or getattr(getattr(inbox, "m05_reply_file_label", None), "review_files", [])):
+        if __package__:
+            from .enkyron_mail_send_review import quick_followup_supported
+        else:
+            from enkyron_mail_send_review import quick_followup_supported
+        if not quick_followup_supported(inbox.reply_body.runs(), inbox.reply_cc.text(),
+                inbox.reply_bcc.text(),
+                getattr(getattr(inbox, "m05_reply_file_label", None), "review_files", [])):
             QMessageBox.warning(self, "Follow-up",
                 "This quick follow-up supports plain text only. Use the full composer for formatting, CC, BCC or attachments.")
             return
@@ -21477,6 +21481,10 @@ class EnkyronWindow(QMainWindow):
                     str(error or "Read-only PostgreSQL review failed. No email sent."))
                 return
 
+            if __package__:
+                from .enkyron_mail_send_review import reviewed_recipient_warnings
+            else:
+                from enkyron_mail_send_review import reviewed_recipient_warnings
             review = QDialog(dialog)
             review.setWindowTitle("Review exact saved email — SEND approval")
             review.setModal(True)
@@ -21488,6 +21496,10 @@ class EnkyronWindow(QMainWindow):
                 "Verify every recipient, especially hidden BCC, and the FULL body. "
                 "SEND transmits this exact saved revision."
             ))
+            for warning in reviewed_recipient_warnings(payload):
+                advisory = QLabel(warning)
+                advisory.setWordWrap(True)
+                layout.addWidget(advisory)
             if scheduled_at:
                 review.setWindowTitle("Review scheduled email")
                 details = QLabel("Schedule for " + self.schedule_label(scheduled_at)
