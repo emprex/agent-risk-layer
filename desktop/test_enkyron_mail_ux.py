@@ -187,6 +187,58 @@ class AttachmentRecoveryTests(unittest.TestCase):
             add_outgoing(self.key, [source, invalid])
         self.assertEqual(verified_outgoing(self.key)[0], records)
 
+    def test_reply_snapshot_roundtrip_with_recipients_and_files(self):
+        from types import SimpleNamespace
+        from desktop.enkyron_reply_recovery import ReplyRecovery
+        from desktop.enkyron_mail_outgoing import add_outgoing, list_outgoing
+        from PySide6.QtWidgets import QLabel
+        app = QApplication.instance() or QApplication([])
+        source = self.root / "reply.txt"
+        source.write_text("synthetic attachment")
+        records = add_outgoing(self.key, [source])
+        snapshot = self.root / "recovery" / "reply.json"
+
+        def make_view():
+            view = MailInboxView()
+            view.m05_reply_file_label = QLabel(view)
+            view.m05_reply_file_label.review_files = []
+            window = SimpleNamespace(mail_inbox=view, _m05_reply_file_key=self.key)
+            def show(key, label):
+                label.review_files = list_outgoing(key)
+            window._m05_outgoing_show = show
+            recovery = ReplyRecovery(window)
+            recovery.threaded = True
+            recovery.sender = "From: synthetic"
+            recovery.path = snapshot
+            view.reply_send.setEnabled(True)
+            return view, recovery
+
+        first, writer = make_view()
+        second = None
+        try:
+            original = "  Synthetic reply\\nSecond line  "
+            first.reply_body.setPlainText(original)
+            first.reply_cc.setText("cc@example.invalid")
+            first.reply_bcc.setText("bcc@example.invalid")
+            first.m05_reply_file_label.review_files = records
+            self.assertTrue(writer.save())
+            writer.stop()
+            source.unlink()
+            import json
+            second, reader = make_view()
+            reader.restore(json.loads(snapshot.read_text()))
+            self.assertEqual(second.reply_body.toPlainText(), original)
+            self.assertEqual(second.reply_cc.text(), "cc@example.invalid")
+            self.assertEqual(second.reply_bcc.text(), "bcc@example.invalid")
+            self.assertEqual(second.m05_reply_file_label.review_files, records)
+            reader.stop()
+        finally:
+            for view in (first, second):
+                if view is not None:
+                    view.close()
+                    view.deleteLater()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
     def test_corrupted_blob_is_rejected(self):
         from desktop.enkyron_mail_outgoing import add_outgoing, verified_outgoing, _m05_outgoing_folder
         source = self.root / "first.txt"
