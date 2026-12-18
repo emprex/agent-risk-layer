@@ -3910,6 +3910,8 @@ class MailInboxView(QWidget):
             "QListWidget::item {padding:6px; color:#1f384c; border-bottom:1px solid #e4ebef;}"
             "QListWidget::item:selected {background:#d9edf6; color:#123f55; border-left:3px solid #176c7b;}")
         layout.addWidget(listing)
+        rule_summary = QLabel()
+        layout.addWidget(rule_summary)
         controls = QHBoxLayout()
         layout.addLayout(controls)
         up, down, edit, remove = [QPushButton(t) for t in ("Move up", "Move down", "Edit", "Remove")]
@@ -3982,6 +3984,8 @@ class MailInboxView(QWidget):
         condition()
 
         def controls_state(*_):
+            enabled_count = sum(bool(r.get("enabled", True)) for r in rules)
+            rule_summary.setText(f"{enabled_count} enabled / {len(rules)} rules · evaluated in list order")
             i = listing.currentRow()
             preview.setEnabled(hasattr(self, "rule_bridge") and editing is None and 0 <= i < len(rules)
                                and rules[i].get("enabled", True))
@@ -4080,13 +4084,19 @@ class MailInboxView(QWidget):
             return True
 
         def finish():
-            if (editing is None and not term.text().strip()) or append():
+            if editing is None and not term.text().strip():
+                dialog.accept()
+            elif append():
                 dialog.accept()
 
         def discard():
-            if listing.currentRow() >= 0:
-                rules.pop(listing.currentRow())
-                refresh()
+            i = listing.currentRow()
+            if 0 <= i < len(rules) and QMessageBox.question(
+                    dialog, "Remove rule", "Remove the selected rule? Existing filed messages will not be moved.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                rules.pop(i)
+                refresh(i)
 
         def show_preview():
             i = listing.currentRow()
