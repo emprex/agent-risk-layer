@@ -6439,6 +6439,19 @@ class EnkyronWindow(QMainWindow):
             payload={"mailbox": mailbox, "thread_id": thread_id},
             callback=received)
 
+    def _open_mail_templates(self, draft):
+        if __package__:
+            from .enkyron_mail_template_ui import open_templates
+        else:
+            from enkyron_mail_template_ui import open_templates
+        def values():
+            name, address = parseaddr(self.crm_mail_to.text())
+            return {"recipient_name": name, "recipient_email": address,
+                    "company_name": draft.get("company_name_at_creation") or "",
+                    "sender_name": self.crm_mail_from.currentText()}
+        open_templates(self.crm_draft_dialog, self.crm_mail_body,
+                       self.crm_mail_subject, values)
+
     def _m05_attachment_drop_zone(self, key_getter, label_getter):
         def attach(paths):
             key, label = key_getter(), label_getter()
@@ -20517,6 +20530,10 @@ class EnkyronWindow(QMainWindow):
             self.crm_mail_from.currentIndexChanged.connect(self.crm_signature.switch)
         self.crm_mail_body.saved_runs = self.crm_mail_body.runs()
         files_toolbar.addWidget(self.crm_signature)
+        templates = QPushButton("Templates…")
+        templates.setVisible(not read_only)
+        templates.clicked.connect(lambda: self._open_mail_templates(draft))
+        files_toolbar.addWidget(templates)
         files_toolbar.addStretch()
         layout.addLayout(files_toolbar)
 
