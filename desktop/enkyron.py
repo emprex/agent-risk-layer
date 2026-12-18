@@ -46,7 +46,7 @@ if __package__:
     from .enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from .enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from .enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from .enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date
+    from .enkyron_mail_workspace import AttachmentDropZone, MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date
     from .enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from .enkyron_mission_board import MissionBoardView
     from .enkyron_pilot_lab import PilotLabPanel
@@ -62,7 +62,7 @@ else:
     from enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from enkyron_mail_workspace import MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date
+    from enkyron_mail_workspace import AttachmentDropZone, MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date
     from enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from enkyron_mission_board import MissionBoardView
     from enkyron_pilot_lab import PilotLabPanel
@@ -6440,43 +6440,11 @@ class EnkyronWindow(QMainWindow):
             callback=received)
 
     def _m05_attachment_drop_zone(self, key_getter, label_getter):
-        owner = self
-
-        class AttachmentDropZone(QPushButton):
-            def accepts_files(zone, event):
-                urls = event.mimeData().urls()
-                return zone.isEnabled() and bool(urls) and all(
-                    url.isLocalFile() and url.toLocalFile() for url in urls)
-
-            def dragEnterEvent(zone, event):
-                if zone.accepts_files(event):
-                    event.acceptProposedAction()
-                else:
-                    event.ignore()
-
-            def dragMoveEvent(zone, event):
-                zone.dragEnterEvent(event)
-
-            def dropEvent(zone, event):
-                if not zone.accepts_files(event):
-                    event.ignore()
-                    return
-                try:
-                    key, label = key_getter(), label_getter()
-                    add_outgoing(key, [url.toLocalFile() for url in event.mimeData().urls()])
-                    owner._m05_outgoing_show(key, label)
-                except Exception as error:
-                    QMessageBox.warning(zone.window(), "Attachment not added", str(error)[:200])
-                    event.ignore()
-                    return
-                event.acceptProposedAction()
-
-        zone = AttachmentDropZone("Drop files here or click to attach…")
-        zone.setAcceptDrops(True)
-        zone.setAutoDefault(False)
-        zone.setMinimumHeight(44)
-        zone.setToolTip("Drop one or more local files, or click to browse")
-        return zone
+        def attach(paths):
+            key, label = key_getter(), label_getter()
+            add_outgoing(key, paths)
+            self._m05_outgoing_show(key, label)
+        return AttachmentDropZone(attach)
 
     def _m05_outgoing_attach(self, key, label):
         parent = label.window()
