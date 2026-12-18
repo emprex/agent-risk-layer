@@ -4170,9 +4170,9 @@ class EnkyronWindow(QMainWindow):
             callback=documents_loaded
         )
 
-    def independent_work_window(self, title, size, minimum):
+    def independent_work_window(self, title, size, minimum, *, dialog_type=QDialog):
         """Keep each work view alive independently until it closes."""
-        window = make_workspace_window(title, size=size, minimum=minimum)
+        window = make_workspace_window(title, size=size, minimum=minimum, dialog_type=dialog_type)
         registry = self.__dict__.setdefault("_independent_work_windows", {})
         token = id(window)
         registry[token] = window
@@ -6989,11 +6989,69 @@ class EnkyronWindow(QMainWindow):
         self.batch_review_detach_placeholder = None
         self.batch_review_detached_window = None
 
+    def open_mail_contacts(self):
+        """Reuse CRM search without leaving the current Mail conversation."""
+        existing = getattr(self, "_mail_directory", None)
+        if existing is not None and existing.isVisible():
+            if existing.isMinimized():
+                existing.showNormal()
+            existing.raise_()
+            existing.activateWindow()
+            existing.query.setFocus()
+            return
+
+        def directory(parent, flags):
+            return RecipientPicker(parent, self.bridge, "Contacts", [], directory=True, flags=flags)
+
+        book = self.independent_work_window("ENKYRON · Address book", (680, 480), (520, 320),
+                                            dialog_type=directory)
+        self._mail_directory = book
+        mailbox = self.mail_inbox.selected_mailbox
+        sender = mailbox if mailbox in ("direction", "support") else "direction"
+        book.add.setToolTip("Prepare an unsent message from " + sender.title())
+
+        def open_crm():
+            self.navigation.setCurrentRow(2)
+            self.crm_tabs.setCurrentIndex(0)
+            if self.isMinimized():
+                self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+        book.open_crm.clicked.connect(open_crm)
+
+        def prepare(kind, email):
+            if self._mail_directory is not book or not book.isVisible():
+                return
+            row = book.results.currentItem()
+            if row is None or row.data(Qt.ItemDataRole.UserRole) != email:
+                return
+            if kind == "email":
+                draft = self.crm_draft_dialog
+                if draft is not None and draft.isVisible():
+                    book.status.setText("A draft is open. Save or close it before starting another message.")
+                    if draft.isMinimized():
+                        draft.showNormal()
+                    draft.raise_()
+                    draft.activateWindow()
+                    return
+                self.show_mail_draft_dialog({"mailbox_key": sender, "to_recipients": [email],
+                                             "company_name_at_creation": "Independent email"})
+            elif kind in ("task", "event"):
+                prefix = "Follow up with " if kind == "task" else "Meeting with "
+                self.calendar_view.open_editor(kind, prefill={
+                    "title": (prefix + email)[:200], "notes": "Contact: " + email})
+
+        book.contactRequested.connect(prepare)
+        book.finished.connect(lambda _: setattr(self, "_mail_directory", None))
+        book.show()
+        book.query.setFocus()
+
     def open_mail_workspace_target(self, target):
         """Use the existing workspace, preserving the live conversation and editor."""
         if target == "Contacts":
-            self.navigation.setCurrentRow(2)
-            self.crm_tabs.setCurrentIndex(0)
+            self.open_mail_contacts()
+            return
         elif target in ("Calendar", "Tasks"):
             self.calendar_view.tabs.setCurrentIndex(1 if target == "Tasks" else 0)
             if self.calendar_detached_window is not None:

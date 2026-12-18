@@ -1714,8 +1714,12 @@ class SignatureButton(QToolButton):
 
 class RecipientPicker(QDialog):
     """Stage selections locally until the operator accepts the dialog."""
-    def __init__(self, parent, bridge, field, existing):
-        super().__init__(parent)
+    contactRequested = Signal(str, str)
+
+    def __init__(self, parent, bridge, field, existing, *, directory=False,
+                 flags=Qt.WindowType.Dialog):
+        super().__init__(parent, flags)
+        self.directory = directory
         self.setWindowTitle("Address book · " + field)
         self.resize(570, 410)
         self.bridge = bridge
@@ -1723,13 +1727,36 @@ class RecipientPicker(QDialog):
         self.chosen = {}
         self.version = 0
         layout = QVBoxLayout(self)
+        if directory:
+            title = QLabel("CRM contacts")
+            title.setStyleSheet("font-size:18px; font-weight:600; color:#12384c;")
+            top = QHBoxLayout()
+            top.addWidget(title)
+            top.addStretch()
+            self.open_crm = QPushButton("Open CRM")
+            self.open_crm.setAutoDefault(False)
+            top.addWidget(self.open_crm)
+            layout.addLayout(top)
+            self.setStyleSheet(
+                "QLineEdit,QListWidget {background:white;color:#19394d;border:1px solid #c9d8e0;"
+                "border-radius:5px;padding:6px;} QListWidget::item {padding:9px;}"
+                "QListWidget::item:selected {background:#d5eef1;color:#104957;}"
+                "QPushButton {padding:6px 10px;border:1px solid #c5d7df;"
+                "border-radius:5px;background:white;color:#19394d;}"
+                "QPushButton:hover {background:#e5f3f5;}"
+                "QPushButton:disabled {color:#788c97;background:#eef4f6;}"
+                "QPushButton#contactMail:enabled {background:#146b7b;color:white;}")
         self.query = QLineEdit()
+        self.query.setClearButtonEnabled(True)
+        self.query.setAccessibleName("Find CRM contacts")
         self.query.setMaxLength(120)
         self.query.setPlaceholderText("Find a contact by name, company or email")
         layout.addWidget(self.query)
         self.status = QLabel("Enter at least two characters to search CRM contacts.")
         layout.addWidget(self.status)
         self.results = QListWidget()
+        self.results.setAccessibleName("CRM contacts")
+        self.results.setAlternatingRowColors(True)
         layout.addWidget(self.results)
         self.summary = QLabel()
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
@@ -1739,6 +1766,11 @@ class RecipientPicker(QDialog):
         summary_area.setMaximumHeight(78)
         summary_area.setWidget(self.summary)
         layout.addWidget(summary_area)
+        if directory:
+            summary_area.hide()
+            guidance = QLabel("Select one contact. Tasks and appointments stay local. No invitation is sent.")
+            guidance.setWordWrap(True)
+            layout.addWidget(guidance)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
         self.clear = QPushButton("Clear selection")
@@ -1750,7 +1782,24 @@ class RecipientPicker(QDialog):
         buttons.addWidget(cancel)
         self.add = QPushButton("Add to " + field)
         self.add.setEnabled(False)
-        self.add.clicked.connect(self.accept)
+        if directory:
+            self.clear.hide()
+            cancel.setText("Close")
+            self.add.setText("New email…")
+            self.add.setObjectName("contactMail")
+            self.contact_buttons = {"email": self.add}
+            for key, caption in (("task", "New task…"), ("event", "Appointment…")):
+                button = QPushButton(caption)
+                button.setEnabled(False)
+                button.setAutoDefault(False)
+                buttons.addWidget(button)
+                self.contact_buttons[key] = button
+            for key, button in self.contact_buttons.items():
+                button.clicked.connect(lambda _, kind=key: self._request_contact(kind))
+            self.results.currentItemChanged.connect(self._contact_selected)
+            self.results.itemDoubleClicked.connect(lambda *_: self._request_contact("email"))
+        else:
+            self.add.clicked.connect(self.accept)
         buttons.addWidget(self.add)
         for button in (cancel, self.add, self.clear):
             button.setAutoDefault(False)
@@ -1758,8 +1807,18 @@ class RecipientPicker(QDialog):
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._search)
         self.query.textChanged.connect(self._changed)
-        self.results.itemChanged.connect(self._select)
+        if not directory:
+            self.results.itemChanged.connect(self._select)
         self.finished.connect(self._stop)
+
+    def _contact_selected(self, current, *_):
+        for button in self.contact_buttons.values():
+            button.setEnabled(current is not None)
+
+    def _request_contact(self, kind):
+        item = self.results.currentItem()
+        if item is not None and self.isVisible() and kind in self.contact_buttons:
+            self.contactRequested.emit(kind, item.data(Qt.ItemDataRole.UserRole))
 
     def _stop(self, *_):
         self.version += 1
@@ -1786,21 +1845,25 @@ class RecipientPicker(QDialog):
             for record in (data.get("items") or [])[:12]:
                 email = str(record.get("email") or "").strip() if isinstance(record, dict) else ""
                 key = email.casefold()
-                if key in seen or len(email) > 254 or not re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+", email):
+                if key in seen or len(email) > 254 or not email.isprintable() or not re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+", email):
                     continue
                 seen.add(key)
                 label = "{} · {}  <{}>".format(record.get("full_name") or "Contact",
                                               record.get("company_name") or "CRM", email)
                 item = QListWidgetItem(label)
                 item.setData(Qt.ItemDataRole.UserRole, email)
-                if key in self.existing:
+                if self.directory:
+                    item.setText("{}  ·  {}\n{}".format(record.get("full_name") or "Contact",
+                                                      record.get("company_name") or "CRM", email))
+                elif key in self.existing:
                     item.setText(label + "  · Already added")
                     item.setFlags(Qt.ItemFlag.NoItemFlags)
                 else:
                     item.setCheckState(Qt.CheckState.Checked if key in self.chosen else Qt.CheckState.Unchecked)
                 self.results.addItem(item)
+            hint = "Double-click to write an email." if self.directory else "Tick contacts to add them."
             self.status.setText("Refine your search for more results." if data.get("more") else
-                                "Tick contacts to add them." if seen else "No matching contacts.")
+                                hint if seen else "No matching contacts.")
         self.bridge.call("crm-mail-recipients", self.query.text().strip(), callback=received)
 
     def _reset(self):
@@ -2558,11 +2621,16 @@ class MailInboxView(QWidget):
             self._request_followup_task)
         self.appointment_action = self.calendar_menu.addAction("Create appointment…")
         self.appointment_action.triggered.connect(lambda: self._request_followup_task(event=True))
+        self.appointment_button = QPushButton("Appointment…")
+        self.appointment_button.setToolTip("Prepare a local calendar appointment from this conversation")
+        self.appointment_button.clicked.connect(self.appointment_action.trigger)
+        reply_toolbar.addWidget(self.appointment_button)
         self.followup_task_button.setObjectName("enkyronMailCreateTask")
         self.followup_task_button.setToolTip(
             "Create a task or use the arrow for a Calendar appointment")
         self.followup_task_button.clicked.connect(lambda: self._request_followup_task())
         self.followup_task_button.hide()
+        self.appointment_button.hide()
         record_tools.addWidget(self.followup_task_button)
         self.document_dossier_button = QPushButton("Save to dossier…")
         self.document_dossier_button.setObjectName(
@@ -4701,6 +4769,7 @@ class MailInboxView(QWidget):
         self.crm_link_button.hide()
         self.ticket_link_button.hide()
         self.followup_task_button.hide()
+        self.appointment_button.hide()
         self.attachment_button.hide()
         self._end_attachment()
         self.attachment_image_label.clear()
@@ -5538,6 +5607,7 @@ class MailInboxView(QWidget):
         self.crm_link_button.hide()
         self.ticket_link_button.hide()
         self.followup_task_button.hide()
+        self.appointment_button.hide()
         self.attachment_button.hide()
         self._end_attachment()
         self.attachment_image_label.clear()
@@ -5739,6 +5809,7 @@ class MailInboxView(QWidget):
                 self.waitForReplyRequested.emit(context, days)
 
     def _show_saved_task_action(self):
+        self.appointment_button.hide()
         context = self._saved_task_context()
         if context is None:
             return
@@ -5787,7 +5858,7 @@ class MailInboxView(QWidget):
         signal.emit(
             self.current_thread_mailbox,
             self.current_thread_id,
-            self.subject.text().strip()[:200]
+            str((self._reader_record() or {}).get("subject") or self.subject.text()).strip()[:200]
         )
 
     def _request_company_link(self):
@@ -6649,6 +6720,8 @@ class MailInboxView(QWidget):
         self.ticket_link_button.setVisible(
             self.local_mode and bool(messages)
             and self.selected_folder not in ("sent", "drafts", "spam", "trash"))
+        self.appointment_button.setVisible(self.local_mode and bool(messages)
+            and self.selected_folder not in ("sent", "drafts"))
         self.followup_task_button.setMenu(self.calendar_menu)
         self.followup_task_button.setText("Create follow-up task…")
         self.followup_task_button.setVisible(

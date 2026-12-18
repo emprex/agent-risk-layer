@@ -938,7 +938,9 @@ class ArchivedReader(unittest.TestCase):
         box, thread = reads[-1]
         self.assertTrue(view.show_messages(box, thread, [dict(text='Example', subject='Meeting')]))
         view.followup_task_button.click()
-        view.appointment_action.trigger()
+        self.assertTrue(view.appointment_button.isVisible())
+        view.show_attachment_inline("notes.txt", "Preview")
+        view.appointment_button.click()
         self.assertEqual(events, [(box, thread, 'Meeting')])
         self.assertEqual(tasks, events)
         calendar = MailCalendarView()
