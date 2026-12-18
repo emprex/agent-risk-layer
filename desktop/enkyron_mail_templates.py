@@ -6,6 +6,11 @@ import tempfile
 import uuid
 from pathlib import Path
 
+if __package__:
+    from .enkyron_mail_format import validate_runs
+else:
+    from enkyron_mail_format import validate_runs
+
 CATEGORIES = ("Commercial", "Support", "Follow-up", "Other")
 VARIABLES = frozenset(("recipient_name", "recipient_email", "company_name", "sender_name"))
 TOKEN = re.compile(r"\{\{([^{}]*)\}\}")
@@ -63,6 +68,7 @@ class TemplateLibrary:
             raise ValueError("Invalid template category or empty body")
         if "\n" in record["subject"] or "\r" in record["subject"]:
             raise ValueError("Invalid subject")
+        validate_runs(record["body"], record.get("runs", []))
         for field in ("subject", "body"):
             render_text(record[field], {name: name for name in VARIABLES})
 
@@ -85,10 +91,10 @@ class TemplateLibrary:
         finally:
             Path(name).unlink(missing_ok=True)
 
-    def save(self, name, category, subject, body, ident=None):
+    def save(self, name, category, subject, body, ident=None, *, runs=None):
         records = self.list()
         record = dict(id=ident or uuid.uuid4().hex, name=name.strip(),
-                      category=category, subject=subject, body=body)
+                      category=category, subject=subject, body=body, runs=runs or [])
         self.validate(record)
         if ident is not None and not any(r["id"] == ident for r in records):
             raise ValueError("Template not found")
