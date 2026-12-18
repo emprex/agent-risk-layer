@@ -120,3 +120,31 @@ class TemplateLibrary:
         if len(body) > MAX_BODY:
             raise ValueError("Rendered template too large")
         return subject, body
+
+def render_styled(text, runs, values):
+    """Remap UTF-16 style boundaries after controlled substitution."""
+    validate_runs(text, runs)
+    rendered = render_text(text, values)
+    if rendered == text:
+        return rendered, runs
+    def length(value):
+        return len(value.encode("utf-16-le")) // 2
+    edits = [(length(text[:m.start()]), length(text[:m.end()]),
+              length(render_text(m.group(), values))) for m in TOKEN.finditer(text)]
+    def boundary(pos):
+        shift = 0
+        for start, end, size in edits:
+            if pos <= start:
+                break
+            if pos < end:
+                raise ValueError("A variable must have uniform formatting")
+            shift += size - (end - start)
+        return pos + shift
+    result = []
+    for run in runs:
+        a, b, kind = run[:3]
+        if kind in ("table", "image") and any(start < b and end > a for start, end, _ in edits):
+            raise ValueError("Variables inside structured objects are not supported")
+        result.append([boundary(a), boundary(b), *run[2:]])
+    validate_runs(rendered, result)
+    return rendered, result
