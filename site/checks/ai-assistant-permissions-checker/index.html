@@ -8,6 +8,8 @@
 <link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/navigation.css">
 <meta property="og:title" content="AI Assistant Permissions Checker"><meta property="og:description" content="Check the effective permissions of an AI assistant using a manual checklist for identity, data access, tool calls and approval."><meta property="og:url" content="https://agentrisklayer.com/checks/ai-assistant-permissions-checker/">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "name": "AI Assistant Permissions Checker", "url": "https://agentrisklayer.com/checks/ai-assistant-permissions-checker/", "description": "Check the effective permissions of an AI assistant using a manual checklist for identity, data access, tool calls and approval.", "publisher": {"@type": "Organization", "@id": "https://agentrisklayer.com/#organization", "name": "AgentRiskLayer", "url": "https://agentrisklayer.com/"}}</script>
+<link rel="stylesheet" href="/checks/review.css">
+<script src="/checks/review.js" defer></script>
 </head><body class="arl-page">
 <header class="arl-site-header"><div class="arl-site-shell arl-site-header-inner"><a class="arl-site-brand" href="/" aria-label="AgentRiskLayer home">AgentRiskLayer</a><nav class="arl-site-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/cyber-investigations.html">Cyber Investigations</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html">Research</a><a class="arl-site-cta" href="/#request">Request an assessment</a></nav></div></header>
 <main class="shell arl-guide">
@@ -16,6 +18,24 @@
 <section class="arl-insight"><h2>Identity and reach</h2><p>Which principal executes the tool call? Compare the user’s access with the service account’s effective role. Record the resource and tenant boundary for each read and write.</p></section>
 <section class="arl-insight"><h2>Tools and consent</h2><p>List the actions available to this session. Separate reading, drafting, publishing and deleting. For each external action, identify who approves the exact destination and content.</p></section>
 <section class="arl-insight"><h2>Revocation and evidence</h2><p>What happens when access is removed? Record when the revocation takes effect and which decision log proves it. If the evidence is incomplete, request a scoped review. For repository discovery, see <a href="/guardian.html">ARL Guardian</a>.</p></section>
+<section class="arl-insight" data-review>
+<h2>Review one assistant session</h2>
+<p>Mark a control Missing if it is absent and Unknown if evidence is unavailable. Your answers stay in this tab. This self-review does not certify security.</p>
+<ul>
+<li>Can you identify the account that executes each tool call?</li>
+<li>Are reads and writes limited to the intended tenant and resources?</li>
+<li>Can the assistant draft a message without permission to send it?</li>
+<li>Does approval cover the exact recipient and content?</li>
+<li>Does revoking access stop an already queued action before execution?</li>
+<li>Can a reviewer trace a denied action to the policy and identity used?</li>
+</ul>
+<div data-summary hidden>
+<p role="status" aria-atomic="true"></p>
+<p data-next></p>
+<button type="button" class="button ghost">Reset answers</button>
+</div>
+<p>Further reading in the <a href="https://genai.owasp.org/llmrisk/llm062025-excessive-agency/">OWASP guide to excessive agency</a>.</p>
+</section>
 <div class="actions"><a class="button" href="/#request">Discuss your assessment</a><a class="button ghost" href="/assessments.html#pricing">Compare services</a></div>
 </main>
 <footer class="arl-site-footer"><div class="arl-site-shell arl-site-footer-inner"><div><a class="arl-site-brand" href="/">AgentRiskLayer</a><p>Human-led security engineering.</p></div><nav class="arl-site-footer-nav" aria-label="Footer"><a href="/about.html">About</a><a href="/risk-library.html">Risk library</a><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/cyber-investigations.html">Cyber Investigations</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html">Research</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">Contact</a><button type="button" id="analytics-settings" class="analytics-settings" aria-controls="analytics-consent" aria-expanded="false" hidden>Analytics settings</button></nav></div></footer>

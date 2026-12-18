@@ -1,0 +1,10 @@
+[data-review] ul { padding: 0; list-style: none; }
+[data-review] li { padding: .85rem 0; border-bottom: 1px solid var(--line); }
+[data-review] label { display: grid; grid-template-columns: 1fr 10rem; align-items: center; gap: 1rem; margin: 0; }
+[data-review] select { background: var(--panel); color: var(--text); font: inherit; border: 1px solid var(--muted); border-radius: .5rem; padding: .65rem; }
+[data-review] :focus-visible { outline: 3px solid var(--brand); outline-offset: 3px; }
+[data-summary] { background: var(--panel); border-radius: .8rem; padding: 1.2rem; }
+[data-summary] [role="status"] { color: var(--brand); font-weight: 700; margin: 0; }
+@media (max-width: 620px) {
+  [data-review] label { grid-template-columns: 1fr; gap: .5rem; }
+}

@@ -8,6 +8,8 @@
 <link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/navigation.css">
 <meta property="og:title" content="Finance Agent Security Checklist"><meta property="og:description" content="Review payment approvals, beneficiary changes, duplicate prevention and reconciliation in an AI finance workflow."><meta property="og:url" content="https://agentrisklayer.com/checks/finance-agent-security-checklist/">
 <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebPage", "name": "Finance Agent Security Checklist", "url": "https://agentrisklayer.com/checks/finance-agent-security-checklist/", "description": "Review payment approvals, beneficiary changes, duplicate prevention and reconciliation in an AI finance workflow.", "publisher": {"@type": "Organization", "@id": "https://agentrisklayer.com/#organization", "name": "AgentRiskLayer", "url": "https://agentrisklayer.com/"}}</script>
+<link rel="stylesheet" href="/checks/review.css">
+<script src="/checks/review.js" defer></script>
 </head><body class="arl-page">
 <header class="arl-site-header"><div class="arl-site-shell arl-site-header-inner"><a class="arl-site-brand" href="/" aria-label="AgentRiskLayer home">AgentRiskLayer</a><nav class="arl-site-nav" aria-label="Main navigation"><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/cyber-investigations.html">Cyber Investigations</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html">Research</a><a class="arl-site-cta" href="/#request">Request an assessment</a></nav></div></header>
 <main class="shell arl-guide">
@@ -16,6 +18,24 @@
 <section class="arl-insight"><h2>Intake and beneficiary changes</h2><p>Identify the source of the supplier record. Who independently verifies a change of bank details? Document whether an invoice can change the beneficiary master record.</p></section>
 <section class="arl-insight"><h2>Authorisation and release</h2><p>Separate the roles that prepare, approve and release payments. Record how currency, amount, payee and invoice version are tied to approval. Review the <a href="/sample-report.html">worked invoice example</a>.</p></section>
 <section class="arl-insight"><h2>Reconciliation</h2><p>Match one approval to one ledger entry. Document how a repeated request is handled and who investigates discrepancies. Preserve the transaction reference and decision, without copying sensitive records into an enquiry.</p></section>
+<section class="arl-insight" data-review>
+<h2>Review a test payment</h2>
+<p>Mark a control Missing if it is absent and Unknown if evidence is unavailable. Your answers stay in this tab. This self-review does not certify security.</p>
+<ul>
+<li>Can you trace the supplier record to a trusted source outside the invoice?</li>
+<li>Does a second person verify any change to bank details independently?</li>
+<li>Are payment preparation, approval and release assigned to separate roles?</li>
+<li>Does changing the payee, amount, currency or invoice version invalidate approval?</li>
+<li>Does retrying the same payment produce only one ledger entry?</li>
+<li>Can the reviewer link the entry to its approval and identify who investigates discrepancies?</li>
+</ul>
+<div data-summary hidden>
+<p role="status" aria-atomic="true"></p>
+<p data-next></p>
+<button type="button" class="button ghost">Reset answers</button>
+</div>
+<p>Further reading in the <a href="https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html">OWASP Transaction Authorization Cheat Sheet</a>.</p>
+</section>
 <div class="actions"><a class="button" href="/#request">Discuss your assessment</a><a class="button ghost" href="/assessments.html#pricing">Compare services</a></div>
 </main>
 <footer class="arl-site-footer"><div class="arl-site-shell arl-site-footer-inner"><div><a class="arl-site-brand" href="/">AgentRiskLayer</a><p>Human-led security engineering.</p></div><nav class="arl-site-footer-nav" aria-label="Footer"><a href="/about.html">About</a><a href="/risk-library.html">Risk library</a><a href="/">Home</a><a href="/assessments.html">AI Assessments</a><a href="/web-security.html">Web Security</a><a href="/cyber-investigations.html">Cyber Investigations</a><a href="/guardian.html">Guardian</a><a href="/prooflayer/">ProofLayer</a><a href="/technology.html">Technology</a><a href="/research.html">Research</a><a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="mailto:support@agentrisklayer.com">Contact</a><button type="button" id="analytics-settings" class="analytics-settings" aria-controls="analytics-consent" aria-expanded="false" hidden>Analytics settings</button></nav></div></footer>
