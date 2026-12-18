@@ -1,7 +1,7 @@
 """One-use, SHA-guarded composer integration; removed after the verified commit.
 
-Only the already-reviewed workspace file is changed. No imports of project
-code, network, database operations, branch changes or commits occur here.
+Only the reviewed workspace file is changed. No imports of project code,
+network, database operations, branch changes or commits occur here.
 """
 import ast
 import hashlib
@@ -96,7 +96,46 @@ change_method('SignatureButton', '_replace', '            start = end = len(befo
 change_method('SignatureButton', '_insert_saved',
     'self.editor.toPlainText()[:bounds[1]]',
     'self.editor.document().toPlainText()[:bounds[1]]')
+
+# Reproduced on Qt 6.10.1: storing the existing (mailbox, id) tuple in a
+# QVariant returns a Python list. Normalize only two-string identity values
+# at the three conversation UI read boundaries; retain all existing mailbox,
+# UUID, folder and state checks. Never change backend permissions or payloads.
+helper = '''def _mail_item_ref(value):
+    """Normalize Qt's QVariantList representation of a two-string identity."""
+    if isinstance(value, list) and len(value) == 2 and all(isinstance(part, str) for part in value):
+        return tuple(value)
+    return value
+
+
+'''
+marker = 'class ConversationActions(QFrame):'
+if source.count(marker) != 1:
+    raise SystemExit('Conversation action boundary missing')
+source = source.replace(marker, helper + marker)
+encoded = source.encode('utf-8')
+lines = encoded.splitlines(keepends=True)
+starts, total = [], 0
+for line in lines:
+    starts.append(total)
+    total += len(line)
+edits = []
+for cls in ast.parse(source).body:
+    if not isinstance(cls, ast.ClassDef) or cls.name not in {'ConversationActions', 'MailThreadList', 'MailInboxView'}:
+        continue
+    for call in ast.walk(cls):
+        if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                and call.func.attr == 'data'
+                and any(ast.unparse(arg) == 'Qt.ItemDataRole.UserRole' for arg in call.args)):
+            a = starts[call.lineno - 1] + call.col_offset
+            b = starts[call.end_lineno - 1] + call.end_col_offset
+            edits.append((a, b))
+if not edits:
+    raise SystemExit('No conversation identity reads found')
+for a, b in sorted(edits, reverse=True):
+    encoded = encoded[:a] + b'_mail_item_ref(' + encoded[a:b] + b')' + encoded[b:]
+source = encoded.decode('utf-8')
 ast.parse(source)
 compile(source, str(PATH), 'exec')
 PATH.write_text(source, encoding='utf-8')
-print("Applied reviewed L04 composer integration to", PATH)
+print("Applied reviewed L04 composer integration and", len(edits), "Qt identity boundaries to", PATH)

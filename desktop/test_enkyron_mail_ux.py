@@ -1,13 +1,12 @@
 """Offline Qt UX checks for Mail sorting, unread counts and safe drag/drop."""
 import os
 import unittest
-from uuid import UUID
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QDropEvent
-from PySide6.QtWidgets import QApplication, QAbstractItemView
-from desktop.enkyron_mail_workspace import MailInboxView, MailThreadList, MailFolderTree
+from PySide6.QtWidgets import QApplication, QListWidgetItem
+from desktop.enkyron_mail_workspace import MailInboxView, MailThreadList, MailFolderTree, _mail_item_ref
 
 THREAD = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 
@@ -53,6 +52,20 @@ class MailUXTests(unittest.TestCase):
         self.view.mail_sort.setCurrentIndex(1)
         self.assertEqual(selections,["oldest"])
 
+    def test_qvariant_identity_normalization_retains_validation(self):
+        self.assertEqual(_mail_item_ref(['support', THREAD]), ('support', THREAD))
+        self.assertEqual(_mail_item_ref(('support', THREAD)), ('support', THREAD))
+        for value in (None, 'support', ['support'], ['support', 123], ['support', THREAD, 'extra']):
+            self.assertEqual(_mail_item_ref(value), value)
+        for ref, source in ((['other', THREAD], 'inbox'), (['support', 'bad-id'], 'inbox'),
+                            (['support', THREAD], 'sent'), (['support', THREAD], 'drafts'),
+                            (['support', THREAD], 'hidden')):
+            item = QListWidgetItem('Synthetic invalid drag')
+            item.setData(Qt.ItemDataRole.UserRole, ref)
+            item.setData(Qt.ItemDataRole.UserRole + 1, source)
+            self.assertFalse(self.view.thread_list.mimeData([item]).hasFormat(
+                'application/x-enkyron-local-mail-thread'))
+
     def test_drag_inbox_thread_to_user_folder_uses_existing_move_signal(self):
         self.view.set_local_folders([
             {"key":"inbox","name":"Inbox","system":True,"unread_count":1},
@@ -62,14 +75,11 @@ class MailUXTests(unittest.TestCase):
             "mailbox":"support","id":THREAD,"subject":"Invitation",
             "folder_key":"inbox","unread":True,
             "last_message_at":"2026-11-17T07:41:00Z"}]))
-        # Date-group headers are display rows, not conversations. Select the
-        # exact envelope rather than assuming the first displayed row is mail.
+        # QVariant may return a tuple or list; identity, not visual row number,
+        # selects the exact conversation. Headers remain non-draggable.
         rows=[self.view.thread_list.item(i) for i in range(self.view.thread_list.count())]
-        messages=[item for item in rows if item.data(Qt.ItemDataRole.UserRole)==("support",THREAD)]
-        identities=[(row.text(), repr(row.data(Qt.ItemDataRole.UserRole)),
-                     type(row.data(Qt.ItemDataRole.UserRole)).__name__)
-                    for row in rows]
-        self.assertEqual(len(messages),1,repr(identities))
+        messages=[item for item in rows if _mail_item_ref(item.data(Qt.ItemDataRole.UserRole))==("support",THREAD)]
+        self.assertEqual(len(messages),1)
         item=messages[0]
         for other in rows:
             if other is not item:
@@ -100,7 +110,7 @@ class MailUXTests(unittest.TestCase):
         self.assertEqual(dropped,[("support",THREAD,"user_mission")])
         self.assertEqual(self.view.folder_tree._drop_target(mime,
             self.view.folder_tree.visualItemRect(self.view.folder_tree.topLevelItem(0)).center()),None)
-        remaining=[self.view.thread_list.item(i).data(Qt.ItemDataRole.UserRole)
+        remaining=[_mail_item_ref(self.view.thread_list.item(i).data(Qt.ItemDataRole.UserRole))
                    for i in range(self.view.thread_list.count())]
         self.assertEqual(remaining.count(("support",THREAD)),1)
         self.assertEqual(self.view.thread_list.count(),len(rows))
@@ -110,7 +120,9 @@ class MailUXTests(unittest.TestCase):
             "mailbox": "support", "id": THREAD,
             "subject": "Security discussion", "folder_key": "inbox"
         }]))
-        self.assertEqual(self.view.thread_list.count(), 1)
+        messages=[self.view.thread_list.item(i) for i in range(self.view.thread_list.count())
+                  if _mail_item_ref(self.view.thread_list.item(i).data(Qt.ItemDataRole.UserRole)) == ('support', THREAD)]
+        self.assertEqual(len(messages), 1)
         self.assertEqual(self.view.reader_empty_text.text(),"Select a conversation to read it")
         self.view.search.setText("no-match-xyz")
         self.assertIn("No matching", self.view.reader_empty_text.text())
