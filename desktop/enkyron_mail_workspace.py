@@ -4479,6 +4479,18 @@ class MailInboxView(QWidget):
         if not isinstance(entry_index, int):
             entry_index = self.thread_list.row(item)
         entry = self.items[entry_index] if 0 <= entry_index < len(self.items) else {}
+        # Copy only the exact selected conversation, never a stale row.
+        if (isinstance(entry, dict) and str(entry.get("id") or "") == thread_id
+                and entry.get("mailbox", mailbox) == mailbox):
+            for title, value in (("Copy subject", entry.get("subject")),
+                                 ("Copy sender address", self._filing_address(
+                                     str(entry.get("sender") or "")))):
+                if isinstance(value, str) and value.strip():
+                    action = menu.addAction(title)
+                    action.triggered.connect(
+                        lambda _checked=False, text=value:
+                        QGuiApplication.clipboard().setText(text))
+            menu.addSeparator()
         flagged = bool(isinstance(entry, dict) and entry.get("flagged") is True)
         unread = bool(isinstance(entry, dict) and entry.get("unread") is True)
         if self._folder == "inbox" and isinstance(entry, dict):
