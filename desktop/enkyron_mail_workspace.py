@@ -1114,7 +1114,88 @@ class MailComposer(QTextEdit):
                 key.activated.connect(action)
             row.addWidget(b)
         self.insert_tools = row
+        editing = self.bar.group()
+        for title, action in (("Undo", self.undo), ("Redo", self.redo),
+                              ("Paste formatted", self.paste_supported),
+                              ("Text table…", self.insert_text_table)):
+            button = QToolButton()
+            button.setText(title)
+            button.setAccessibleName(title)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.clicked.connect(action)
+            editing.addWidget(button)
+            if title == "Undo":
+                button.setEnabled(False)
+                self.undoAvailable.connect(button.setEnabled)
+            elif title == "Redo":
+                button.setEnabled(False)
+                self.redoAvailable.connect(button.setEnabled)
         self.currentCharFormatChanged.connect(self.reflect)
+
+    def paste_supported(self):
+        """Import only formatting that the existing outbound protocol preserves."""
+        if self.isReadOnly():
+            return
+        mime = QGuiApplication.clipboard().mimeData()
+        if not mime or not mime.hasText():
+            return
+        if not self.rich_enabled or not mime.hasHtml() or len(mime.html()) > 200000:
+            self.insertPlainText(mime.text())
+            return
+        # Strip active markup and external resources before Qt parses anything.
+        safe = safe_mail_html(mime.html(), allow_remote_images=False, limit=120000)
+        if not safe:
+            self.insertPlainText(mime.text())
+            return
+        source = QTextDocument()
+        source.setHtml(safe)
+        cursor = self.textCursor()
+        cursor.beginEditBlock()
+        block = source.begin()
+        first = True
+        while block.isValid():
+            if not first:
+                cursor.insertText("\n", QTextCharFormat())
+            first = False
+            it = block.begin()
+            while not it.atEnd():
+                frag = it.fragment()
+                if frag.isValid() and not frag.charFormat().isImageFormat():
+                    flags, family, size, color = self.describe(frag.charFormat())
+                    fmt = QTextCharFormat()
+                    fmt.setFontWeight(QFont.Weight.Bold if flags & 1 else QFont.Weight.Normal)
+                    fmt.setFontItalic(bool(flags & 2))
+                    fmt.setFontUnderline(bool(flags & 4))
+                    if family:
+                        fmt.setFontFamilies([self.fonts[family]])
+                    if size:
+                        fmt.setFontPointSize(self.sizes[size])
+                    if color:
+                        fmt.setForeground(QColor(self.colors[color]))
+                    cursor.insertText(frag.text(), fmt)
+                it += 1
+            block = block.next()
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self.setFocus()
+
+    def insert_text_table(self):
+        """A portable text table, not an unsupported HTML table."""
+        if self.isReadOnly():
+            return
+        rows, ok = QInputDialog.getInt(self, "Text table", "Rows", 3, 1, 20)
+        if not ok:
+            return
+        columns, ok = QInputDialog.getInt(self, "Text table", "Columns", 3, 1, 8)
+        if not ok:
+            return
+        line = "| " + " | ".join("        " for _ in range(columns)) + " |"
+        cursor = self.textCursor()
+        cursor.beginEditBlock()
+        cursor.insertText("\n" + "\n".join([line] * rows) + "\n", QTextCharFormat())
+        cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self.setFocus()
 
     def setReadOnly(self, value):
         super().setReadOnly(value)
