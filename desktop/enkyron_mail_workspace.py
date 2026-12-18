@@ -23,6 +23,43 @@ from PySide6.QtWidgets import (
 )
 
 
+class AttachmentDropZone(QPushButton):
+    """Shared local-file drop target; storage and refresh supplied by caller."""
+    def __init__(self, attach, parent=None):
+        super().__init__("Drop files here or click to attach…", parent)
+        self.attach = attach
+        self.setAcceptDrops(True)
+        self.setAutoDefault(False)
+        self.setMinimumHeight(44)
+        self.setToolTip("Drop one or more local files, or click to browse")
+
+    def accepts_files(self, event):
+        urls = event.mimeData().urls()
+        return self.isEnabled() and self.acceptDrops() and bool(urls) and all(
+            url.isLocalFile() and url.toLocalFile() for url in urls)
+
+    def dragEnterEvent(self, event):
+        if self.accepts_files(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        if not self.accepts_files(event):
+            event.ignore()
+            return
+        try:
+            self.attach([url.toLocalFile() for url in event.mimeData().urls()])
+        except Exception as error:
+            QMessageBox.warning(self.window(), "Attachment not added", str(error)[:200])
+            event.ignore()
+            return
+        event.acceptProposedAction()
+
+
 def _display_date(value):
     """Short local display only; preserve untrusted values as plain text."""
     if not isinstance(value, str) or not value:
