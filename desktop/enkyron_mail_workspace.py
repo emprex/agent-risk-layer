@@ -2866,6 +2866,9 @@ class MailInboxView(QWidget):
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
             view.addWidget(button)
             self.view_toggles.append(button)
+        self.show_deferred = QCheckBox("Show deferred")
+        self.show_deferred.toggled.connect(lambda _: self._filter(self.search.text()))
+        view.addWidget(self.show_deferred)
         action(view, "Reset layout", self._reset_layout)
         view.addStretch()
         self.ribbon_tabs.currentChanged.connect(self._ribbon_page)
@@ -3214,6 +3217,10 @@ class MailInboxView(QWidget):
 
     def _restore_layout(self):
         prefs = self.preferences
+        self._deferred_timer = QTimer(self)
+        self._deferred_timer.setInterval(30000)
+        self._deferred_timer.timeout.connect(self._refresh_deferred)
+        self._deferred_timer.start()
         self.by_date.setChecked(prefs.value("groupByDate", False, type=bool))
         self.compact_list.setChecked(prefs.value("compactList", False, type=bool))
         self.by_date.toggled.connect(lambda v: prefs.setValue("groupByDate", v))
@@ -3230,6 +3237,58 @@ class MailInboxView(QWidget):
         self.show_folders.toggled.connect(lambda v: prefs.setValue("folders", v))
         self.reading_position.currentIndexChanged.connect(lambda i: prefs.setValue("readerPosition", i))
         self.collapse.toggled.connect(lambda v: prefs.setValue("collapsed", v))
+
+    def _deferred_entries(self):
+        try:
+            entries = json.loads(self.preferences.value(
+                self._account_preferences() + "deferredThreads", "{}"))
+        except (TypeError, ValueError):
+            return {}
+        return entries if isinstance(entries, dict) else {}
+
+    def _deferred_key(self, mailbox, thread_id):
+        return json.dumps([mailbox, thread_id], separators=(",", ":"))
+
+    def _set_deferred(self, mailbox, thread_id, until):
+        if not self.reply_editor.isHidden() or self._grouping:
+            return
+        entries = self._deferred_entries()
+        key = self._deferred_key(mailbox, thread_id)
+        if until is None:
+            entries.pop(key, None)
+        else:
+            entries[key] = until
+        self.preferences.setValue(self._account_preferences() + "deferredThreads", json.dumps(entries))
+        self._filter(self.search.text())
+
+    def _snooze_conversation(self, mailbox, thread_id):
+        from PySide6.QtWidgets import QDialog, QDateTimeEdit
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Snooze conversation locally")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Hide from this Inbox view until:"))
+        when = QDateTimeEdit(QDateTime.currentDateTime().addSecs(3600), dialog)
+        when.setCalendarPopup(True)
+        when.setMinimumDateTime(QDateTime.currentDateTime().addSecs(60))
+        layout.addWidget(when)
+        confirm = QPushButton("Snooze", dialog)
+        confirm.clicked.connect(dialog.accept)
+        layout.addWidget(confirm)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._set_deferred(mailbox, thread_id, when.dateTime().toMSecsSinceEpoch())
+
+    def _refresh_deferred(self):
+        if not self.local_mode or self._folder != "inbox" or self._grouping or not self.reply_editor.isHidden():
+            return
+        entries = self._deferred_entries()
+        now = QDateTime.currentMSecsSinceEpoch()
+        expired = [key for key, value in entries.items()
+                   if type(value) is int and value <= now]
+        if expired:
+            for key in expired:
+                entries.pop(key, None)
+            self.preferences.setValue(self._account_preferences() + "deferredThreads", json.dumps(entries))
+            self._filter(self.search.text())
 
     def _account_preferences(self):
         from hashlib import sha256
@@ -4507,6 +4566,13 @@ class MailInboxView(QWidget):
                         lambda _checked=False, text=value:
                         QGuiApplication.clipboard().setText(text))
             menu.addSeparator()
+        if self._folder == "inbox" and self.reply_editor.isHidden():
+            deferred = self._deferred_entries().get(self._deferred_key(mailbox, thread_id))
+            if deferred == "ignored" or (type(deferred) is int and deferred > QDateTime.currentMSecsSinceEpoch()):
+                menu.addAction("Restore conversation to view", lambda: self._set_deferred(mailbox, thread_id, None))
+            else:
+                menu.addAction("Snooze locally…", lambda: self._snooze_conversation(mailbox, thread_id))
+                menu.addAction("Ignore locally", lambda: self._set_deferred(mailbox, thread_id, "ignored"))
         flagged = bool(isinstance(entry, dict) and entry.get("flagged") is True)
         unread = bool(isinstance(entry, dict) and entry.get("unread") is True)
         if self._folder == "inbox" and isinstance(entry, dict):
@@ -5544,8 +5610,17 @@ class MailInboxView(QWidget):
                     stamp = row.data(_MAIL_TIME)
                     return stamp is None, direction * (stamp or 0)
                 rows.sort(key=order)
+            deferred = self._deferred_entries() if self.local_mode and self._folder == "inbox" else {}
+            now = QDateTime.currentMSecsSinceEpoch()
             for item in rows:
                 match = bool(server_match or explicit or query in item.text().casefold())
+                ref = item.data(Qt.ItemDataRole.UserRole)
+                if isinstance(ref, tuple) and len(ref) == 2 and ref[0] in self._mailboxes:
+                    state = deferred.get(self._deferred_key(*ref))
+                    hidden = state == "ignored" or (type(state) is int and state > now)
+                    if hidden and not self.show_deferred.isChecked() and not (
+                            item is current and not self.reply_editor.isHidden()):
+                        match = False
                 name = _date_section(item.data(_MAIL_TIME), today) if grouped else None
                 groups.setdefault(name, []).append((item, match))
                 visible += match
@@ -5580,7 +5655,7 @@ class MailInboxView(QWidget):
         visible, total = self._date_layout(query)
         summary = (
             "{} of {} conversations".format(visible, total)
-            if query else "{} conversation(s)".format(total)
+            if query or visible != total else "{} conversation(s)".format(total)
         )
         self.count.setText(
             summary + (" · more available" if self._has_more else "")
