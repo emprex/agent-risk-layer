@@ -23,8 +23,13 @@ def open_templates(parent, editor, subject, values):
     category.addItems(CATEGORIES)
     title = QLineEdit()
     title.setMaxLength(200)
-    body = QPlainTextEdit()
-    preview = QPlainTextEdit()
+    if __package__:
+        from .enkyron_mail_workspace import MailComposer
+    else:
+        from enkyron_mail_workspace import MailComposer
+    body = MailComposer()
+    layout.addWidget(body.bar)
+    preview = MailComposer()
     preview.setReadOnly(True)
     for label, widget in (("Filter", category_filter), ("Template", picker),
                           ("Name", name), ("Category", category),
@@ -56,6 +61,8 @@ def open_templates(parent, editor, subject, values):
         category.setCurrentText(record["category"] if record else CATEGORIES[0])
         title.setText(record["subject"] if record else "")
         body.setPlainText(record["body"] if record else "")
+        if record and record.get("runs"):
+            body.apply_structured_runs(record["runs"])
         invalidate()
     def refresh(ident=None):
         records = library.list()
@@ -72,7 +79,7 @@ def open_templates(parent, editor, subject, values):
     def save():
         record = picker.currentData()
         saved = library.save(name.text(), category.currentText(), title.text(),
-                             body.toPlainText(), record["id"] if record else None)
+                             body.toPlainText(), record["id"] if record else None, runs=body.structured_runs())
         category_filter.setCurrentIndex(0)
         refresh(saved["id"])
     def delete():
@@ -88,20 +95,28 @@ def open_templates(parent, editor, subject, values):
             raise ValueError("Resolved template exceeds composer limits")
         if not resolved_body.strip():
             raise ValueError("Empty template")
-        state["preview"] = (resolved_subject, resolved_body)
+        runs = body.structured_runs()
+        if runs and resolved_body != body.toPlainText():
+            raise ValueError("Use plain text for dynamic body variables in styled templates")
+        state["preview"] = (resolved_subject, resolved_body, runs)
         preview.setPlainText(resolved_subject + "\n\n" + resolved_body)
+        if runs:
+            preview.apply_structured_runs(runs, offset=len((resolved_subject + "\n\n").encode("utf-16-le")) // 2)
         insert.setEnabled(True)
     def apply():
         if editor.isReadOnly() or state["preview"] is None:
             return
-        resolved_subject, resolved_body = state["preview"]
+        resolved_subject, resolved_body, runs = state["preview"]
         if subject is not None and resolved_subject and subject.text() and subject.text() != resolved_subject:
             if QMessageBox.question(dialog, "Replace subject", "Replace the current subject?") != QMessageBox.StandardButton.Yes:
                 return
         cursor = editor.textCursor()
         cursor.clearSelection()
         cursor.beginEditBlock()
+        offset = cursor.position()
         cursor.insertText(resolved_body)
+        if runs and getattr(editor, "rich_enabled", True):
+            editor.apply_structured_runs(runs, offset=offset)
         cursor.endEditBlock()
         editor.setTextCursor(cursor)
         if subject is not None and resolved_subject:
