@@ -1059,6 +1059,13 @@ class MailComposer(QTextEdit):
         super().__init__()
         self.pictures = {}
         self.rich_enabled = True
+        self._spell_language = None
+        self._spell_process = None
+        self._spell_timer = QTimer(self)
+        self._spell_timer.setSingleShot(True)
+        self._spell_timer.setInterval(650)
+        self._spell_timer.timeout.connect(self._start_spell_scan)
+        self.textChanged.connect(self._schedule_spell_scan)
         self.setAcceptRichText(False)
         self.setStyleSheet("QTextEdit { background:white; color:#173042; padding:9px; border:1px solid #bccdd6; border-radius:5px; } QTextEdit:focus { border:1px solid #137782; }")
         self.setAccessibleName("Message body")
@@ -1206,6 +1213,12 @@ class MailComposer(QTextEdit):
             menu.addSeparator()
             menu.addAction("Paste supported formatting", self.paste_supported)
             spelling = menu.addMenu("Spelling")
+            live = spelling.addMenu("Underline spelling errors")
+            for language, title in ((None, "Off"), ("fr_FR", "French"), ("en_US", "English")):
+                action = live.addAction(title)
+                action.setCheckable(True)
+                action.setChecked(self._spell_language == language)
+                action.triggered.connect(lambda checked=False, lang=language: self.set_spell_language(lang))
             for language, title in (("fr_FR", "French"), ("en_US", "English")):
                 spelling.addAction(title, lambda checked=False, lang=language: self.check_spelling(lang))
             cursor = self.cursorForPosition(event.pos())
@@ -1220,6 +1233,88 @@ class MailComposer(QTextEdit):
                         self.populate_word_corrections(m, lang, target, original))
         menu.exec(event.globalPos())
         menu.deleteLater()
+
+    def set_spell_language(self, language):
+        if language not in (None, "fr_FR", "en_US"):
+            return
+        self._spell_language = language
+        self._schedule_spell_scan()
+
+    def _schedule_spell_scan(self):
+        self._spell_timer.stop()
+        self.setExtraSelections([])
+        if self._spell_process is not None:
+            self._spell_process.kill()
+        if self._spell_language and not self.isReadOnly():
+            self._spell_timer.start()
+
+    def _start_spell_scan(self):
+        import shutil
+        executable = shutil.which("hunspell")
+        snapshot = self.toPlainText()
+        language = self._spell_language
+        if not executable or not language or self.isReadOnly() or not snapshot or len(snapshot) > 120000:
+            return
+        if self._spell_process is not None:
+            self._spell_timer.start()
+            return
+        process = QProcess(self)
+        self._spell_process = process
+        deadline = QTimer(process)
+        deadline.setSingleShot(True)
+        deadline.setInterval(3000)
+        deadline.timeout.connect(process.kill)
+
+        def cleanup():
+            deadline.stop()
+            if self._spell_process is process:
+                self._spell_process = None
+            process.deleteLater()
+
+        def finished(code, status):
+            if self._spell_process is not process:
+                return
+            if (code == 0 and status == QProcess.ExitStatus.NormalExit
+                    and self._spell_language == language and not self.isReadOnly()
+                    and self.toPlainText() == snapshot):
+                output = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace")
+                self._show_spelling_marks(set(output.splitlines()[:2000]))
+            cleanup()
+
+        def started():
+            process.write(snapshot.encode("utf-8"))
+            process.closeWriteChannel()
+
+        def failed(error):
+            if error == QProcess.ProcessError.FailedToStart:
+                cleanup()
+
+        process.started.connect(started)
+        process.finished.connect(finished)
+        process.errorOccurred.connect(failed)
+        process.setProgram(executable)
+        process.setArguments(["-d", language, "-l", "-i", "UTF-8"])
+        deadline.start()
+        process.start()
+
+    def _show_spelling_marks(self, words):
+        selections = []
+        flags = (QTextDocument.FindFlag.FindWholeWords |
+                 QTextDocument.FindFlag.FindCaseSensitively)
+        for word in sorted(words):
+            if not word or len(word) > 128:
+                continue
+            cursor = self.document().find(word, 0, flags)
+            while not cursor.isNull() and len(selections) < 500:
+                mark = QTextEdit.ExtraSelection()
+                mark.cursor = cursor
+                mark.format.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SpellCheckUnderline)
+                mark.format.setUnderlineColor(QColor("#b32636"))
+                selections.append(mark)
+                cursor = self.document().find(word, cursor.selectionEnd(), flags)
+            if len(selections) >= 500:
+                break
+        self.setExtraSelections(selections)
 
     def populate_word_corrections(self, menu, language, cursor, word):
         import shutil
@@ -1371,8 +1466,7 @@ class MailComposer(QTextEdit):
                 return
             # Use the first character's existing format; do not rebuild the document.
             start = cursor.selectionStart()
-            probe = self.document().find(word, start,
-                QTextDocument.FindFlag.FindWholeWords | QTextDocument.FindFlag.FindCaseSensitively)
+            probe = self.textCursor()
             probe.setPosition(start)
             probe.movePosition(probe.MoveOperation.NextCharacter, probe.MoveMode.KeepAnchor)
             fmt = probe.charFormat()
@@ -1417,6 +1511,7 @@ class MailComposer(QTextEdit):
     def setReadOnly(self, value):
         super().setReadOnly(value)
         self.bar.setDisabled(value)
+        self._schedule_spell_scan()
 
     @classmethod
     def describe(cls, fmt):
@@ -1450,7 +1545,7 @@ class MailComposer(QTextEdit):
         self.setFocus()
 
     def apply(self, field, index):
-        if self.isReadOnly():
+        if self.isReadOnly() or not self.rich_enabled:
             return
         fmt = QTextCharFormat()
         if field == 1:
