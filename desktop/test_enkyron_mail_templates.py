@@ -14,6 +14,14 @@ class TemplateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             render_styled(text, [[0, 2, 1, 0, 0, 0]], {"recipient_name": "Alice"})
 
+    def test_send_advisories(self):
+        from desktop.enkyron_mail_send_review import review_warnings
+        self.assertEqual(len(review_warnings("See attached file", {}, 0)), 1)
+        self.assertEqual(len(review_warnings("Voir pièce jointe", {}, 0)), 1)
+        self.assertEqual(review_warnings("See attached file", {}, 1), [])
+        self.assertEqual(review_warnings("Hello", {"bcc_recipients": ["a"] * 20}, 0), [])
+        self.assertEqual(len(review_warnings("Hello", {"to_recipients": ["a"] * 10}, 0)), 1)
+
     def test_lifecycle(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "templates.json"
