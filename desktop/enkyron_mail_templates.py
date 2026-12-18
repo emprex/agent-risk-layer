@@ -32,7 +32,11 @@ class TemplateLibrary:
         if self.path.is_symlink():
             raise ValueError("Unsafe template storage")
         if not self.path.exists():
-            return []
+            return [
+                dict(id="00000000000000000000000000000001", name="Introduction", category="Commercial", subject="Introduction", body="Hello,\n\nI would like to introduce our services and discuss your requirements.\n\n"),
+                dict(id="00000000000000000000000000000002", name="Support acknowledgement", category="Support", subject="Support request", body="Hello,\n\nThank you for contacting us. We are reviewing your request and will follow up with further information.\n\n"),
+                dict(id="00000000000000000000000000000003", name="Follow-up", category="Follow-up", subject="", body="Hello,\n\nI am following up on our previous conversation. Please let me know if you have any questions.\n\n"),
+            ]
         if self.path.stat().st_size > 8_000_000:
             raise ValueError("Template library too large")
         records = json.loads(self.path.read_text(encoding="utf-8"))
