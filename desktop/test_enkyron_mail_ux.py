@@ -239,6 +239,26 @@ class AttachmentRecoveryTests(unittest.TestCase):
                     view.deleteLater()
             app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
+    def test_staged_files_survive_abrupt_process_exit(self):
+        import subprocess
+        import sys
+        from desktop.enkyron_mail_outgoing import verified_outgoing
+        source = self.root / "crash.txt"
+        source.write_bytes(b"synthetic crash recovery")
+        script = (
+            "import os, sys; "
+            "from desktop.enkyron_mail_outgoing import add_outgoing; "
+            "add_outgoing(sys.argv[1], [sys.argv[2]]); "
+            "os._exit(73)"
+        )
+        result = subprocess.run([sys.executable, "-c", script, self.key, str(source)],
+                                timeout=30, check=False)
+        self.assertEqual(result.returncode, 73)
+        source.unlink()
+        records, files = verified_outgoing(self.key)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(files[0][2], b"synthetic crash recovery")
+
     def test_corrupted_blob_is_rejected(self):
         from desktop.enkyron_mail_outgoing import add_outgoing, verified_outgoing, _m05_outgoing_folder
         source = self.root / "first.txt"
