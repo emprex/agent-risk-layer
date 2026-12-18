@@ -6886,6 +6886,14 @@ class EnkyronWindow(QMainWindow):
             QMessageBox.warning(self, "Follow-up text",
                                 "Enter a follow-up (maximum 12 KB).")
             return
+        if (inbox.reply_body.runs() or inbox.reply_cc.text().strip()
+                or inbox.reply_bcc.text().strip()
+                or getattr(getattr(inbox, "m05_reply_file_label", None), "review_files", [])):
+            QMessageBox.warning(self, "Follow-up",
+                "This quick follow-up supports plain text only. Use the full composer for formatting, CC, BCC or attachments.")
+            return
+        if not self._confirm_mail_advisories(body, {"to_recipients": [ctx["recipient"]]}, []):
+            return
         if not self.mail_provider_ready:
             QMessageBox.information(self,"Sending unavailable",
                                     "Save your work when Resend is connected.")
