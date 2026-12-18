@@ -266,6 +266,51 @@ class AttachmentRecoveryTests(unittest.TestCase):
                     view.deleteLater()
             app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
+    def test_reply_snapshot_survives_abrupt_process_exit(self):
+        import subprocess
+        import sys
+        import json
+        from desktop.enkyron_mail_outgoing import verified_outgoing
+        source = self.root / "crash-reply.txt"
+        source.write_bytes(b"synthetic attachment")
+        snapshot = self.root / "reply.json"
+        script = """
+import os, sys
+from pathlib import Path
+from types import SimpleNamespace
+from PySide6.QtWidgets import QApplication, QLabel
+from desktop.enkyron_mail_workspace import MailInboxView
+from desktop.enkyron_reply_recovery import ReplyRecovery
+from desktop.enkyron_mail_outgoing import add_outgoing
+app = QApplication([])
+view = MailInboxView()
+view.m05_reply_file_label = QLabel(view)
+view.m05_reply_file_label.review_files = add_outgoing(sys.argv[1], [sys.argv[2]])
+window = SimpleNamespace(mail_inbox=view, _m05_reply_file_key=sys.argv[1])
+recovery = ReplyRecovery(window)
+recovery.threaded = True
+recovery.sender = "From: synthetic"
+recovery.path = Path(sys.argv[3])
+view.reply_send.setEnabled(True)
+view.reply_body.setPlainText("Synthetic crash reply")
+view.reply_cc.setText("cc@example.invalid")
+view.reply_bcc.setText("bcc@example.invalid")
+if not recovery.save():
+    sys.exit(2)
+os._exit(73)
+"""
+        result = subprocess.run([sys.executable, "-c", script, self.key,
+                                 str(source), str(snapshot)], timeout=45, check=False)
+        self.assertEqual(result.returncode, 73)
+        source.unlink()
+        data = json.loads(snapshot.read_text())
+        self.assertEqual(data["text"], "Synthetic crash reply")
+        self.assertEqual(data["cc"], "cc@example.invalid")
+        self.assertEqual(data["bcc"], "bcc@example.invalid")
+        records, files = verified_outgoing(data["key"])
+        self.assertEqual(records, data["files"])
+        self.assertEqual(files[0][2], b"synthetic attachment")
+
     def test_staged_files_survive_abrupt_process_exit(self):
         import subprocess
         import sys
