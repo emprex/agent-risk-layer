@@ -11,7 +11,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 TEMP = tempfile.TemporaryDirectory(prefix='enkyron-l04-test-')
 os.environ['XDG_CONFIG_HOME'] = TEMP.name
 os.environ['XDG_DATA_HOME'] = TEMP.name
-from PySide6.QtCore import QMimeData, QSettings, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QSettings, Qt
 from PySide6.QtGui import QFont, QGuiApplication, QTextCharFormat, QTextCursor, QTextTable
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -22,6 +22,20 @@ from desktop.enkyron_mail_format import validate_runs
 APP = QApplication.instance() or QApplication([])
 PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQcGj4DwADRAHgMqq/hAAAAABJRU5ErkJggg=='
 KEY = '11111111-2222-4333-8444-555555555555'
+
+
+def drain_deferred_deletes():
+    # unittest has no QApplication.exec() loop. processEvents alone does not
+    # deliver DeferredDelete, so explicitly finish the native object lifetime.
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    APP.processEvents()
+
+
+def tearDownModule():
+    # The offscreen clipboard owns the QMimeData handed to it. Release that
+    # native object while Python and QApplication are both still alive.
+    QGuiApplication.clipboard().clear()
+    drain_deferred_deletes()
 
 
 def tables(editor):
@@ -46,14 +60,20 @@ class StructuredComposerTests(unittest.TestCase):
         return editor
 
     def tearDown(self):
+        QGuiApplication.clipboard().clear()
         for editor in self.editors:
             editor.set_spell_language(None)
             if editor._spell_process is not None:
                 editor._spell_process.kill()
                 editor._spell_process.waitForFinished(3000)
+            # In the application this toolbar belongs to the compose window's
+            # layout. Standalone test editors have no such owning window.
+            editor.bar.close()
+            editor.bar.deleteLater()
             editor.close()
             editor.deleteLater()
-        APP.processEvents()
+        drain_deferred_deletes()
+        self.editors.clear()
 
     def roundtrip(self, editor):
         self.assertTrue(editor.complete(), editor.toolTip())
