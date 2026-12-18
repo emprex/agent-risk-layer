@@ -45,7 +45,7 @@ async function event(client,key,actor,mailbox,thread,detail){
 }
 export async function lockLocalThread(client,key,mailbox,thread){
   return (await client.query(
-    'SELECT folder_key,provider_folder FROM enkyron_mail_local_threads '+
+    'SELECT folder_key,provider_folder,unread FROM enkyron_mail_local_threads '+
     'WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3 FOR UPDATE',
     [key,mailbox,thread])).rows[0];
 }

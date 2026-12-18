@@ -738,20 +738,23 @@ export async function syncLocalMailBodies(pool,actor,input={},{
        ORDER BY t.last_message_at DESC LIMIT 1`,[key,selected]);
     candidates.unshift(...pending.rows);
   }
+  const arrivals=[];
   const selectedRows=candidates.slice(0,8);
   for(let offset=0;offset<selectedRows.length;offset+=2){
     const attempts=await Promise.all(selectedRows.slice(offset,offset+2).map(async row=>{
       try{
         const page=await fetchAndCacheThread(pool,actor,{
           mailbox:row.mailbox_key,thread_id:row.thread_id,rules:input.rules,keep_senders:input.keep_senders
-        },{listMessages,replyCredentials,reviewSpam:input.review_spam===true});
-        return {saved:page.items.length>0,
+        },{listMessages,replyCredentials,reviewSpam:input.review_spam===true,
+          notifySince:recent?input.notify_since:undefined});
+        return {arrival:page.arrival,saved:page.items.length>0,
           html:page.items.some(m=>m.html_only===true),
           incomplete:page.has_more===true,failed:false,reopened:page.reopened===true,
           routed:page.routed===true,newlyUnread:page.newly_unread===true};
       }catch{return {saved:false,html:false,incomplete:false,failed:true};}
     }));
     for(const attempt of attempts){
+      if(attempt.arrival)arrivals.push(attempt.arrival);
       if(attempt.saved)cached++;
       if(attempt.html)html++;
       if(attempt.incomplete)unfinishedPages++;
@@ -762,6 +765,7 @@ export async function syncLocalMailBodies(pool,actor,input={},{
     }
   }
   return {cached_threads:cached,failed_threads:failed,
+    ...(arrivals.length?{arrivals}:{}),
     requires_safe_html_viewer:html,
     routed_threads:routed,reopened_threads:reopened,newly_unread_threads:newlyUnread,
     more_pending:candidates.length>8||unfinishedPages>0,
@@ -819,7 +823,7 @@ export async function localMailMessages(pool,actor,input){
 }
 
 export async function fetchAndCacheThread(pool,actor,input,{
-  listMessages=mailMessages,replyCredentials,reviewSpam=false
+  listMessages=mailMessages,replyCredentials,reviewSpam=false,notifySince
 }={}){
   const key=scope(actor),{mailbox,thread}=checkTarget(input);
   const after=input?.after??null;
@@ -904,16 +908,27 @@ export async function fetchAndCacheThread(pool,actor,input,{
         return {reopened:true,newly_unread:true};
       }
     }
+    // Only newly inserted inbound messages can alert. The transaction lock
+    // fixes the destination while applying rules and reopening Sent replies.
+    const arrival=()=>{
+      if(!Number.isSafeInteger(notifySince)||notifySince<=0||threadRow.provider_folder!=='inbox')return {};
+      const now=Date.now();
+      const fresh=added.filter(m=>m.direction==='inbound'&&String(m.from||'').trim()&&
+        Date.parse(m.created_at)>=notifySince&&Date.parse(m.created_at)<=now)
+        .sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))[0];
+      return fresh?{arrival:{mailbox,thread_id:thread,subject:String(fresh.subject||'').slice(0,160),
+        timestamp:Date.parse(fresh.created_at)}}:{};
+    };
     if(rule&&(context.inbound?added.includes(context.inbound):added.length>0)){
       if(rule.folder)await client.query('UPDATE enkyron_mail_local_threads SET folder_key=$4 '+
         'WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3',[key,mailbox,thread,rule.folder]);
       await recordRule(client,key,actor,thread,rule);
-      return {routed:true,routed_folder:rule.folder||null};
+      return {routed:true,routed_folder:rule.folder||null,...(!rule.folder&&threadRow.unread?arrival():{})};
     }
     // Sent has its own waiting-for-reply rules. Never undo local filing.
     if(threadRow.folder_key==='sent'){
       return await reopenWaitingThread(client,key,actor,mailbox,thread,threadRow,items)
-        ? {reopened:true} : {};
+        ? {reopened:true,...arrival()} : {};
     }
     if((threadRow.folder_key==='inbox'||threadRow.folder_key.startsWith('user_')) &&
         added.some(m=>m.direction==='inbound' && String(m.from||'').trim())){
@@ -930,10 +945,10 @@ export async function fetchAndCacheThread(pool,actor,input,{
           'UPDATE enkyron_mail_local_threads SET unread=TRUE '+
           'WHERE workspace_key=$1 AND mailbox_key=$2 AND thread_id=$3 AND unread=FALSE',
           [key,mailbox,thread]);
-        if(changed.rowCount===1)return {newly_unread:true};
+        if(changed.rowCount===1)return {newly_unread:true,...(threadRow.folder_key==='inbox'?arrival():{})};
       }
     }
-    return {};
+    return threadRow.folder_key==='inbox'&&threadRow.unread?arrival():{};
   });
   const local=await localMailMessages(pool,actor,{mailbox,thread_id:thread});
   return {...local,has_more:response.has_more===true,

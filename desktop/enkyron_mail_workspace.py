@@ -12,7 +12,7 @@ if __package__:
 else:
     from enkyron_mail_html import archive_text, safe_mail_html, _mail_image_url
 
-from PySide6.QtCore import QEvent, QPersistentModelIndex, QTimer, QSettings, QSignalBlocker, Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
+from PySide6.QtCore import QDateTime, QProcess, QEvent, QPersistentModelIndex, QTimer, QSettings, QSignalBlocker, Qt, Signal, QBuffer, QByteArray, QIODevice, QMimeData, QPoint, QRect, QSize, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QPen, QTextImageFormat, QTextCharFormat, QIcon, QKeySequence, QShortcut, QFont, QImageReader, QPixmap, QDrag, QPainter, QColor, QBrush, QTextDocument, QImage
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply
 from PySide6.QtWidgets import (
@@ -1871,6 +1871,7 @@ class MailInboxView(QWidget):
     refreshRequested = Signal(str)
     workspaceRequested = Signal(str)
     threadRequested = Signal(str, str)
+    notificationOpened = Signal(str, str, str)
     threadOpenRequested = Signal(str, str)
     draftsRequested = Signal()
     sentRequested = Signal()
@@ -2169,6 +2170,12 @@ class MailInboxView(QWidget):
         self.expand_dates = layout_menu.addAction("Expand all dates")
         self.expand_dates.setEnabled(False)
         self.expand_dates.triggered.connect(self._expand_dates)
+        layout_menu.addSeparator()
+        self.alerts = layout_menu.addAction("Desktop notifications")
+        self.subject_preview = layout_menu.addAction("Show subject in notifications")
+        self.alerts.setCheckable(True)
+        self.subject_preview.setCheckable(True)
+        self._notifiers = set()
         self._folded_dates = set()
         self._section_day = datetime.now().date()
         self.list_layout.hide()
@@ -2944,9 +2951,87 @@ class MailInboxView(QWidget):
             ]
         ])
         self._restore_layout()
+        self.alerts.setChecked(self.preferences.value("notifications", True, type=bool))
+        self.subject_preview.setChecked(self.preferences.value("notifySubject", False, type=bool))
+        self.subject_preview.setEnabled(self.alerts.isChecked())
+        self.alerts.toggled.connect(self._toggle_alerts)
+        self.subject_preview.toggled.connect(lambda v: self.preferences.setValue("notifySubject", v))
+        self.notify_since = QDateTime.currentMSecsSinceEpoch()
         self.set_connection_state("connected")
         self._show_empty("Inbox is empty",
                          "Press Send / Receive to import from Resend.")
+
+    def _toggle_alerts(self, enabled):
+        self.preferences.setValue("notifications", enabled)
+        self.subject_preview.setEnabled(enabled)
+        self.notify_since = QDateTime.currentMSecsSinceEpoch()
+        if not enabled:
+            self.stop_notifications()
+
+    def stop_notifications(self):
+        for process in tuple(self._notifiers):
+            self._notifiers.discard(process)
+            process.kill()
+
+    def notify_arrivals(self, rows, folders, account):
+        if (not self.alerts.isChecked() or account != self._account_preferences()
+                or self.connection_state != "connected" or not isinstance(rows, list)):
+            return
+        count = next((f.get("unread_count") for f in folders
+                      if isinstance(f, dict) and f.get("key") == "inbox"), None)
+        if type(count) is not int or count <= 0:
+            return
+        valid = [r for r in rows[:8] if isinstance(r, dict)
+                 and r.get("mailbox") in ("support", "direction")
+                 and r["mailbox"] in self._mailboxes
+                 and re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",
+                                  str(r.get("thread_id")))
+                 and type(r.get("timestamp")) is int and r["timestamp"] >= self.notify_since]
+        if not valid:
+            return
+        newest = max(valid, key=lambda r: r["timestamp"])
+        box, thread = newest["mailbox"], newest["thread_id"]
+        subject = " ".join(str(newest.get("subject") or "").split())
+        subject = "".join(c for c in subject if c.isprintable())[:120] or "Conversation"
+        title = "ENKYRON · Inbox · {} unread".format(count)
+        body = "New mail" if len(valid) == 1 else f"{len(valid)} new conversations"
+        if self.subject_preview.isChecked():
+            body += " · " + escape(subject)
+        self._send_notification(title, body, (box, thread, subject), account)
+
+    def _send_notification(self, title, body, target, account):
+        # libnotify handles GNOME preferences. Never invoke a shell or pass
+        # message IDs to the desktop. Each action owns its original target.
+        if len(self._notifiers) >= 8:
+            return
+        process = QProcess(self)
+        self._notifiers.add(process)
+
+        def finished(code, status):
+            active = process in self._notifiers
+            self._notifiers.discard(process)
+            action = bytes(process.readAllStandardOutput()).strip()
+            process.deleteLater()
+            if (active and code == 0 and status == QProcess.ExitStatus.NormalExit
+                    and action == b"default" and self.alerts.isChecked()
+                    and self.connection_state == "connected"
+                    and account == self._account_preferences()):
+                self.notificationOpened.emit(*target)
+
+        def failed(error):
+            if error == QProcess.ProcessError.FailedToStart:
+                self._notifiers.discard(process)
+                process.deleteLater()
+                self.set_inbox_status("Desktop notifications require libnotify-bin.")
+
+        process.finished.connect(finished)
+        process.errorOccurred.connect(failed)
+        timeout = QTimer(process)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(process.kill)
+        timeout.start(120000)
+        process.start("/usr/bin/notify-send", ["--app-name=ENKYRON", "--icon=mail-unread",
+                      "--wait", "--action=default=Open latest conversation", "--", title, body])
 
     def _restore_layout(self):
         prefs = self.preferences

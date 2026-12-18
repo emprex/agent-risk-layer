@@ -2025,6 +2025,7 @@ class EnkyronWindow(QMainWindow):
         if not self.ux_preview_read_only and not self.enk05_uat_ui:
             self.mail_inbox.reply_recovery = ReplyRecovery(self)
         self.mail_inbox.set_local_mode()
+        self.mail_inbox.notificationOpened.connect(self.open_mail_thread_window)
         self.mail_inbox.workspaceRequested.connect(self.open_mail_workspace_target)
         self.mail_inbox.document_dossier_button.clicked.connect(
             self.open_mail_save_to_dossier
@@ -2673,10 +2674,12 @@ class EnkyronWindow(QMainWindow):
                 self.mail_poll_timer.stop()
         self.bridge.call("mail-status", callback=received)
 
-    def load_local_mail_metadata(self):
+    def load_local_mail_metadata(self, arrivals=None, account=None):
         def folders(data, error):
             if not error and isinstance(data, dict):
                 self.mail_inbox.set_local_folders(data.get("folders") or [])
+                if arrivals and self.mail_status_loaded and self.mail_provider_ready:
+                    self.mail_inbox.notify_arrivals(arrivals, data.get("folders") or [], account)
         def labels(data, error):
             if not error and isinstance(data, dict):
                 self.mail_inbox.set_local_labels(data.get("labels") or [])
@@ -2816,7 +2819,8 @@ class EnkyronWindow(QMainWindow):
         self._mail_auto_running = True
         self.mail_inbox.set_sync_enabled(False)
 
-        def complete(note="", refresh=False, reopened=False, routine=False):
+        account = self.mail_inbox._account_preferences()
+        def complete(note="", refresh=False, reopened=False, routine=False, arrivals=None):
             self._mail_auto_running = False
             self.mail_inbox.set_sync_enabled(self.mail_provider_ready)
             if note:
@@ -2830,8 +2834,8 @@ class EnkyronWindow(QMainWindow):
                 elif banner.text() == banner.property("pollWarning"):
                     banner.clear()
                     banner.hide()
-            if refresh:
-                self.load_local_mail_metadata()
+            if refresh or arrivals:
+                self.load_local_mail_metadata(arrivals, account)
             if reopened and self.mail_inbox.selected_folder == "sent" and not self.mail_inbox.reply_editor.isVisible():
                 self.load_mail_sent()
             if not refresh or self.mail_inbox.selected_folder != "inbox":
@@ -2884,13 +2888,16 @@ class EnkyronWindow(QMainWindow):
                 routed = int(result.get("routed_threads", 0)) if isinstance(result, dict) else 0
                 if routed:
                     warning += f" · Filed by rules: {routed}"
-                complete(warning, refresh=changed or reopened or newly_unread or bool(routed),
+                arrivals = result.get("arrivals") if not failure and isinstance(result, dict) else None
+                complete(warning, arrivals=arrivals, refresh=changed or reopened or newly_unread or bool(routed),
                          reopened=reopened, routine=not failure and not partial
                          and isinstance(result, dict) and not result.get("failed_threads"))
                 if not failure and isinstance(result, dict):
                     self.archive_mail_batch()
             self.bridge.call("mail-local-sync-bodies",
-                payload={"mailbox":"all","recent":True,"review_spam":True,**self.mail_inbox.automatic_filing()},
+                payload={"mailbox":"all","recent":True,"review_spam":True,
+                         "notify_since":self.mail_inbox.notify_since if self.mail_inbox.alerts.isChecked() else None,
+                         **self.mail_inbox.automatic_filing()},
                 callback=received_bodies)
 
         self.bridge.call("mail-local-sync",
@@ -7164,6 +7171,7 @@ class EnkyronWindow(QMainWindow):
                 and not self.mail_inbox._confirm_inline_reply_discard()):
             event.ignore()
             return
+        self.mail_inbox.stop_notifications()
         # Reattach each module before the owning workstation exits.
         if self.mail_detached_window is not None:
             self.mail_detached_window.close()

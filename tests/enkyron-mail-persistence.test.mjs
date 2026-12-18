@@ -88,19 +88,24 @@ test('Mail survives sync and reopening with its filing and read status', async t
   assert.equal((await call('localMailFolders')).folders.some(f=>f.key===folder),false);
   assert.equal((await call('localMailList')).items[0].id,thread_id);
 
-  const poll=items=>call('syncLocalMailBodies',{mailbox,recent:true},{
+  const notify_since=Date.parse('2026-12-16T09:55:00Z');
+  const poll=items=>call('syncLocalMailBodies',{mailbox,recent:true,notify_since},{
     listMessages:async()=>({items,has_more:false})
   });
   const unreadCount=async()=>(await call('localMailFolders')).folders.find(f=>f.key==='inbox').unread_count;
   const incoming={...msg,id:randomUUID(),direction:'inbound',created_at:'2026-12-16T10:00:00Z',text:'New reply'};
   const old={...incoming,id:randomUUID(),created_at:'2026-12-15T12:00:00Z'};
   const sent={...incoming,id:randomUUID(),direction:'outbound',created_at:'2026-12-16T09:10:00Z'};
-  assert.equal((await poll([sent,old,msg])).failed_threads,0);
+  const history=await poll([sent,old,msg]);
+  assert.equal(history.failed_threads,0);
+  assert.equal(history.arrivals,undefined);
   assert.equal(await unreadCount(),0);
   const result=await poll([incoming,sent,old,msg]);
   assert.equal(result.failed_threads,0);
   assert.equal(await unreadCount(),1);
   assert.equal(result.newly_unread_threads,1);
+  assert.deepEqual(result.arrivals,[{mailbox,thread_id,subject,timestamp:Date.parse(incoming.created_at)}]);
+  assert.equal((await poll([incoming])).arrivals,undefined);
   await db.close();
   db=new PGlite(path);
   assert.equal(await unreadCount(),1);
@@ -119,12 +124,16 @@ test('Mail survives sync and reopening with its filing and read status', async t
   assert.equal((await poll([tied])).reopened_threads,0);
   assert.equal((await call('localMailList')).items.length,0);
   const reply={...incoming,id:randomUUID(),created_at:'2026-12-16T11:00:00Z'};
-  assert.equal((await poll([reply])).reopened_threads,1);
+  const reopened=await poll([reply]);
+  assert.equal(reopened.reopened_threads,1);
+  assert.equal(reopened.arrivals[0].thread_id,thread_id);
   assert.equal(await unreadCount(),1);
   const filed=(await call('createLocalMailFolder',{name:'Filed'})).key;
   await call('moveLocalThread',{...sel,folder:filed});
   await call('setLocalThreadRead',{...sel,unread:false});
-  assert.equal((await poll([{...reply,id:randomUUID(),created_at:'2026-12-16T12:00:00Z'}])).newly_unread_threads,1);
+  const filedReply=await poll([{...reply,id:randomUUID(),created_at:'2026-12-16T12:00:00Z'}]);
+  assert.equal(filedReply.newly_unread_threads,1);
+  assert.equal(filedReply.arrivals,undefined);
   assert.equal(await unreadCount(),0);
   const row=(await call('localMailList',{folder:filed})).items[0];
   assert.equal(row.unread,true);
