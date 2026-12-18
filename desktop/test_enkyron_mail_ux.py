@@ -343,3 +343,6 @@ os._exit(73)
 
 if __name__ == "__main__":
     unittest.main()
+
+# Include L05 tests in the existing mail CI suite.
+from desktop.test_enkyron_mail_templates import TemplateTests
