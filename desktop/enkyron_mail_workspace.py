@@ -287,6 +287,13 @@ def _envelope_icon():
     return pix
 
 
+def _mail_item_ref(value):
+    """Normalize Qt's QVariantList representation of a two-string identity."""
+    if isinstance(value, list) and len(value) == 2 and all(isinstance(part, str) for part in value):
+        return tuple(value)
+    return value
+
+
 class ConversationActions(QFrame):
     """One floating toolbar, bound to a model index, never to the selection."""
 
@@ -478,7 +485,7 @@ class MailThreadList(QListWidget):
         mime = QMimeData()
         if len(items) != 1:
             return mime
-        ref = items[0].data(Qt.ItemDataRole.UserRole)
+        ref = _mail_item_ref(items[0].data(Qt.ItemDataRole.UserRole))
         origin = items[0].data(Qt.ItemDataRole.UserRole + 1)
         if (isinstance(ref, tuple) and len(ref) == 2
                 and ref[0] in ("direction", "support")
@@ -1049,7 +1056,15 @@ class ComposeToolbar(QWidget):
             line.insertWidget(line.count()-1, group)
 
 
-class MailComposer(QTextEdit):
+if __package__:
+    from .enkyron_mail_document import MailDocumentMixin
+    from .enkyron_mail_format import validate_runs
+else:
+    from enkyron_mail_document import MailDocumentMixin
+    from enkyron_mail_format import validate_runs
+
+
+class MailComposer(MailDocumentMixin, QTextEdit):
     """Native text editor. Only enumerated formatting travels to the bridge."""
     fonts = ("Default", "Arial", "Georgia", "Verdana", "Courier New")
     sizes = (0, 10, 11, 12, 14, 16, 18, 24)
@@ -1095,7 +1110,7 @@ class MailComposer(QTextEdit):
             ("• List", "Bullet selected lines", lambda: self.list_lines(False)),
             ("1. List", "Number selected lines", lambda: self.list_lines(True)),
             ("Image…", "Insert a PNG or JPEG", lambda: self.add_picture()),
-            ("Link", "Insert HTTPS address", self.link),
+            ("Link", "Insert or edit an HTTPS link", self.link),
             ("Clear", "Clear formatting", self.clear_style),
         ):
             if label in ("B", "• List", "Image…"):
@@ -1124,7 +1139,7 @@ class MailComposer(QTextEdit):
         editing = self.bar.group()
         for title, action in (("Undo", self.undo), ("Redo", self.redo),
                               ("Paste formatted", self.paste_supported),
-                              ("Text table…", self.insert_text_table)):
+                              ("Table…", self.insert_text_table)):
             button = QToolButton()
             button.setText(title)
             button.setAccessibleName(title)
@@ -1137,54 +1152,11 @@ class MailComposer(QTextEdit):
             elif title == "Redo":
                 button.setEnabled(False)
                 self.redoAvailable.connect(button.setEnabled)
+        self.document_support_init()
         self.currentCharFormatChanged.connect(self.reflect)
 
     def paste_supported(self):
-        """Import only formatting that the existing outbound protocol preserves."""
-        if self.isReadOnly():
-            return
-        mime = QGuiApplication.clipboard().mimeData()
-        if not mime or not mime.hasText():
-            return
-        if not self.rich_enabled or not mime.hasHtml() or len(mime.html()) > 200000:
-            self.insertPlainText(mime.text())
-            return
-        # Strip active markup and external resources before Qt parses anything.
-        safe = safe_mail_html(mime.html(), allow_remote_images=False, limit=120000)
-        if not safe:
-            self.insertPlainText(mime.text())
-            return
-        source = QTextDocument()
-        source.setHtml(safe)
-        cursor = self.textCursor()
-        cursor.beginEditBlock()
-        block = source.begin()
-        first = True
-        while block.isValid():
-            if not first:
-                cursor.insertText("\n", QTextCharFormat())
-            first = False
-            it = block.begin()
-            while not it.atEnd():
-                frag = it.fragment()
-                if frag.isValid() and not frag.charFormat().isImageFormat():
-                    flags, family, size, color = self.describe(frag.charFormat())
-                    fmt = QTextCharFormat()
-                    fmt.setFontWeight(QFont.Weight.Bold if flags & 1 else QFont.Weight.Normal)
-                    fmt.setFontItalic(bool(flags & 2))
-                    fmt.setFontUnderline(bool(flags & 4))
-                    if family:
-                        fmt.setFontFamilies([self.fonts[family]])
-                    if size:
-                        fmt.setFontPointSize(self.sizes[size])
-                    if color:
-                        fmt.setForeground(QColor(self.colors[color]))
-                    cursor.insertText(frag.text(), fmt)
-                it += 1
-            block = block.next()
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-        self.setFocus()
+        self.paste_structured()
 
     def canInsertFromMimeData(self, source):
         # Files and remote URLs belong to the attachment workflow, not the body.
@@ -1231,6 +1203,7 @@ class MailComposer(QTextEdit):
                     choices.aboutToShow.connect(
                         lambda m=choices, lang=language, target=cursor, original=word:
                         self.populate_word_corrections(m, lang, target, original))
+        self.add_document_context_actions(menu, event.pos())
         menu.exec(event.globalPos())
         menu.deleteLater()
 
@@ -1491,22 +1464,7 @@ class MailComposer(QTextEdit):
         dialog.exec()
 
     def insert_text_table(self):
-        """A portable text table, not an unsupported HTML table."""
-        if self.isReadOnly():
-            return
-        rows, ok = QInputDialog.getInt(self, "Text table", "Rows", 3, 1, 20)
-        if not ok:
-            return
-        columns, ok = QInputDialog.getInt(self, "Text table", "Columns", 3, 1, 8)
-        if not ok:
-            return
-        line = "| " + " | ".join("        " for _ in range(columns)) + " |"
-        cursor = self.textCursor()
-        cursor.beginEditBlock()
-        cursor.insertText("\n" + "\n".join([line] * rows) + "\n", QTextCharFormat())
-        cursor.endEditBlock()
-        self.setTextCursor(cursor)
-        self.setFocus()
+        self.insert_native_table()
 
     def setReadOnly(self, value):
         super().setReadOnly(value)
@@ -1558,22 +1516,7 @@ class MailComposer(QTextEdit):
         self.setFocus()
 
     def clear_style(self):
-        if not self.isReadOnly():
-            cursor = self.textCursor()
-            if "\ufffc" in cursor.selectedText():
-                start = cursor.selectionStart()
-                cursor.beginEditBlock()
-                for part in cursor.selectedText().split("\ufffc"):
-                    length = len(part.encode("utf-16-le")) // 2
-                    if length:
-                        cursor.setPosition(start)
-                        cursor.setPosition(start + length, cursor.MoveMode.KeepAnchor)
-                        cursor.setCharFormat(QTextCharFormat())
-                    start += length + 1
-                cursor.endEditBlock()
-                return
-            self.setCurrentCharFormat(QTextCharFormat())
-            self.setFocus()
+        self.clear_document_formatting()
 
     def list_lines(self, numbered):
         if self.isReadOnly():
@@ -1593,25 +1536,7 @@ class MailComposer(QTextEdit):
         self.setFocus()
 
     def link(self):
-        if self.isReadOnly():
-            return
-        address, ok = QInputDialog.getText(self, "Insert link", "HTTPS address",
-                                           text=self.textCursor().selectedText() or "https://")
-        if not ok:
-            return
-        url = QUrl(address)
-        if (not url.isValid() or not url.host() or url.userInfo()
-                or not re.fullmatch(r'https://[^\s<>"\\]+', address)):
-            QMessageBox.warning(self, "Link", "Enter a full HTTPS address without credentials.")
-            return
-        c = self.textCursor()
-        fmt = QTextCharFormat()
-        fmt.setFontUnderline(True)
-        fmt.setForeground(QColor(self.colors[1]))
-        c.insertText(address, fmt)
-        self.setTextCursor(c)
-        self.setCurrentCharFormat(QTextCharFormat())
-        self.setFocus()
+        self.edit_named_link()
 
     def add_picture(self, logo=False):
         if self.isReadOnly():
@@ -1702,84 +1627,19 @@ class MailComposer(QTextEdit):
         return viewer
 
     def complete(self):
-        runs = self.runs()
-        count = self.toPlainText().count("\ufffc")
-        return count <= 4 and len(runs) <= 300 and count == sum(row[2] == "png" for row in runs)
+        return self.structured_complete()
 
     def runs(self):
-        raw = self.toPlainText()
-        start = len(raw[:len(raw)-len(raw.lstrip())].encode("utf-16-le")) // 2
-        length = len(raw.strip().encode("utf-16-le")) // 2
-        block = self.document().begin()
-        result = []
-        while block.isValid():
-            it = block.begin()
-            while not it.atEnd():
-                frag = it.fragment()
-                style = self.describe(frag.charFormat())
-                a = frag.position() - start
-                b = min(length, a + frag.length())
-                if frag.charFormat().isImageFormat():
-                    name = frag.charFormat().toImageFormat().name()
-                    if name in self.pictures:
-                        result.extend([n, n+1, "png", self.pictures[name]] for n in range(a, b))
-                elif any(style) and b > max(0, a):
-                    result.append([max(0, a), b, *style])
-                it += 1
-            block = block.next()
-        return result
+        return self.structured_runs()
 
     def persist(self, key, revision, text, runs):
-        import hashlib
-        prefs = QSettings("AgentRiskLayer", "ENKYRON")
-        name = f"Mail/Styles/{key}"
-        if runs:
-            prefs.setValue(name, json.dumps([revision, hashlib.sha256(text.encode()).hexdigest(), runs]))
-        else:
-            prefs.remove(name)
-        prefs.sync()
-        return prefs.status() == QSettings.Status.NoError
+        return self.persist_styles(key, revision, text, runs)
 
     def restore(self, draft):
-        import hashlib
-        if not draft.get("id"):
-            return
-        prefs = QSettings("AgentRiskLayer", "ENKYRON")
-        try:
-            revision, digest, runs = json.loads(prefs.value("Mail/Styles/" + str(draft["id"]), "null"))
-            text = self.toPlainText().strip()
-            if revision != draft.get("revision") or digest != hashlib.sha256(text.encode()).hexdigest():
-                return
-            self.setUndoRedoEnabled(False)
-            self.apply_runs(runs)
-        except (ValueError, TypeError, IndexError, OverflowError):
-            return
-        finally:
-            self.setUndoRedoEnabled(True)
+        self.restore_styles(draft)
 
     def apply_runs(self, runs, offset=0):
-        c = self.textCursor()
-        for row in runs:
-            if row[2] == "png":
-                c.setPosition(offset + row[0])
-                c.setPosition(offset + row[1], c.MoveMode.KeepAnchor)
-                self.insert_png(c, row[3])
-                continue
-            a, b, flags, family, size, color = row
-            fmt = QTextCharFormat()
-            if flags & 1:
-                fmt.setFontWeight(QFont.Weight.Bold)
-            fmt.setFontItalic(bool(flags & 2))
-            fmt.setFontUnderline(bool(flags & 4))
-            if family:
-                fmt.setFontFamilies([self.fonts[family]])
-            if size:
-                fmt.setFontPointSize(self.sizes[size])
-            if color:
-                fmt.setForeground(QColor(self.colors[color]))
-            c.setPosition(offset + a)
-            c.setPosition(offset + b, c.MoveMode.KeepAnchor)
-            c.setCharFormat(fmt)
+        self.apply_structured_runs(runs, offset)
 
 
 class MailSignatures:
@@ -1803,15 +1663,15 @@ class MailSignatures:
     def styles(box, kind):
         prefs = QSettings("AgentRiskLayer", "ENKYRON")
         try:
-            rows = json.loads(prefs.value(f"Mail/Signatures/{box}/{kind}/styles", "[]"))
-            if isinstance(rows, list) and all(
-                    (isinstance(row, list) and len(row) == 4 and row[2] == "png"
-                     and type(row[0]) is int and row[1] == row[0]+1 and isinstance(row[3], str))
-                    or isinstance(row, list) and len(row) == 6 and
-                    all(type(n) is int and 0 <= n <= limit for n, limit in
-                        zip(row, (2000, 2000, 7, 4, 7, 6))) for row in rows):
+            raw = prefs.value(f"Mail/Signatures/{box}/{kind}/styles", "[]")
+            if not isinstance(raw, str) or len(raw) > 1600000:
+                return []
+            rows = json.loads(raw)
+            text = MailSignatures.profile(box, kind)[0]
+            stats = validate_runs(text, rows)
+            if not stats.tables:
                 return rows
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, UnicodeError):
             pass
         return []
 
@@ -1840,6 +1700,11 @@ class MailSignatures:
         copy.setMenu(sources)
         root.addWidget(copy, 0, Qt.AlignmentFlag.AlignLeft)
         editor = MailComposer()
+        editor.allow_tables = False
+        for tool in editor.bar.findChildren(QToolButton):
+            if tool.text() == "Table\u2026":
+                tool.setEnabled(False)
+                tool.setToolTip("Tables are available in message bodies, not saved signatures")
         logo = QToolButton()
         logo.setText("ARL logo")
         logo.setToolTip("Insert the AgentRiskLayer logo at the cursor")
@@ -1979,7 +1844,7 @@ class SignatureButton(QToolButton):
     def _range(self, block):
         if not block:
             return None
-        text = self.editor.toPlainText()
+        text = self.editor.document().toPlainText()
         prefix = text.partition(MailSignatures.forward)[0].rstrip()
         if prefix == block or prefix.endswith("\n\n" + block):
             return len(prefix) - len(block), len(prefix)
@@ -2000,7 +1865,7 @@ class SignatureButton(QToolButton):
             return False
         if not getattr(self.editor, "rich_enabled", True):
             block = block.replace("\ufffc", "[Image]")
-        text = self.editor.toPlainText()
+        text = self.editor.document().toPlainText()
         bounds = self._range(self.block)
         before = text.partition(MailSignatures.forward)[0]
         if bounds:
@@ -2012,6 +1877,11 @@ class SignatureButton(QToolButton):
             if not block or (self.block and before.strip()) or re.search(r"(?m)^--[ \t]*$", before):
                 return False
             start = end = len(before.rstrip())
+            probe = self.editor.textCursor()
+            probe.setPosition(len(text[:start].encode("utf-16-le")) // 2)
+            if probe.currentTable() is not None:
+                edge = probe.currentTable().lastPosition() + 1
+                start = end = len(text.encode("utf-16-le")[:edge * 2].decode("utf-16-le"))
             value = "\n\n" + block
         # Qt cursor offsets are UTF-16 code units, even when Python counts one emoji.
         pos = lambda n: len(text[:n].encode("utf-16-le")) // 2
@@ -2090,7 +1960,7 @@ class SignatureButton(QToolButton):
         bounds = self._range(self.block)
         if bounds:
             cursor = self.editor.textCursor()
-            cursor.setPosition(len(self.editor.toPlainText()[:bounds[1]].encode("utf-16-le")) // 2)
+            cursor.setPosition(len(self.editor.document().toPlainText()[:bounds[1]].encode("utf-16-le")) // 2)
             self.editor.setTextCursor(cursor)
             self.editor.ensureCursorVisible()
             self.editor.setFocus()
@@ -4647,7 +4517,7 @@ class MailInboxView(QWidget):
         row = self._reader_selection()
         if row is None or row.isHidden() or self.connection_state != "connected":
             return
-        target = row.data(Qt.ItemDataRole.UserRole)
+        target = _mail_item_ref(row.data(Qt.ItemDataRole.UserRole))
         source = row.data(Qt.ItemDataRole.UserRole + 1)
         if source in ("sent", "drafts", "hidden"):
             return
@@ -4719,7 +4589,7 @@ class MailInboxView(QWidget):
         item = self.folder_tree.itemAt(pos)
         if item is None:
             return
-        key = item.data(0, Qt.ItemDataRole.UserRole)
+        key = _mail_item_ref(item.data(0, Qt.ItemDataRole.UserRole))
         folder = next((f for f in self.local_folders
                        if isinstance(f, dict) and f.get("key") == key), None)
         if folder and folder.get("key") == "trash":
@@ -4764,14 +4634,14 @@ class MailInboxView(QWidget):
         self.local_labels = labels if isinstance(labels, list) else []
 
     def select_local_folder(self, item, _column):
-        self.activate_local_folder(item.data(0, Qt.ItemDataRole.UserRole))
+        self.activate_local_folder(_mail_item_ref(item.data(0, Qt.ItemDataRole.UserRole)))
 
     def _restore_local_folder_selection(self):
         if not self.local_mode:
             return
         for row in range(self.folder_tree.topLevelItemCount()):
             item = self.folder_tree.topLevelItem(row)
-            if item.data(0, Qt.ItemDataRole.UserRole) == self._folder:
+            if _mail_item_ref(item.data(0, Qt.ItemDataRole.UserRole)) == self._folder:
                 self.folder_tree.blockSignals(True)
                 self.folder_tree.setCurrentItem(item)
                 self.folder_tree.blockSignals(False)
@@ -4807,7 +4677,7 @@ class MailInboxView(QWidget):
         self.empty_trash_button.setVisible(folder == "trash")
         for row in range(self.folder_tree.topLevelItemCount()):
             node = self.folder_tree.topLevelItem(row)
-            if node.data(0, Qt.ItemDataRole.UserRole) == folder:
+            if _mail_item_ref(node.data(0, Qt.ItemDataRole.UserRole)) == folder:
                 self.folder_tree.blockSignals(True)
                 self.folder_tree.setCurrentItem(node)
                 self.folder_tree.blockSignals(False)
@@ -4825,7 +4695,7 @@ class MailInboxView(QWidget):
             self.localCreateFolderRequested.emit(name.strip())
 
     def _local_context_menu(self, item, pos):
-        record = item.data(Qt.ItemDataRole.UserRole)
+        record = _mail_item_ref(item.data(Qt.ItemDataRole.UserRole))
         if not isinstance(record, tuple) or len(record) != 2:
             return
         mailbox, thread_id = record
@@ -5135,7 +5005,7 @@ class MailInboxView(QWidget):
     def _batch_rows(self):
         for index in range(self.thread_list.count()):
             row = self.thread_list.item(index)
-            ref = row.data(Qt.ItemDataRole.UserRole)
+            ref = _mail_item_ref(row.data(Qt.ItemDataRole.UserRole))
             source = row.data(Qt.ItemDataRole.UserRole + 1)
             if (not row.isHidden() and isinstance(ref, tuple) and len(ref) == 2
                     and ref[0] in self._mailboxes and isinstance(ref[1], str)
@@ -5165,7 +5035,7 @@ class MailInboxView(QWidget):
             self.thread_list.setCurrentRow(-1)
         for index in range(self.thread_list.count()):
             item = self.thread_list.item(index)
-            ref = item.data(Qt.ItemDataRole.UserRole)
+            ref = _mail_item_ref(item.data(Qt.ItemDataRole.UserRole))
             if ref and ref[0] == "filed-record":
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable if active
                               else item.flags() | Qt.ItemFlag.ItemIsSelectable)
@@ -5367,7 +5237,7 @@ class MailInboxView(QWidget):
         item = self.thread_list.itemAt(pos)
         if item is None or self.connection_state != 'connected':
             return
-        details = item.data(Qt.ItemDataRole.UserRole)
+        details = _mail_item_ref(item.data(Qt.ItemDataRole.UserRole))
         if not isinstance(details, tuple) or len(details) != 2:
             return
         self.thread_list.setCurrentItem(item)
@@ -5395,7 +5265,7 @@ class MailInboxView(QWidget):
         selected = self.thread_list.currentItem()
         if selected is None:
             return
-        source = selected.data(Qt.ItemDataRole.UserRole)
+        source = _mail_item_ref(selected.data(Qt.ItemDataRole.UserRole))
         if (isinstance(source, tuple) and len(source) == 2
                 and source[0] in self._filing_mailboxes):
             self.threadMoveRequested.emit(source[0], source[1],
@@ -5440,7 +5310,7 @@ class MailInboxView(QWidget):
                 and row.get("id") == self.current_thread_id for row in items)
         scroll = self.thread_list.verticalScrollBar().value()
         selected = self.thread_list.currentItem() if live else None
-        selected_ref = (selected.data(Qt.ItemDataRole.UserRole)
+        selected_ref = (_mail_item_ref(selected.data(Qt.ItemDataRole.UserRole))
                         if selected is not None else None)
         if live:
             self.thread_list.blockSignals(True)
@@ -5527,7 +5397,7 @@ class MailInboxView(QWidget):
         if live and selected_ref:
             for i in range(self.thread_list.count()):
                 row = self.thread_list.item(i)
-                if row.data(Qt.ItemDataRole.UserRole) == selected_ref:
+                if _mail_item_ref(row.data(Qt.ItemDataRole.UserRole)) == selected_ref:
                     self.thread_list.setCurrentItem(row)
                     break
         self.thread_list.blockSignals(False)
@@ -5761,13 +5631,13 @@ class MailInboxView(QWidget):
         for row in range(self.thread_list.count()):
             item = self.thread_list.item(row)
             if (item.data(Qt.ItemDataRole.UserRole + 3) == index
-                    and item.data(Qt.ItemDataRole.UserRole) ==
+                    and _mail_item_ref(item.data(Qt.ItemDataRole.UserRole)) ==
                     (record.get("mailbox_key"), record.get("reply_thread_id"))):
                 self._sent_reply_line(item, index)
                 if self.thread_list.currentItem() is item and not self.delivery_badge.isHidden():
                     self._show_delivery(record)
                 return True
-            if item.data(Qt.ItemDataRole.UserRole) != ("local-sent", index):
+            if _mail_item_ref(item.data(Qt.ItemDataRole.UserRole)) != ("local-sent", index):
                 continue
             if self.thread_list.currentItem() is item:
                 self._show_saved_task_action()
@@ -5792,7 +5662,7 @@ class MailInboxView(QWidget):
         selected = self.thread_list.currentItem()
         if (not self.local_mode or self.selected_folder != "sent"
                 or selected is None
-                or selected.data(Qt.ItemDataRole.UserRole) != ("local-sent", index)
+                or _mail_item_ref(selected.data(Qt.ItemDataRole.UserRole)) != ("local-sent", index)
                 or mailbox not in self._mailboxes
                 or not isinstance(thread_id, str) or len(thread_id) != 36
                 or not isinstance(messages, list) or len(messages) < 2):
@@ -5823,7 +5693,7 @@ class MailInboxView(QWidget):
     def show_local_record_preview(self, kind, index, body, metadata, draft=None):
         """Start with inert text. Restore only local styles matching this saved revision."""
         selected = self.thread_list.currentItem()
-        if (selected is None or selected.data(Qt.ItemDataRole.UserRole)
+        if (selected is None or _mail_item_ref(selected.data(Qt.ItemDataRole.UserRole))
                 != ("local-" + kind, index) or kind != self._folder):
             return False
         text = str(body or "")[:20000]
@@ -6021,7 +5891,7 @@ class MailInboxView(QWidget):
             now = QDateTime.currentMSecsSinceEpoch()
             for item in rows:
                 match = bool(server_match or explicit or query in item.text().casefold())
-                ref = item.data(Qt.ItemDataRole.UserRole)
+                ref = _mail_item_ref(item.data(Qt.ItemDataRole.UserRole))
                 if isinstance(ref, tuple) and len(ref) == 2 and ref[0] in self._mailboxes:
                     state = deferred.get(self._deferred_key(*ref))
                     hidden = state == "ignored" or (type(state) is int and state > now)
@@ -6145,7 +6015,7 @@ class MailInboxView(QWidget):
         self.reader_stack.setCurrentIndex(0)
         if not current or self.connection_state != "connected" or not self._mailboxes:
             return
-        reference = current.data(Qt.ItemDataRole.UserRole)
+        reference = _mail_item_ref(current.data(Qt.ItemDataRole.UserRole))
         if not isinstance(reference, tuple) or len(reference) != 2:
             return
         source, thread_id = reference
@@ -6204,7 +6074,7 @@ class MailInboxView(QWidget):
         index = self.thread_list.row(current) + direction
         while 0 <= index < self.thread_list.count():
             candidate = self.thread_list.item(index)
-            ref = candidate.data(Qt.ItemDataRole.UserRole)
+            ref = _mail_item_ref(candidate.data(Qt.ItemDataRole.UserRole))
             if (not candidate.isHidden()
                     and candidate.flags() & Qt.ItemFlag.ItemIsSelectable
                     and isinstance(ref, tuple) and len(ref) == 2
@@ -6231,7 +6101,7 @@ class MailInboxView(QWidget):
             return
         if not current or self.connection_state != "connected":
             return
-        reference = current.data(Qt.ItemDataRole.UserRole)
+        reference = _mail_item_ref(current.data(Qt.ItemDataRole.UserRole))
         if not isinstance(reference, tuple) or len(reference) != 2:
             return
         source, thread_id = reference
@@ -6248,7 +6118,7 @@ class MailInboxView(QWidget):
 
     def _request_reply(self):
         current = self.thread_list.currentItem()
-        reference = (current.data(Qt.ItemDataRole.UserRole)
+        reference = (_mail_item_ref(current.data(Qt.ItemDataRole.UserRole))
                      if current is not None else None)
         if (self.local_mode and self.selected_folder == "sent"
                 and isinstance(reference, tuple) and len(reference) == 2
@@ -6270,7 +6140,7 @@ class MailInboxView(QWidget):
                 or not isinstance(index, int) or not 0 <= index < len(self.items)):
             return
         selected = self.thread_list.currentItem()
-        if (selected is None or selected.data(Qt.ItemDataRole.UserRole)
+        if (selected is None or _mail_item_ref(selected.data(Qt.ItemDataRole.UserRole))
                 != ("local-sent", index)):
             return
         record = self.items[index]
@@ -6305,7 +6175,7 @@ class MailInboxView(QWidget):
         if not self.local_mode or self.connection_state != "connected":
             return None
         selected = self.thread_list.currentItem()
-        reference = (selected.data(Qt.ItemDataRole.UserRole)
+        reference = (_mail_item_ref(selected.data(Qt.ItemDataRole.UserRole))
                      if selected is not None else None)
         if not isinstance(reference, tuple) or len(reference) != 2:
             return None
@@ -6387,7 +6257,7 @@ class MailInboxView(QWidget):
             return
 
         current = self.thread_list.currentItem()
-        reference = (current.data(Qt.ItemDataRole.UserRole)
+        reference = (_mail_item_ref(current.data(Qt.ItemDataRole.UserRole))
                      if current is not None else None)
         if (self.current_thread_mailbox not in self._mailboxes
                 or not isinstance(self.current_thread_id, str)
@@ -6411,7 +6281,7 @@ class MailInboxView(QWidget):
         linked_id = self._linked_company_id
         if linked_id is not None:
             selected = self.thread_list.currentItem()
-            reference = (selected.data(Qt.ItemDataRole.UserRole)
+            reference = (_mail_item_ref(selected.data(Qt.ItemDataRole.UserRole))
                          if selected is not None else None)
             if (not self.local_mode or self.connection_state != "connected"
                     or self.crm_link_button.isHidden()
@@ -6440,7 +6310,7 @@ class MailInboxView(QWidget):
             return
         if self.local_mode and self.selected_folder == "sent":
             selected = self.thread_list.currentItem()
-            reference = (selected.data(Qt.ItemDataRole.UserRole)
+            reference = (_mail_item_ref(selected.data(Qt.ItemDataRole.UserRole))
                          if selected is not None else None)
             if (not isinstance(reference, tuple) or len(reference) != 2
                     or reference[0] != "local-sent"
@@ -6867,7 +6737,7 @@ class MailInboxView(QWidget):
 
     def show_followup_editor(self, index, recipient, mailbox=None):
         current = self.thread_list.currentItem()
-        reference = (current.data(Qt.ItemDataRole.UserRole)
+        reference = (_mail_item_ref(current.data(Qt.ItemDataRole.UserRole))
                      if current is not None else None)
         if (not self.local_mode or self.selected_folder != "sent"
                 or reference != ("local-sent", index)
@@ -7003,7 +6873,7 @@ class MailInboxView(QWidget):
         row = self.thread_list.currentItem()
         if row is None or not self.local_mode or self.current_thread_mailbox not in self._mailboxes:
             return None
-        if row.data(Qt.ItemDataRole.UserRole) != (self.current_thread_mailbox, self.current_thread_id):
+        if _mail_item_ref(row.data(Qt.ItemDataRole.UserRole)) != (self.current_thread_mailbox, self.current_thread_id):
             return None
         return row
 
@@ -7061,7 +6931,7 @@ class MailInboxView(QWidget):
         row = self._reader_selection()
         if row is None:
             return
-        target = row.data(Qt.ItemDataRole.UserRole)
+        target = _mail_item_ref(row.data(Qt.ItemDataRole.UserRole))
         source = row.data(Qt.ItemDataRole.UserRole + 1)
         menu = QMenu(self.move_action)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -7406,7 +7276,7 @@ class MailInboxView(QWidget):
     def apply_local_flag_status(self, mailbox, thread_id, flagged):
         for index in range(self.thread_list.count()):
             entry = self.thread_list.item(index)
-            if entry.data(Qt.ItemDataRole.UserRole) != (mailbox, thread_id):
+            if _mail_item_ref(entry.data(Qt.ItemDataRole.UserRole)) != (mailbox, thread_id):
                 continue
             idx = entry.data(Qt.ItemDataRole.UserRole + 2)
             if not isinstance(idx, int) or not 0 <= idx < len(self.items):
@@ -7428,7 +7298,7 @@ class MailInboxView(QWidget):
             return False
         for index in range(self.thread_list.count()):
             entry = self.thread_list.item(index)
-            if entry.data(Qt.ItemDataRole.UserRole) != (mailbox, thread_id):
+            if _mail_item_ref(entry.data(Qt.ItemDataRole.UserRole)) != (mailbox, thread_id):
                 continue
             for record in self.items:
                 if (isinstance(record, dict) and record.get("id") == thread_id
