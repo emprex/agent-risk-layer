@@ -3037,6 +3037,21 @@ class MailInboxView(QWidget):
         reply_layout.addWidget(self.reply_body, 1)
         self.reply_signature = SignatureButton(self.reply_body)
         target_line.addWidget(self.reply_signature)
+        templates = QPushButton("Templates…")
+        def choose_template():
+            if not self.reply_send.isEnabled():
+                return
+            from email.utils import parseaddr
+            if __package__:
+                from .enkyron_mail_template_ui import open_templates
+            else:
+                from enkyron_mail_template_ui import open_templates
+            recipient = self.reply_target.text().partition(": ")[2]
+            name, address = parseaddr(recipient)
+            open_templates(self, self.reply_body, None,
+                           lambda: {"recipient_name": name, "recipient_email": address})
+        templates.clicked.connect(choose_template)
+        target_line.addWidget(templates)
         reply_actions = QHBoxLayout()
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.cancel_reply_editor)
