@@ -9,7 +9,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent
-from PySide6.QtWidgets import QApplication, QPushButton, QLineEdit
+from PySide6.QtWidgets import QApplication, QPushButton, QLineEdit, QComboBox
 
 from desktop.enkyron import DesktopBridge, EnkyronWindow
 
@@ -22,7 +22,7 @@ COMPANY_DATA = {
 }
 CONTACT_DATA = {
     "id": CONTACT, "company_id": COMPANY,
-    "full_name": "Alex Martin", "job_title": "Technical Director",
+    "full_name": "Alex Martin", "job_title": "CTO",
     "email": "alex.martin@example.invalid", "record_version": 1,
 }
 
@@ -97,9 +97,15 @@ class ContactAutorefreshSmoke(unittest.TestCase):
                 "email": CONTACT_DATA["email"],
             }
             for key, value in fields.items():
-                widget = editor.findChild(QLineEdit, "crmDossierContact_" + key)
+                widget = editor.findChild(QComboBox if key == "job_title" else QLineEdit,
+                                          "crmDossierContact_" + key)
                 self.assertIsNotNone(widget)
-                widget.setText(value)
+                if key == "job_title":
+                    self.assertGreaterEqual(widget.findText(value), 0)
+                    widget.setCurrentText(value)
+                    self.assertEqual(widget.currentText(), value)
+                else:
+                    widget.setText(value)
             save = editor.findChild(QPushButton, "crmDossierContactSubmit")
             self.assertEqual(save.text(), "Check duplicates")
             save.click()
