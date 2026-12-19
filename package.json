@@ -66,7 +66,7 @@
     "guardian:bloc-b": "node bin/arl-guardian-bloc-b.mjs"
   },
   "dependencies": {
-    "pg": "8.23.0"
+    "pg": "8.23.1"
   },
   "bin": {
     "arl-operator": "bin/arl-operator.mjs"
