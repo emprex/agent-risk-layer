@@ -7,9 +7,14 @@ const execFileAsync = promisify(execFile);
 async function git(repositoryPath, args) {
   const { stdout } = await execFileAsync(
     'git',
-    ['-C', repositoryPath, ...args],
+    // Disable repository-configured filesystem monitor hooks during security inspection.
+    // GIT_OPTIONAL_LOCKS prevents optional index writes on the target.
+    ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', repositoryPath, ...args],
     {
-      encoding: 'utf8'
+      encoding: 'utf8',
+      timeout: 15_000,
+      maxBuffer: 1024 * 1024,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' }
     }
   );
 
