@@ -119,6 +119,10 @@ Before proposing merge:
 - review Git status;
 - explain exactly what changed and what remains uncertain.
 
+## ENKYRON CRM operating consistency
+
+For every real prospect, use the **single, ordered, repeatable operator process** documented in [ENKYRON CRM procédure commerciale standard](docs/enkyron/ENKYRON_ARL_GUIDE_UTILISATEUR.md#2bis-crm--procédure-commerciale-standard-et-discipline-de-données--17-novembre-2026). This is the live prospecting convention: **Company → Research notes → Contacts → Qualification → Opportunity → Outreach → Sent verification → Follow-up**. Work one GUI screen at a time, keep sourced facts separate from unverified claims, reuse existing CRM entities, and do not turn research into customer status, a security finding or authority for testing. Personalized outreach is signed by Guillaume; never mark `Contacted` before confirming the outbound message and attachment.
+
 ## Commercial/public-site discipline
 
 The public surface belongs here and should remain focused on presenting ARL and receiving assessment requests.
@@ -128,3 +132,12 @@ Do not restore historical pricing, subscriptions, checkout flows, hosted operato
 ## Stop rule
 
 If work starts drifting into unrelated products, training labs, unrelated website redesign or speculative feature development, stop and re-identify the active scope.
+
+## ENKYRON desktop windows — permanent operator requirement
+
+- Every new or changed work view must open as an independent, movable, resizable, non-modal top-level window. Support minimise, maximise, restore and movement between monitors. Keep the main workspace and other open views usable.
+- Reuse `make_workspace_window` and `show()`. Retain the window until closed and close sensitive views on workstation exit. A preview must stay usable after its source window closes.
+- Bind each view to the original record ID. Switching tickets or companies must never redirect an edit, attachment or late callback to another record.
+- Reserve blocking dialogs for short choices such as file selection, confirmation and authorisation. Never use `QDialog.open()` or a nested `exec()` for work views.
+- Test concurrent use, focus, movement, resize, record isolation and closure before delivery. Include the Debian desktop check when validating the release.
+- Develop changes on the active GitHub branch and deliver via fast-forward pull. Keep private documents and workstation data out of Git.
