@@ -61,3 +61,50 @@ test('empty inventory cannot be interpreted as safe or comprehensive', () => {
   assert.equal(output.human_review_required,true);
   assert.match(output.limitations.join(' '),/dynamic\/wrapped calls may be missed/);
 });
+
+
+test('truncated real scanner scope records precise omission causes without inventing a security finding', () => {
+  const input = report([obs('filesystem_read','agent/a.js',3,'GUARDIAN-FS-READ-001')],true);
+  input.scope = {
+    ...input.scope,
+    files_considered: 852,
+    entries_considered: 940,
+    files_skipped_too_large: 3,
+    files_skipped_limit: 4,
+    files_skipped_read: 2,
+    files_skipped_binary: 0,
+    lines_skipped_too_long: 9,
+    entries_skipped_unsafe: 6,
+    observations_truncated: false,
+    total_bytes_read: 12345,
+    observations_limit: 1000,
+  };
+  const result = buildActionCoverageAnalysis(input,{targetRevision:sha});
+  assert.equal(result.summary.scan_truncated,true);
+  assert.equal(result.summary.scanner_scope_state,'TRUNCATED');
+  assert.deepEqual(result.summary.scan_truncation_reasons,
+    ['FILES_TOO_LARGE','FILE_OR_BYTE_BUDGET','FILE_READ_FAILURES','LINES_TOO_LONG','UNSAFE_ENTRIES']);
+  assert.equal(result.scanner_scope.omissions.lines_skipped_too_long,9);
+  assert.equal(result.scanner_scope.files_considered,852);
+  assert.equal(result.scanner_scope.observations_truncated,false);
+  assert.equal(result.summary.protected_verified,0);
+  assert.equal(result.actions[0].coverage_status,'UNKNOWN');
+});
+
+test('inconsistent scope counters still fail closed as partial, not complete', () => {
+  const input=report([],false);
+  input.scope.entries_skipped_unsafe=1;
+  const result=buildActionCoverageAnalysis(input,{targetRevision:sha});
+  assert.equal(result.summary.scan_truncated,true);
+  assert.deepEqual(result.summary.scan_truncation_reasons,['UNSAFE_ENTRIES']);
+  assert.equal(result.scanner_scope.state,'TRUNCATED');
+});
+
+test('no reported omission does not imply exhaustive actions or verified control coverage',()=>{
+  const input=report([],false);
+  const result=buildActionCoverageAnalysis(input,{targetRevision:sha});
+  assert.equal(result.summary.scanner_scope_state,'NO_REPORTED_OMISSIONS');
+  assert.deepEqual(result.summary.scan_truncation_reasons,[]);
+  assert.equal(result.summary.protected_verified,0);
+  assert.equal(result.human_review_required,true);
+});
