@@ -42,7 +42,7 @@ class MailDraftDiscardSmoke(unittest.TestCase):
     def test_dirty_subject_stays_open_when_discard_declined(self):
         self.window.crm_mail_subject.setText("Important client answer")
         with patch.object(QMessageBox, "question",
-                          return_value=QMessageBox.StandardButton.No) as question:
+                          return_value=QMessageBox.StandardButton.Cancel) as question:
             self.dialog.reject()
             self.assertTrue(self.dialog.isVisible())
             self.assertEqual(self.window.crm_mail_subject.text(),
@@ -51,7 +51,7 @@ class MailDraftDiscardSmoke(unittest.TestCase):
 
         # Both the Close button (reject) and OS window X (close) are guarded.
         with patch.object(QMessageBox, "question",
-                          return_value=QMessageBox.StandardButton.Yes) as question:
+                          return_value=QMessageBox.StandardButton.Discard) as question:
             self.dialog.close()
             self.assertFalse(self.dialog.isVisible())
             self.assertEqual(question.call_count, 1)
@@ -66,7 +66,7 @@ class MailDraftDiscardSmoke(unittest.TestCase):
                 self.dialog._close_approved = False
                 edit()
                 with patch.object(QMessageBox, "question",
-                                  return_value=QMessageBox.StandardButton.No):
+                                  return_value=QMessageBox.StandardButton.Cancel):
                     self.dialog.reject()
                     self.assertTrue(self.dialog.isVisible())
                 # Restore the pristine form for the next isolated field.
@@ -78,7 +78,7 @@ class MailDraftDiscardSmoke(unittest.TestCase):
         self.window.crm_draft_context["recipient_contact_id"] = (
             "22222222-3333-4444-8555-666666666666")
         with patch.object(QMessageBox, "question",
-                          return_value=QMessageBox.StandardButton.No) as question:
+                          return_value=QMessageBox.StandardButton.Cancel) as question:
             self.dialog.reject()
             self.assertTrue(self.dialog.isVisible())
             question.assert_called_once()
