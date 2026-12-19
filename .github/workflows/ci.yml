@@ -58,6 +58,9 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 xvfb-run -a python3 -B desktop/arl_operator.py --ui-smoke
           PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest desktop.test_operator desktop.test_evidence_bridge desktop.test_evidence_pack_bridge desktop.test_human_review_draft
 
+      - name: Guardian capability regression
+        run: npm run test:guardian
+
       - name: Unit and integration tests
         id: unit-tests
         shell: bash
