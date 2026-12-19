@@ -1,6 +1,8 @@
 import { freezeLocalRepository } from './tools/freeze-local-repository.mjs';
 import { inspectGuardianCapabilities } from '../../packages/guardian/inspector/guardian-capabilities.mjs';
 import { buildActionCoverageAnalysis } from './action-coverage-analysis.mjs';
+import { buildSecurityBoundaryReviewPlan } from './security-boundary-review-plan.mjs';
+import { buildMcpPermissionReview } from './mcp-permission-review.mjs';
 
 const GIT_SHA = /^[a-f0-9]{40}$/;
 function assertCleanFrozen(snapshot, phase) {
@@ -35,5 +37,7 @@ export async function inspectFrozenGuardianActionCoverage(repositoryPath, {
   return {
     ...projection,
     target: { ...projection.target, git_binding:'clean_git_before_and_after_guardian_scan' },
+    boundary_review:buildSecurityBoundaryReviewPlan(projection),
+    mcp_permission_review:buildMcpPermissionReview(inspection,projection),
   };
 }
