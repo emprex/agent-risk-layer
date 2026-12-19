@@ -164,8 +164,11 @@ class CalendarCrmFollowupSmoke(unittest.TestCase):
         window = None
         try:
             window = EnkyronWindow()
-            window.calendar_view.calendar.setSelectedDate(QDate(2026, 11, 22))
+            window.calendar_view.view_picker.setCurrentIndex(
+                window.calendar_view.view_picker.findData("month"))
+            window.calendar_view._set_date_without_switching_view(QDate(2026, 11, 22))
             window.navigation.setCurrentRow(4)
+            self.assertEqual(window.calendar_view.view_picker.currentData(), "month")
             self.assertEqual(len(window.calendar_view.crm_followup_rows), 1)
             window.calendar_view.companyFollowupRequested.emit(COMPANY, TARGET)
             query = [x for x in calls if x[0] == "crm-company-followups"][-1]
