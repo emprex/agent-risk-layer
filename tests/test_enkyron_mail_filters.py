@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtCore import QSettings
+    from PySide6.QtCore import QSettings, Qt
     from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QInputDialog,
                                    QLineEdit, QListWidget, QMessageBox, QPushButton)
 except ModuleNotFoundError as exc:
@@ -171,3 +171,51 @@ class MailFiltersTest(unittest.TestCase):
         with patch.object(QDialog, "exec", exercise):
             v._manage_rules()
         self.assertEqual(v.inbox_rules(), [rule])
+
+    def test_l07_favorite_order_survives_fresh_view(self):
+        v = self.v
+        folders = [dict(key="user_" + c*32, name=name, system=False)
+                   for c, name in (("a", "Reports"), ("b", "Clients"))]
+        keys = [f["key"] for f in folders]
+        v.set_local_folders(folders)
+        for key in keys:
+            v._folder = key
+            v._toggle_favorite()
+        v._reorder_favorite(keys[1], -1)
+        v._reorder_favorite(keys[1], -1)  # Boundary must be a no-op.
+        self.assertEqual(v._favorites(), keys[::-1])
+        v.preferences.sync()
+        v.close()
+        other = self.make_view()
+        other.set_local_folders(folders)
+        self.assertEqual(other._favorites(), keys[::-1])
+        self.assertEqual([other.folder_tree.topLevelItem(i).data(
+            0, Qt.ItemDataRole.UserRole) for i in range(2)], keys[::-1])
+
+    def test_l07_rule_order_and_disabled_state_survive_fresh_view(self):
+        import json
+        v = self.v
+        folder = "user_" + "a"*32
+        v.local_folders = [dict(key=folder, name="Reports")]
+        rules = [dict(mailbox="direction", contains=term, folder=folder)
+                 for term in ("Audit", "Report")]
+        path = v._account_preferences() + "rules"
+        v.preferences.setValue(path, json.dumps(rules))
+
+        def exercise(dialog):
+            buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+            listing = dialog.findChild(QListWidget)
+            listing.setCurrentRow(1)
+            buttons["Move up"].click()
+            listing.item(0).setCheckState(Qt.CheckState.Unchecked)
+            buttons["Save rules"].click()
+            return dialog.result()
+
+        with patch.object(QDialog, "exec", exercise):
+            v._manage_rules()
+        expected = [dict(rules[1], enabled=False), rules[0]]
+        self.assertEqual(v.inbox_rules(), expected)
+        v.preferences.sync()
+        v.close()
+        other = self.make_view()
+        self.assertEqual(other.inbox_rules(), expected)
