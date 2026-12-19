@@ -100,3 +100,18 @@ test('CLI exports JSON from frozen scope and refuses a dirty scope', t=>{
   assert.equal(denied.status,2);
   assert.match(denied.stderr,/clean Git revision/);
 });
+
+
+test('frozen action runner opts into extended profile without weakening Git binding',async()=>{
+  const calls=[];
+  const result=await inspectFrozenGuardianActionCoverage(target,{
+    freezeRepository:async()=>clean,
+    inspect:async(path,options)=>{
+      calls.push({path,options});
+      return report;
+    }
+  });
+  assert.deepEqual(calls,[{path:target,options:{profile:'action_coverage'}}]);
+  assert.equal(result.target.git_binding,'clean_git_before_and_after_guardian_scan');
+  assert.equal(result.actions[0].coverage_status,'UNKNOWN');
+});
