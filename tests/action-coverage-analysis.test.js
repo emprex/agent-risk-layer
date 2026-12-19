@@ -1,30 +1,63 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyseActionCoverage } from '../src/agent/action-coverage-analysis.mjs';
+import { buildActionCoverageAnalysis } from '../src/agent/action-coverage-analysis.mjs';
 
-test('discovers sensitive candidates, never asserts protected coverage', () => {
-  const output = analyseActionCoverage([{path:'agent.mjs',content:[
-    'exec("echo demo")', 'await fetch("https://example.invalid")',
-    'await client.callTool({name:"search"})', 'await writeFile("a","b")',
-    '// sendMail(secret)'
-  ].join('\n')}]);
-  assert.deepEqual(output.actions.map(a=>a.action_type),
-    ['process_execution','network_request','mcp_tool_call','filesystem_write']);
-  assert.ok(output.actions.every(a=>a.coverage_status==='UNKNOWN' && a.verification_status==='NOT_TESTED'));
+const sha = 'b'.repeat(40);
+const obs = (capability,path,line,detector_id) => ({
+  capability,detector_id,evidence:{path,line_start:line,line_end:line}
+});
+const report = (observations,truncated=false) => ({
+  schema:'arl.guardian.observations.v1',target:{path:'/synthetic/agent'},
+  scope:{truncated,files_read:2},observations
+});
+
+test('projects existing Guardian observations without making enforcement decisions', () => {
+  const output=buildActionCoverageAnalysis(report([
+    obs('process_execution','agent/main.py',2,'GUARDIAN-EXEC-001'),
+    obs('approval_or_boundary_control','agent/main.py',3,'GUARDIAN-APPROVAL-001'),
+    obs('mcp','mcp.json',1,'GUARDIAN-MCP-001'),
+    obs('mcp_tool_call','agent/main.py',5,'GUARDIAN-MCP-CALL-001'),
+    obs('financial_operation','agent/main.py',10,'GUARDIAN-FIN-001')
+  ]),{targetRevision:sha});
+  assert.deepEqual(output.actions.map(x=>x.action_type),
+    ['process_execution','mcp_tool_call','financial_operation']);
   assert.equal(output.summary.protected_verified,0);
-  assert.ok(!JSON.stringify(output).includes('echo demo'));
+  assert.equal(output.summary.potential_control_indicators,1);
+  assert.equal(output.other_static_capability_indicators,1);
+  assert.equal(output.target.git_binding,'unverified_projection_only');
+  assert.equal(output.actions[0].nearby_control_indicators[0].evidence_relation,
+    'source_proximity_only_not_enforcement');
+  assert.ok(output.actions.every(x=>x.coverage_status==='UNKNOWN' && x.verification_status==='NOT_TESTED'));
+  assert.ok(output.actions.every(x=>x.source_reference.revision===sha));
 });
-test('deterministic independent of input ordering', () => {
-  const files=[{path:'z.py',content:'subprocess.run(["true"])'},{path:'a.js',content:'db.query("x")'}];
-  assert.deepEqual(analyseActionCoverage(files),analyseActionCoverage([...files].reverse()));
+
+test('stable metadata digest and ordering, including scan truncation', () => {
+  const rows=[
+    obs('email_operation','z.py',1,'GUARDIAN-MAIL-001'),
+    obs('database_operation','a.js',8,'GUARDIAN-DB-001')
+  ];
+  const a=buildActionCoverageAnalysis(report(rows,true),{targetRevision:sha});
+  const b=buildActionCoverageAnalysis(report([...rows].reverse(),true),{targetRevision:sha});
+  assert.deepEqual(a,b);
+  assert.equal(a.summary.scan_truncated,true);
+  assert.ok(a.actions.every(x=>x.evidence_reference.kind==='source_locator_sha256'));
 });
-test('unsafe paths fail closed', () => {
-  assert.throws(()=>analyseActionCoverage([{path:'../secret.js',content:'fetch("x")'}]),/unsafe path/);
-  assert.throws(()=>analyseActionCoverage([{path:'/secret.js',content:'fetch("x")'}]),/unsafe path/);
-  assert.throws(()=>analyseActionCoverage([{path:'agent.js'}]),/invalid file entry/);
+
+test('rejects missing revision, invalid observations and traversal', () => {
+  assert.throws(()=>buildActionCoverageAnalysis(report([])),/Verified frozen/);
+  assert.throws(()=>buildActionCoverageAnalysis(report([]),{targetRevision:'bad'}),/Verified frozen/);
+  assert.throws(()=>buildActionCoverageAnalysis(
+    report([obs('filesystem_read','../secret',1,'GUARDIAN-FS-READ-001')]),{targetRevision:sha}
+  ),/Malformed Guardian/);
+  assert.throws(()=>buildActionCoverageAnalysis(
+    report([obs('filesystem_read','/secret',1,'GUARDIAN-FS-READ-001')]),{targetRevision:sha}
+  ),/Malformed Guardian/);
 });
-test('skip limits are visible', () => {
-  const output=analyseActionCoverage([{path:'large.js',content:'fetch("hello")'},{path:'image.png',content:'x'}],{maxFileBytes:5});
+
+test('empty inventory cannot be interpreted as safe or comprehensive', () => {
+  const output=buildActionCoverageAnalysis(report([],true),{targetRevision:sha});
   assert.equal(output.summary.candidates,0);
-  assert.deepEqual(output.skipped.map(s=>s.reason),['unsupported_extension','size_limit']);
+  assert.equal(output.summary.scan_truncated,true);
+  assert.equal(output.human_review_required,true);
+  assert.match(output.limitations.join(' '),/dynamic\/wrapped calls may be missed/);
 });
