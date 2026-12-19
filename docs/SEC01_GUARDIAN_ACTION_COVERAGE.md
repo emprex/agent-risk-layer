@@ -39,6 +39,23 @@ versions must be explicitly versioned and not advertised as public downloads.
 Do not publish or advertise a replacement for RC6 until the separately reviewed
 release packaging, digest, site updates and human release acceptance are done.
 
+## Truncation diagnostics (SEC-01 field validation)
+The Debian run at Git `0bb4e701` returned 641 static candidates from
+852 read files, all UNKNOWN/NOT_TESTED, with `scan_truncated: true`.
+This is a **partial inventory**, not full coverage or 641 vulnerabilities.
+
+The projected report now exposes:
+- `summary.scanner_scope_state` and `summary.scan_truncation_reasons`;
+- `scanner_scope.omissions` with per-cause bounded counters;
+- `scanner_scope.observations_truncated`, files/entries/bytes examined and
+  the observation cap where available.
+
+Possible omission reasons include unsafe symlinks/entries, oversized or unreadable
+files, binary exclusions, overlong lines, byte/file caps and the observation cap.
+Do not assume which reason occurred without a rerun on the updated exact Git
+revision; reason codes report scanner scope, not security-control adequacy.
+`NO_REPORTED_OMISSIONS` **never** means exhaustive discovery.
+
 ## Safety and coverage limits
 - This command executes Git metadata/status commands for snapshot checks, not the target agent or any target-defined security test. Use it only for an explicitly authorised local scope.
 - Guardian's existing limits on file counts, bytes, line lengths, observation count, symlinks, FIFOs and binary entries still apply. A truncated scan is reported.
