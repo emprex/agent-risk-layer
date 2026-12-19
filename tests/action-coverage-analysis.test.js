@@ -108,3 +108,19 @@ test('no reported omission does not imply exhaustive actions or verified control
   assert.equal(result.summary.protected_verified,0);
   assert.equal(result.human_review_required,true);
 });
+
+
+test('oversized-file metadata is bounded and excludes unsafe/forged paths',()=>{
+  const input=report([],true);
+  input.scope.files_skipped_too_large=23;
+  input.scope.files_skipped_too_large_examples=[
+    {path:'../secret.py',bytes:9000},
+    {path:'/etc/passwd',bytes:5000},
+    ...Array.from({length:25},(_,i)=>({path:'src/file'+i+'.py',bytes:1200000}))
+  ];
+  const output=buildActionCoverageAnalysis(input,{targetRevision:sha});
+  assert.equal(output.scanner_scope.oversized_file_examples.length,20);
+  assert.ok(output.scanner_scope.oversized_file_examples.every(x=>x.path.startsWith('src/')));
+  assert.equal(output.scanner_scope.omissions.files_skipped_too_large,23);
+  assert.deepEqual(output.summary.scan_truncation_reasons,['FILES_TOO_LARGE']);
+});
