@@ -1001,9 +1001,13 @@ jobs:
           assert window.crm_contact_edit.isEnabled()
           window.crm_contact_edit.click()
           assert window.crm_record_edit_dialog.isVisible()
-          fields = window.crm_record_edit_dialog.findChildren(QLineEdit)
-          assert len(fields) == 4
-          fields[2].setText("corrected@example.invalid")
+          from PySide6.QtWidgets import QFormLayout
+          form = window.crm_record_edit_dialog.findChild(QFormLayout)
+          email_field = next(form.itemAt(row, QFormLayout.ItemRole.FieldRole).widget()
+                             for row in range(form.rowCount())
+                             if form.itemAt(row, QFormLayout.ItemRole.LabelRole).widget().text() == "Email")
+          assert isinstance(email_field, QLineEdit)
+          email_field.setText("corrected@example.invalid")
           rationale = window.crm_record_edit_dialog.findChildren(QPlainTextEdit)[0]
           rationale.setPlainText(
               "Correcting a locally entered email from a manually checked contact record."
