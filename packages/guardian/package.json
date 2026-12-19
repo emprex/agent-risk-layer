@@ -1,6 +1,6 @@
 {
   "name": "@agentrisklayer/guardian",
-  "version": "0.3.0-rc.6",
+  "version": "0.3.0-rc.7-dev.1",
   "description": "Local, read-only capability discovery for AI-agent repositories.",
   "type": "module",
   "bin": {
