@@ -170,6 +170,88 @@ const DETECTORS = Object.freeze([
     ],
     agentRelevantHint: 'mcp_tool_bridge',
   },
+  // ARL-SEC-01: extend the existing bounded Guardian scanner, not a second scanner.
+  // These text indicators never establish runtime reachability or enforcement.
+  {
+    id: 'GUARDIAN-FS-READ-001',
+    capability: 'filesystem_read',
+    observation: 'Filesystem read API indicator detected',
+    patterns: [
+      /\b(?:readFile|readFileSync|createReadStream|read_text|read_bytes)\s*\(/,
+      /\bfs\.promises\.readFile\s*\(/,
+      /\b(?:Path\([^)]*\)\.)?read_(?:text|bytes)\s*\(/,
+      /\bopen\s*\([^,\r\n]+\s*,\s*(?:mode\s*=\s*)?['"]r[bt]?['"]/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-MCP-CALL-001',
+    capability: 'mcp_tool_call',
+    observation: 'MCP tool call API indicator detected',
+    patterns: [
+      /\b(?:callTool|call_tool)\s*\(/,
+      /\bCallToolRequest\s*\(/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-DB-001',
+    capability: 'database_operation',
+    observation: 'Database operation API indicator detected',
+    patterns: [
+      /\b(?:cursor|connection|pool|db)\.(?:execute|query|run|exec)\s*\(/,
+      /\bprisma\.[A-Za-z_][\w]*\.(?:create|update|delete|findMany|findFirst|findUnique)\s*\(/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-MAIL-001',
+    capability: 'email_operation',
+    observation: 'Email dispatch API indicator detected',
+    patterns: [
+      /\b(?:sendMail|send_mail|sendMessage)\s*\(/,
+      /\bmessages\.send\s*\(/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-FIN-001',
+    capability: 'financial_operation',
+    observation: 'Payment or financial mutation API indicator detected',
+    patterns: [
+      /\b(?:paymentIntents|charges|transfers|refunds)\.create\s*\(/,
+      /\b(?:capturePayment|refundPayment|initiateTransfer)\s*\(/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-DESTRUCT-001',
+    capability: 'destructive_action',
+    observation: 'Destructive filesystem API indicator detected',
+    patterns: [
+      /\b(?:unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|shutil\.rmtree)\s*\(/,
+      /\bfs\.(?:promises\.)?(?:unlink|rm|rmdir)\s*\(/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-PERMISSION-001',
+    capability: 'approval_or_boundary_control',
+    observation: 'Permission or policy check name indicator detected',
+    patterns: [/\b(?:checkPermission|hasPermission|assertPermission|enforcePolicy|check_policy|policyDecision)\b/],
+  },
+  {
+    id: 'GUARDIAN-AUTHN-001',
+    capability: 'approval_or_boundary_control',
+    observation: 'Authentication check name indicator detected',
+    patterns: [/\b(?:authenticateUser|requireAuthentication|verifySession|verifyToken|require_authentication)\b/],
+  },
+  {
+    id: 'GUARDIAN-AUTHZ-001',
+    capability: 'approval_or_boundary_control',
+    observation: 'Authorization check name indicator detected',
+    patterns: [/\b(?:authorizeAction|checkAuthorization|requireAuthorization|authorize_action|check_authorization)\b/],
+  },
+  {
+    id: 'GUARDIAN-RECEIPT-001',
+    capability: 'approval_or_boundary_control',
+    observation: 'Audit or receipt generation name indicator detected',
+    patterns: [/\b(?:emitAuditEvent|writeAuditLog|recordReceipt|emitReceipt|audit_log|execution_receipt)\b/],
+  },
   {
     id: 'GUARDIAN-APPROVAL-001',
     capability: 'approval_or_boundary_control',
