@@ -24,6 +24,52 @@ const CONTROL_TYPES = Object.freeze({
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const GIT_SHA = /^[a-f0-9]{40}$/;
 
+// Preserve bounded Guardian scanner omissions; avoid turning a partial inventory
+// into a misleading "all sensitive actions discovered" claim.
+const OMISSION_COUNTERS = Object.freeze({
+  files_skipped_too_large: 'FILES_TOO_LARGE',
+  files_skipped_limit: 'FILE_OR_BYTE_BUDGET',
+  files_skipped_read: 'FILE_READ_FAILURES',
+  files_skipped_binary: 'BINARY_FILES',
+  lines_skipped_too_long: 'LINES_TOO_LONG',
+  entries_skipped_unsafe: 'UNSAFE_ENTRIES',
+});
+function describeScanScope(scope) {
+  const omissions = {};
+  const reasons = [];
+  for (const [key, label] of Object.entries(OMISSION_COUNTERS)) {
+    const raw = scope[key];
+    // Some historical tests provide a reduced mock scanner scope.
+    const count = Number.isSafeInteger(raw) && raw >= 0 ? raw : 0;
+    omissions[key] = count;
+    if (count > 0) reasons.push(label);
+  }
+  if (scope.observations_truncated === true) reasons.push('OBSERVATION_LIMIT');
+  if (scope.truncated === true && reasons.length === 0) reasons.push('UNSPECIFIED_TRUNCATION');
+  const truncated = scope.truncated === true || reasons.length > 0;
+  return {
+    state: truncated ? 'TRUNCATED' : 'NO_REPORTED_OMISSIONS',
+    // This describes scanner boundaries only; NOT exhaustive action coverage.
+    limitations_detected: truncated,
+    reasons,
+    omissions,
+    oversized_file_examples: Array.isArray(scope.files_skipped_too_large_examples)
+      ? scope.files_skipped_too_large_examples.filter((item) =>
+        item && typeof item.path === 'string' && item.path.length > 0 &&
+        item.path.length <= 2048 && !item.path.startsWith('/') &&
+        !item.path.split(/[\\/]/).some((part) => part === '..' || part === '') &&
+        Number.isSafeInteger(item.bytes) && item.bytes > 0
+      ).slice(0,20)
+      : [],
+    files_considered: Number.isSafeInteger(scope.files_considered) ? scope.files_considered : null,
+    files_read: Number.isSafeInteger(scope.files_read) ? scope.files_read : null,
+    entries_considered: Number.isSafeInteger(scope.entries_considered) ? scope.entries_considered : null,
+    total_bytes_read: Number.isSafeInteger(scope.total_bytes_read) ? scope.total_bytes_read : null,
+    observation_limit: Number.isSafeInteger(scope.observations_limit) ? scope.observations_limit : null,
+    observations_truncated: scope.observations_truncated === true,
+  };
+}
+
 function sourceLocator(observation) {
   const evidence = observation?.evidence;
   if (typeof evidence?.path !== 'string' || !evidence.path || evidence.path.startsWith('/') ||
@@ -81,6 +127,7 @@ export function buildActionCoverageAnalysis(inspection, { targetRevision } = {})
   }));
   const byType = {};
   for (const action of actions) byType[action.action_type] = (byType[action.action_type] || 0) + 1;
+  const scanCoverage = describeScanScope(inspection.scope);
   return {
     schema: 'arl.guardian.action-coverage.v1',
     assessment_mode: 'read_only_static',
@@ -91,10 +138,13 @@ export function buildActionCoverageAnalysis(inspection, { targetRevision } = {})
       potential_control_indicators: controlHints.length,
       protected_verified: 0,
       unprotected_verified: 0,
-      scan_truncated: inspection.scope.truncated === true,
-      files_read: inspection.scope.files_read ?? null,
+      scan_truncated: scanCoverage.limitations_detected,
+      scanner_scope_state: scanCoverage.state,
+      scan_truncation_reasons: scanCoverage.reasons,
+      files_read: scanCoverage.files_read,
     },
     actions,
+    scanner_scope: scanCoverage,
     other_static_capability_indicators: inspection.observations.filter(x => x.capability === 'mcp').length,
     human_review_required: true,
     limitations: [

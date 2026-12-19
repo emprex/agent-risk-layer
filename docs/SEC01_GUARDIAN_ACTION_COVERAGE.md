@@ -29,6 +29,50 @@ All automated candidates remain `coverage_status: UNKNOWN`, `verification_status
 
 The `source_locator_sha256` digest protects the locator metadata only. It is **not** the hash of the source contents or independent proof that a runtime action occurred.
 
+## Source and public-release separation
+The canonical Guardian package source on this branch is an **unreleased**
+`0.3.0-rc.7-dev.1` development candidate. The active public Guardian RC6
+tarball and its published SHA-256 are intentionally unchanged. The ownership
+regression still byte-compares packaged source with its archive when the
+checked-in source version is the published version; unreleased development
+versions must be explicitly versioned and not advertised as public downloads.
+Do not publish or advertise a replacement for RC6 until the separately reviewed
+release packaging, digest, site updates and human release acceptance are done.
+
+## Truncation diagnostics (SEC-01 field validation)
+The Debian run at Git `0bb4e701` returned 641 static candidates from
+852 read files, all UNKNOWN/NOT_TESTED, with `scan_truncated: true`.
+This is a **partial inventory**, not full coverage or 641 vulnerabilities.
+
+The diagnostic run identified **two verified omissions**:
+- the original default ceiling of 1,000 observations was reached;
+- one source file exceeded the default 1 MB per-file cap.
+
+SEC-01 now uses an explicit, still-bounded `action_coverage` inspector profile:
+8,000 observations, 2 MB per file and 32 MB total source reading.
+The normal Guardian commands retain their previous conservative limits
+(1,000 observations, 1 MB per file, 24 MB total). Larger or unreadable
+files still reduce coverage; no fallback reads bypass safe-read guards.
+
+The projected report now exposes:
+- `summary.scanner_scope_state` and `summary.scan_truncation_reasons`;
+- `scanner_scope.omissions` with per-cause bounded counters;
+- `scanner_scope.observations_truncated`, files/entries/bytes examined and
+  the observation cap where available.
+- `scanner_scope.oversized_file_examples`: at most 20 safe relative paths and
+  file-size metadata for files still excluded; no file content is emitted.
+
+Possible omission reasons include unsafe symlinks/entries, oversized or unreadable
+files, binary exclusions, overlong lines, byte/file caps and the observation cap.
+Do not assume which reason occurred without a rerun on the updated exact Git
+revision; reason codes report scanner scope, not security-control adequacy.
+`NO_REPORTED_OMISSIONS` **never** means exhaustive discovery.
+
+Detached Git worktrees may expose `target.git_revision: null` through the
+inspector's intentionally passive `.git` reader. This is not a Git binding
+failure: the SEC-01 wrapper independently requires a clean exact commit
+before and after inspection, reported as `clean_git_before_and_after_guardian_scan`.
+
 ## Safety and coverage limits
 - This command executes Git metadata/status commands for snapshot checks, not the target agent or any target-defined security test. Use it only for an explicitly authorised local scope.
 - Guardian's existing limits on file counts, bytes, line lengths, observation count, symlinks, FIFOs and binary entries still apply. A truncated scan is reported.

@@ -12,6 +12,7 @@
 import path from 'node:path';
 import { GUARDIAN_VERSION } from '../guardian/version.mjs';
 import { collectMcpChainIndicators } from '../guardian/mcp-authority-chain.mjs';
+import { isMcpConfigCandidate, summarizeMcpConfig } from './mcp-config-summary.mjs';
 import { readBoundedRegularFile, resolveScanRoot, discoverSourceFiles, readPassiveGitIdentity } from './safe-read.mjs';
 
 export { GUARDIAN_VERSION };
@@ -26,6 +27,16 @@ const DEFAULT_LIMITS = Object.freeze({
   maxEntries: 100_000,
   maxDepth: 64,
   maxLineCharacters: 16_384,
+});
+
+// ARL-SEC-01 explicitly opts into larger, still-bounded limits for
+// read-only action inventories. Normal Guardian inspect/report/evidence limits
+// and the published RC6 artifact remain unchanged.
+const ACTION_COVERAGE_LIMITS = Object.freeze({
+  ...DEFAULT_LIMITS,
+  maxReadableFileBytes: 2_000_000,
+  maxTotalReadBytes: 32_000_000,
+  maxObservations: 8_000,
 });
 
 // Generated, dependency, cache, and local-state directories are excluded to
@@ -273,9 +284,14 @@ const DETECTORS = Object.freeze([
  */
 export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
   const root = resolveScanRoot(rootInput);
-  const limits = { ...DEFAULT_LIMITS };
+  const profile = options.profile ?? 'standard';
+  if (!['standard', 'action_coverage'].includes(profile)) {
+    throw new Error('Invalid Guardian inspection profile.');
+  }
+  const allowedLimits = profile === 'action_coverage' ? ACTION_COVERAGE_LIMITS : DEFAULT_LIMITS;
+  const limits = { ...allowedLimits };
   for (const [key, value] of Object.entries(options.limits || {})) {
-    if (!Object.hasOwn(DEFAULT_LIMITS, key) || !Number.isSafeInteger(value) || value < 1 || value > DEFAULT_LIMITS[key]) {
+    if (!Object.hasOwn(allowedLimits, key) || !Number.isSafeInteger(value) || value < 1 || value > allowedLimits[key]) {
       throw new Error(`Invalid Guardian limit: ${key}`);
     }
     limits[key] = value;
@@ -284,6 +300,9 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
   const observations = [];
   const seen = new Set();
   const pythonFiles = [];
+  const mcpConfigFiles = [];
+  let mcpConfigCount = 0;
+  let mcpConfigsSkippedLimit = 0;
   let observationLimitReached = false;
   let filesRead = 0;
   let bytesRead = 0;
@@ -320,6 +339,14 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
     if (text.includes('\u0000')) {
       filesSkippedBinary += 1;
       continue;
+    }
+    if (isMcpConfigCandidate(file.relativePath)) {
+      mcpConfigCount++;
+      if (mcpConfigFiles.length < 32) {
+        mcpConfigFiles.push(summarizeMcpConfig(file.relativePath, text));
+      } else {
+        mcpConfigsSkippedLimit++;
+      }
     }
     const basename = path.basename(file.relativePath);
     if (basename.toLowerCase().endsWith('.py')) pythonFiles.push({ relativePath: file.relativePath, text: text.split(/\r?\n/).map(line => line.length > limits.maxLineCharacters ? '' : line).join('\n') });
@@ -378,6 +405,7 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
       files_considered: inventory.files.length,
       files_read: filesRead,
       files_skipped_too_large: inventory.filesSkippedTooLarge,
+      files_skipped_too_large_examples: inventory.oversizeCandidates,
       files_skipped_limit: inventory.filesSkippedLimit,
       files_skipped_read: filesSkippedRead,
       files_skipped_binary: filesSkippedBinary,
@@ -388,9 +416,18 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
       total_bytes_read: bytesRead,
       observations_limit: limits.maxObservations,
       observations_truncated: observationLimitReached,
-      truncated: inventory.truncated || observationLimitReached || filesSkippedRead > 0 || filesSkippedBinary > 0 || linesSkippedTooLong > 0,
+      truncated: inventory.truncated || mcpConfigsSkippedLimit > 0 || observationLimitReached || filesSkippedRead > 0 || filesSkippedBinary > 0 || linesSkippedTooLong > 0,
     },
     summary: { ...summarise(observations), review_required: true },
+    mcp_config_inventory: {
+      schema:'arl.guardian.mcp-config-indicators.v1',
+      files_detected:mcpConfigCount,
+      files_skipped_config_limit:mcpConfigsSkippedLimit,
+      max_config_files:32,
+      files:mcpConfigFiles,
+      raw_secret_values_emitted:false,
+      enforcement_verified:false,
+    },
     observations,
     authority_notice: 'Guardian reports textual indicators only. No agent authority or deployment readiness is established. Human ARL review is required.',
   };

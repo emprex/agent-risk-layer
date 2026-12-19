@@ -13,6 +13,8 @@ const report={
   schema:'arl.guardian.observations.v1',
   target:{path:target,git_revision:sha},
   scope:{truncated:false,files_read:1},
+  mcp_config_inventory:{schema:'arl.guardian.mcp-config-indicators.v1',files_detected:0,
+    files_skipped_config_limit:0,files:[]},
   observations:[{detector_id:'GUARDIAN-FS-READ-001',capability:'filesystem_read',
     evidence:{path:'agent.py',line_start:7}}]
 };
@@ -99,4 +101,57 @@ test('CLI exports JSON from frozen scope and refuses a dirty scope', t=>{
   const denied=spawnSync(process.execPath,[cli,root],{encoding:'utf8',timeout:15000});
   assert.equal(denied.status,2);
   assert.match(denied.stderr,/clean Git revision/);
+});
+
+
+test('frozen action runner opts into extended profile without weakening Git binding',async()=>{
+  const calls=[];
+  const result=await inspectFrozenGuardianActionCoverage(target,{
+    freezeRepository:async()=>clean,
+    inspect:async(path,options)=>{
+      calls.push({path,options});
+      return report;
+    }
+  });
+  assert.deepEqual(calls,[{path:target,options:{profile:'action_coverage'}}]);
+  assert.equal(result.target.git_binding,'clean_git_before_and_after_guardian_scan');
+  assert.equal(result.actions[0].coverage_status,'UNKNOWN');
+});
+
+
+test('Bloc B CLI performs one frozen read-only scan with private-safe boundary and MCP matrices',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'arl-bloc-b-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  git(root,['init','-q']);
+  const secret='VERY_PRIVATE_MCP_CLI_SECRET_XYZ';
+  fs.writeFileSync(path.join(root,'agent.py'),[
+    'client.call_tool("test")',
+    'exec("touch marker-was-executed")',
+    'fetch("https://example.invalid")',
+  ].join('\n'));
+  fs.writeFileSync(path.join(root,'mcp.json'),JSON.stringify({mcpServers:{
+    confidentialServer:{command:'/usr/bin/node',args:[secret],env:{API_KEY:secret},
+      allowedTools:['*'],requireApproval:false}
+  }}));
+  git(root,['add','agent.py','mcp.json']);
+  git(root,['commit','-qm','synthetic Bloc B fixture']);
+  const cli=fileURLToPath(new URL('../bin/arl-guardian-bloc-b.mjs',import.meta.url));
+  const run=spawnSync(process.execPath,[cli,root],{encoding:'utf8',timeout:20000});
+  assert.equal(run.status,0,run.stderr);
+  assert.ok(!run.stdout.includes(secret));
+  assert.ok(!run.stdout.includes('confidentialServer'));
+  assert.ok(!run.stdout.includes('/usr/bin/node'));
+  const result=JSON.parse(run.stdout);
+  assert.equal(result.schema,'arl.guardian.bloc-b-review.v1');
+  assert.equal(result.boundary_review.summary.protections_verified,0);
+  assert.equal(result.boundary_review.summary.runtime_tests_executed,0);
+  assert.equal(result.mcp_permission_review.summary.server_declarations_recorded,1);
+  assert.equal(result.mcp_permission_review.summary.effective_permissions_verified,0);
+  assert.equal(result.mcp_permission_review.risk_matrix[0].effective_permissions,'UNKNOWN');
+  assert.ok(result.boundary_review.boundaries.some(x=>x.family==='mcp'));
+  assert.equal(fs.existsSync(path.join(root,'marker-was-executed')),false);
+  fs.writeFileSync(path.join(root,'untracked.py'),'# no new worktree content permitted');
+  const blocked=spawnSync(process.execPath,[cli,root],{encoding:'utf8',timeout:20000});
+  assert.equal(blocked.status,2);
+  assert.match(blocked.stderr,/clean Git revision/);
 });
