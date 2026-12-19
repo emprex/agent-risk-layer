@@ -29,6 +29,16 @@ All automated candidates remain `coverage_status: UNKNOWN`, `verification_status
 
 The `source_locator_sha256` digest protects the locator metadata only. It is **not** the hash of the source contents or independent proof that a runtime action occurred.
 
+## Source and public-release separation
+The canonical Guardian package source on this branch is an **unreleased**
+`0.3.0-rc.7-dev.1` development candidate. The active public Guardian RC6
+tarball and its published SHA-256 are intentionally unchanged. The ownership
+regression still byte-compares packaged source with its archive when the
+checked-in source version is the published version; unreleased development
+versions must be explicitly versioned and not advertised as public downloads.
+Do not publish or advertise a replacement for RC6 until the separately reviewed
+release packaging, digest, site updates and human release acceptance are done.
+
 ## Safety and coverage limits
 - This command executes Git metadata/status commands for snapshot checks, not the target agent or any target-defined security test. Use it only for an explicitly authorised local scope.
 - Guardian's existing limits on file counts, bytes, line lengths, observation count, symlinks, FIFOs and binary entries still apply. A truncated scan is reported.
