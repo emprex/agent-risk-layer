@@ -99,9 +99,9 @@ test('desktop bridge reads manual send JSON and gives the operation write access
   const lines=source.split('\n');
   const command="'crm-mail-manual-send'";
   const routes=[
-    lines.find(line=>line.includes("if (!['tickets'")),
-    lines.find(line=>line.includes('const payload = [')),
-    lines.find(line=>line.includes('const readOnly = !['))
+    lines.find(line=>line.includes("['tickets'") && line.includes('.includes(command)')),
+    lines.find(line=>line.includes('const payload = ') && line.includes('.includes(command)')),
+    lines.find(line=>line.includes('const readOnly = ') && line.includes('!['))
   ];
   for(const [index,line] of routes.entries()){
     assert.ok(line,'Missing desktop command classification '+index);
