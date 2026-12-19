@@ -143,3 +143,31 @@ class MailFiltersTest(unittest.TestCase):
         self.assertEqual(owner.bridge.call.call_count, 1)
         preview.click()
         self.assertEqual(owner.open_mail_attachment_inline.call_args.args[-1], "second")
+
+    def test_cancel_rule_edit_preserves_existing_rule_and_allows_save(self):
+        v = self.v
+        import json
+        rule = dict(mailbox="direction", contains="Original subject",
+                    folder="user_" + "a"*32)
+        v.local_folders = [dict(key=rule["folder"], name="Reports")]
+        path = v._account_preferences() + "rules"
+        v.preferences.setValue(path, json.dumps([rule]))
+
+        def exercise(dialog):
+            buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+            listing = dialog.findChild(QListWidget)
+            term = dialog.findChild(QLineEdit)
+            listing.setCurrentRow(0)
+            buttons["Edit"].click()
+            self.assertFalse(listing.isEnabled())
+            term.setText("Discard this change")
+            buttons["Cancel edit"].click()
+            self.assertTrue(listing.isEnabled())
+            self.assertEqual(term.text(), "")
+            self.assertIn("Original subject", listing.item(0).text())
+            buttons["Save rules"].click()
+            return dialog.result()
+
+        with patch.object(QDialog, "exec", exercise):
+            v._manage_rules()
+        self.assertEqual(v.inbox_rules(), [rule])
