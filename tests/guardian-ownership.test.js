@@ -47,6 +47,8 @@ test('Guardian canonical source exists and matches the active artifact', () => {
   assert.ok(ownership.includes(canonical.activeRelease));
   const pkg = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
   assert.equal(pkg.name, '@agentrisklayer/guardian');
+  assert.equal(pkg.bin['arl-guardian'], 'guardian/arl-guardian.mjs');
+  assert.deepEqual(pkg.dependencies, {});
   // Active public releases MUST match their packaged bytes exactly.
   // An unreleased development candidate may evolve only with an explicit
   // distinct package version; never silently replace the published RC6 tarball.
@@ -59,8 +61,6 @@ test('Guardian canonical source exists and matches the active artifact', () => {
     return;
   }
   assert.equal(pkg.version, canonical.activeRelease);
-  assert.equal(pkg.bin['arl-guardian'], 'guardian/arl-guardian.mjs');
-  assert.deepEqual(pkg.dependencies, {});
   // npm tarballs consist of regular ustar entries. Compare every packaged byte
   // with checked-in canonical source, without extracting or running the archive.
   const tar = gunzipSync(fs.readFileSync(path.join(root, canonical.activeArtifact)));
