@@ -18,7 +18,9 @@ export async function inspectFrozenGuardianActionCoverage(repositoryPath, {
   if (typeof freezeRepository !== 'function' || typeof inspect !== 'function') throw new TypeError('Trusted inspector and freeze functions required.');
   const before = await freezeRepository(repositoryPath);
   assertCleanFrozen(before, 'before inspection');
-  const inspection = await inspect(before.repositoryPath);
+  // Explicit action-coverage profile raises only bounded scan budgets; the
+  // default public Guardian inspector retains its conservative original caps.
+  const inspection = await inspect(before.repositoryPath, {profile:'action_coverage'});
   if (inspection?.target?.path !== before.repositoryPath ||
       (inspection.target.git_revision !== null && inspection.target.git_revision !== undefined &&
        inspection.target.git_revision !== before.revision)) {
