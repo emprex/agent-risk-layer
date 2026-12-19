@@ -2,7 +2,7 @@
 import os
 import unittest
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
-from PySide6.QtCore import QDate
+from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import QApplication
 from desktop.enkyron_mail_workspace import MailInboxView
 from desktop.enkyron_calendar_view import MailCalendarView
@@ -33,7 +33,11 @@ class LocalMailCalendarSmoke(unittest.TestCase):
             self.assertIs(view.splitter.widget(1), view.reading_split)
             self.assertEqual(view.mail_stack.currentIndex(),1)
             self.assertEqual(view.selected_folder,"inbox")
-            self.assertEqual(view.folder_tree.topLevelItemCount(),6)
+            self.assertEqual(view.folder_tree.topLevelItemCount(),7)
+            self.assertIn("scheduled", [
+                view.folder_tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole)
+                for i in range(view.folder_tree.topLevelItemCount())
+            ])
             view.set_local_folders([
                 {"key":"inbox","name":"Inbox","system":True},
                 {"key":"archive","name":"Archive","system":True},
@@ -41,7 +45,10 @@ class LocalMailCalendarSmoke(unittest.TestCase):
                  "name":"Prospects FIFA","system":False}
             ])
             self.assertEqual(view.folder_tree.topLevelItemCount(),3)
-            item=view.folder_tree.topLevelItem(2)
+            item=next(view.folder_tree.topLevelItem(i)
+                      for i in range(view.folder_tree.topLevelItemCount())
+                      if view.folder_tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole)
+                      == "user_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
             view.select_local_folder(item,0)
             self.assertEqual(view.selected_folder,
                 "user_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -50,7 +57,10 @@ class LocalMailCalendarSmoke(unittest.TestCase):
                 "id":THREAD,"mailbox":"direction","subject":"FIFA assessment",
                 "labels":"Needs review","last_message_at":"2026-11-11T12:00:00Z"
             }],False,view.selected_folder))
-            self.assertEqual(view.thread_list.count(),1)
+            self.assertEqual(sum(
+                view.thread_list.item(i).data(Qt.ItemDataRole.UserRole) is not None
+                for i in range(view.thread_list.count())
+            ),1)
             self.assertTrue(view.refresh_button.text().startswith("Send"))
         finally:
             view.close()
