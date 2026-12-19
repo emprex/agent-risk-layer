@@ -17,7 +17,8 @@ test('scoped read only; exact registered recipient and cautious English draft',a
   assert.match(result.draft.body_text,/Hello Example Platform team,/);
   assert.match(result.draft.body_text,/noted references to MCP, agents, tools, APIs/);
   assert.match(result.draft.body_text,/within an agreed scope/);
-  assert.match(result.draft.body_text,/Guillaume Strohecker\nAgentRiskLayer/);
+  assert.match(result.draft.body_text,/Kind regards,$/);
+  assert.doesNotMatch(result.draft.body_text,/Guillaume Strohecker/); // Desktop owns the signature.
   assert.doesNotMatch(result.draft.body_text,/vulnerability|weakness|attached/i);
   assert.equal(result.draft.id,undefined);
 });
