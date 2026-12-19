@@ -162,7 +162,7 @@ class LocalOfficeSmoke(unittest.TestCase):
                     "ends_at": "2026-11-12T11:00:00Z",
                     "location": "London"}], "tasks": [
                     {"id": THREAD, "title": "Send proposal",
-                     "due_at": "2026-11-13T17:00:00Z", "completed_at": None}
+                     "due_at": "2026-11-12T17:00:00Z", "completed_at": None}
                 ]}, None)
         DesktopBridge.call = fake
         window = None
@@ -171,6 +171,8 @@ class LocalOfficeSmoke(unittest.TestCase):
             window.navigation.setCurrentRow(4)
             self.assertEqual(window.pages.currentIndex(), 3)
             view = window.calendar_view
+            view.view_picker.setCurrentIndex(view.view_picker.findData("day"))
+            view._set_date_without_switching_view(QDate(2026, 11, 12))
             self.assertEqual(view.events_table.rowCount(), 1)
             self.assertEqual(view.tasks_table.rowCount(), 1)
             self.assertEqual(view.events_table.item(0,1).text(), "Client meeting")
