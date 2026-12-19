@@ -274,7 +274,10 @@ export function prepareFrozenSourceReview({repositoryPath,targetSha,requirement,
 const LOCAL_MODELS=new Set(['qwen3:4b-instruct','arl-qwen:4b']);
 function advisoryText(value,min,max){
   return typeof value==='string'&&value.trim().length>=min&&value.length<=max&&
-    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)&&!secretLike(value);
+    !Array.from(value).some(character => {
+      const code = character.charCodeAt(0);
+      return code <= 8 || code === 11 || code === 12 || (code >= 14 && code <= 31) || code === 127;
+    })&&!secretLike(value);
 }
 // CPU-oriented input budget. Keep full exact candidates for the operator,
 // but give the model at most three contiguous, relevance-ranked samples.
