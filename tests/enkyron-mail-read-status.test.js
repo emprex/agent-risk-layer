@@ -17,7 +17,7 @@ function commandLine(prefix){
 
 test('read-status command is accepted, parsed and granted a writable DB transaction',()=>{
   const command="'mail-local-read'";
-  assert.ok(commandLine('if (![\'tickets\'').includes(command),
+  assert.ok(commandLine('if (!fileCommand && ![\'tickets\'').includes(command),
     'command must not be refused by desktop allowlist');
   assert.ok(commandLine('const payload =').includes(command),
     'read-status request must reach backend with exact payload');
