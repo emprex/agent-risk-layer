@@ -168,7 +168,10 @@ def table_format():
     fmt.setBorder(1)
     fmt.setBorderStyle(QTextTableFormat.BorderStyle.BorderStyle_Solid)
     fmt.setCellPadding(6)
-    fmt.setCellSpacing(0)
+    # Separate cell borders are painted reliably by Qt's rich-text layout.
+    fmt.setBorderCollapse(False)
+    fmt.setBorderBrush(QColor("#64748b"))
+    fmt.setCellSpacing(1)
     fmt.setWidth(QTextLength(QTextLength.Type.PercentageLength, 100))
     return fmt
 
