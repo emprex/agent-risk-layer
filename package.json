@@ -61,7 +61,8 @@
     "adapter:mcp-agent": "python3 redteam/mcp-agent-local-adapter.py",
     "report:verify": "node scripts/verify-customer-report-bundle.mjs",
     "report:disclosure": "node scripts/review-customer-report-disclosure.mjs",
-    "guardian:actions": "node bin/arl-guardian-actions.mjs"
+    "guardian:actions": "node bin/arl-guardian-actions.mjs",
+    "test:guardian": "node --test packages/guardian/tests/*.test.mjs"
   },
   "dependencies": {
     "pg": "8.23.0"
