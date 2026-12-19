@@ -53,6 +53,14 @@ function describeScanScope(scope) {
     limitations_detected: truncated,
     reasons,
     omissions,
+    oversized_file_examples: Array.isArray(scope.files_skipped_too_large_examples)
+      ? scope.files_skipped_too_large_examples.filter((item) =>
+        item && typeof item.path === 'string' && item.path.length > 0 &&
+        item.path.length <= 2048 && !item.path.startsWith('/') &&
+        !item.path.split(/[\\/]/).some((part) => part === '..' || part === '') &&
+        Number.isSafeInteger(item.bytes) && item.bytes > 0
+      ).slice(0,20)
+      : [],
     files_considered: Number.isSafeInteger(scope.files_considered) ? scope.files_considered : null,
     files_read: Number.isSafeInteger(scope.files_read) ? scope.files_read : null,
     entries_considered: Number.isSafeInteger(scope.entries_considered) ? scope.entries_considered : null,
