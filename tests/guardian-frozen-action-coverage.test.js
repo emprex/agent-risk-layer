@@ -13,6 +13,8 @@ const report={
   schema:'arl.guardian.observations.v1',
   target:{path:target,git_revision:sha},
   scope:{truncated:false,files_read:1},
+  mcp_config_inventory:{schema:'arl.guardian.mcp-config-indicators.v1',files_detected:0,
+    files_skipped_config_limit:0,files:[]},
   observations:[{detector_id:'GUARDIAN-FS-READ-001',capability:'filesystem_read',
     evidence:{path:'agent.py',line_start:7}}]
 };
