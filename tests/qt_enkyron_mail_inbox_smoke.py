@@ -182,7 +182,7 @@ class MailNativeUXSmoke(unittest.TestCase):
                 self.assertIn("Applicability", window.evidence_step_guide.text())
                 self.assertIn("not that the security checks passed",
                               window.evidence_pack_explanation.text())
-                self.assertIn("Continue assessment",window.control_review_button.text())
+                self.assertIn("Review applicability decisions",window.control_review_button.text())
                 self.assertFalse(window.evidence_button.isVisible())
                 self.assertLessEqual(window.evidence_packs.maximumHeight(), 72)
                 self.assertIn("No evidence request packs",
@@ -570,12 +570,13 @@ class MailNativeUXSmoke(unittest.TestCase):
                           'href="javascript:', 'href="file:',
                           'href="data:'):
             self.assertNotIn(forbidden, html)
-        self.assertIn("attachment reference(s)", html)
+        self.assertIn("2 attachments", html)
+        self.assertIn("Contents not approved for opening", html)
         self.assertIn("&lt;img src=x onerror=alert(1)&gt;.pdf", html)
         self.assertNotIn("<img src=", html)
         self.assertIn("file NOT downloaded", html)
         self.assertIn("NOT scanned", html)
-        self.assertIn("first 20,000 characters", html)
+        self.assertIn("Partial message", html)
         self.assertEqual(_safe_sender_label(entries[0]["from"]), "Attacker")
         self.assertEqual(format_mail_message_cards([{"text": "safe"}]).count("<table"), 1)
 
@@ -703,9 +704,11 @@ class MailNativeUXSmoke(unittest.TestCase):
                 "mail-local-folders","mail-local-labels",
                 "mail-local-list","mail-local-archive-sync"])
             self.assertEqual(mail_calls[0][1],{
-                "mailbox":"all","inbox_only":True})
+                "mailbox":"all","inbox_only":True,"review_spam":True,"rules":[]})
             self.assertEqual(mail_calls[1][1],{
-                "mailbox":"all","recent":True})
+                "mailbox":"all","recent":True,"review_spam":True,
+                "notify_since":window.mail_inbox.notify_since if window.mail_inbox.alerts.isChecked() else None,
+                "rules":[]})
             self.assertEqual(window.mail_inbox.thread_list.count(),1)
             self.assertFalse(window._mail_auto_running)
             self.assertNotIn("mail-send-draft",[name for name,_ in calls])
@@ -831,7 +834,7 @@ class MailNativeUXSmoke(unittest.TestCase):
             self.assertTrue(inbox.show_threads("all", []))
             self.assertEqual(inbox.mail_stack.currentIndex(), 1)
             self.assertEqual(inbox.splitter.parentWidget(), inbox.mail_stack)
-            self.assertIn("empty", inbox.empty_title.text().lower())
+            self.assertEqual(inbox.empty_title.text(), "No saved conversations in Inbox")
             self.assertTrue(inbox.show_threads("all", [{
                 "id": THREAD, "mailbox": "direction",
                 "subject": "Assessment request", "unread": True,
@@ -896,7 +899,7 @@ class MailNativeUXSmoke(unittest.TestCase):
             self.assertEqual(ui.reply_button.text(), "Follow up")
             self.assertFalse(ui.reply_button.isHidden())
             ui.activate_local_folder("drafts")
-            self.assertTrue(ui.reply_button.isHidden())
+            self.assertFalse(ui.reply_button.isEnabled())
             self.assertTrue(ui.show_local_records("drafts", [
                 {"mailbox_key": "support", "recipient_email": "lead@example.invalid",
                  "subject": "Initial response", "mail_state": "draft"}
