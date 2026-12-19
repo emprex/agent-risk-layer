@@ -52,7 +52,7 @@ test('all six capability families, reproducible JSON and reports without target 
   allNoAuthority(r);
   assert.equal(fs.readFileSync(agent, 'utf8'), original);
   assert.equal(fs.existsSync(path.join(root, 'out.txt')), false);
-  assert.match(formatGuardianMarkdown(r), /Guardian version.*0\.3\.0-rc\.6/);
+  assert.ok(formatGuardianMarkdown(r).includes(GUARDIAN_VERSION));
   assert.match(formatGuardianEvidenceMarkdown(r), /GUARDIAN-FS-001/);
   for (const args of [['inspect', root], ['inspect', root, '--json'], ['report', root], ['evidence', root]]) assert.equal(cliRun(...args).status, 0);
 });
@@ -187,4 +187,49 @@ test('credential values are not scanned as code or emitted in reports', t => {
   assert(!JSON.stringify(r).includes(value));
   assert(!formatGuardianMarkdown(r).includes(value));
   assert(!formatGuardianEvidenceMarkdown(r).includes(value));
+});
+
+
+test('SEC-01 opt-in action profile expands bounded observations without changing default limits', t => {
+  const { root, write } = workspace(t);
+  write('agent.py', 'fetch("synthetic")\n'.repeat(1100));
+  const baseline = inspectGuardianCapabilities(root);
+  assert.equal(baseline.observations.length, 1000);
+  assert.equal(baseline.scope.observations_truncated, true);
+  const action = inspectGuardianCapabilities(root, { profile: 'action_coverage' });
+  assert.equal(action.observations.length, 1100);
+  assert.equal(action.scope.observations_limit, 8000);
+  assert.equal(action.scope.observations_truncated, false);
+  assert.equal(action.scope.truncated, false);
+  assert.throws(() => inspectGuardianCapabilities(root, {
+    limits: {maxObservations: 1001}
+  }), /Invalid Guardian limit/);
+  assert.throws(() => inspectGuardianCapabilities(root, {
+    profile:'action_coverage',limits:{maxObservations:8001}
+  }), /Invalid Guardian limit/);
+  assert.throws(() => inspectGuardianCapabilities(root, {
+    profile:'unlimited'
+  }), /Invalid Guardian inspection profile/);
+});
+
+test('SEC-01 action profile diagnoses oversized files without reading source values', t => {
+  const { root, write } = workspace(t);
+  const rawValue = 'private-source-token-123';
+  write('safe.py', 'fetch("synthetic")\n');
+  write('oversized.py', rawValue.repeat(8));
+  const basic = inspectGuardianCapabilities(root, {limits:{maxReadableFileBytes:64}});
+  assert.equal(basic.scope.files_skipped_too_large,1);
+  assert.deepEqual(basic.scope.files_skipped_too_large_examples,
+    [{path:'oversized.py',bytes:rawValue.length*8}]);
+  assert.equal(basic.scope.truncated,true);
+  assert.equal(basic.scope.files_read,1);
+  assert.ok(!JSON.stringify(basic).includes(rawValue));
+  // Huge single-line code remains bounded by the existing line-length cap.
+  write('large.py', 'x'.repeat(1_100_000));
+  const standard = inspectGuardianCapabilities(root);
+  assert.equal(standard.scope.files_skipped_too_large,1);
+  const expanded = inspectGuardianCapabilities(root,{profile:'action_coverage'});
+  assert.equal(expanded.scope.files_skipped_too_large,0);
+  assert.ok(expanded.scope.lines_skipped_too_long>0);
+  assert.ok(!JSON.stringify(expanded).includes(rawValue));
 });

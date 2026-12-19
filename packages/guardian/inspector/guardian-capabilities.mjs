@@ -12,6 +12,7 @@
 import path from 'node:path';
 import { GUARDIAN_VERSION } from '../guardian/version.mjs';
 import { collectMcpChainIndicators } from '../guardian/mcp-authority-chain.mjs';
+import { isMcpConfigCandidate, summarizeMcpConfig } from './mcp-config-summary.mjs';
 import { readBoundedRegularFile, resolveScanRoot, discoverSourceFiles, readPassiveGitIdentity } from './safe-read.mjs';
 
 export { GUARDIAN_VERSION };
@@ -26,6 +27,16 @@ const DEFAULT_LIMITS = Object.freeze({
   maxEntries: 100_000,
   maxDepth: 64,
   maxLineCharacters: 16_384,
+});
+
+// ARL-SEC-01 explicitly opts into larger, still-bounded limits for
+// read-only action inventories. Normal Guardian inspect/report/evidence limits
+// and the published RC6 artifact remain unchanged.
+const ACTION_COVERAGE_LIMITS = Object.freeze({
+  ...DEFAULT_LIMITS,
+  maxReadableFileBytes: 2_000_000,
+  maxTotalReadBytes: 32_000_000,
+  maxObservations: 8_000,
 });
 
 // Generated, dependency, cache, and local-state directories are excluded to
@@ -170,6 +181,88 @@ const DETECTORS = Object.freeze([
     ],
     agentRelevantHint: 'mcp_tool_bridge',
   },
+  // ARL-SEC-01: extend the existing bounded Guardian scanner, not a second scanner.
+  // These text indicators never establish runtime reachability or enforcement.
+  {
+    id: 'GUARDIAN-FS-READ-001',
+    capability: 'filesystem_read',
+    observation: 'Filesystem read API indicator detected',
+    patterns: [
+      /\b(?:readFile|readFileSync|createReadStream|read_text|read_bytes)\s*\(/,
+      /\bfs\.promises\.readFile\s*\(/,
+      /\b(?:Path\([^)]*\)\.)?read_(?:text|bytes)\s*\(/,
+      /\bopen\s*\([^,\r\n]+\s*,\s*(?:mode\s*=\s*)?['"]r[bt]?['"]/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-MCP-CALL-001',
+    capability: 'mcp_tool_call',
+    observation: 'MCP tool call API indicator detected',
+    patterns: [
+      /\b(?:callTool|call_tool)\s*\(/,
+      /\bCallToolRequest\s*\(/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-DB-001',
+    capability: 'database_operation',
+    observation: 'Database operation API indicator detected',
+    patterns: [
+      /\b(?:cursor|connection|pool|db)\.(?:execute|query|run|exec)\s*\(/,
+      /\bprisma\.[A-Za-z_][\w]*\.(?:create|update|delete|findMany|findFirst|findUnique)\s*\(/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-MAIL-001',
+    capability: 'email_operation',
+    observation: 'Email dispatch API indicator detected',
+    patterns: [
+      /\b(?:sendMail|send_mail|sendMessage)\s*\(/,
+      /\bmessages\.send\s*\(/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-FIN-001',
+    capability: 'financial_operation',
+    observation: 'Payment or financial mutation API indicator detected',
+    patterns: [
+      /\b(?:paymentIntents|charges|transfers|refunds)\.create\s*\(/,
+      /\b(?:capturePayment|refundPayment|initiateTransfer)\s*\(/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-DESTRUCT-001',
+    capability: 'destructive_action',
+    observation: 'Destructive filesystem API indicator detected',
+    patterns: [
+      /\b(?:unlink|unlinkSync|rm|rmSync|rmdir|rmdirSync|shutil\.rmtree)\s*\(/,
+      /\bfs\.(?:promises\.)?(?:unlink|rm|rmdir)\s*\(/,
+    ],
+  },
+  {
+    id: 'GUARDIAN-PERMISSION-001',
+    capability: 'approval_or_boundary_control',
+    observation: 'Permission or policy check name indicator detected',
+    patterns: [/\b(?:checkPermission|hasPermission|assertPermission|enforcePolicy|check_policy|policyDecision)\b/],
+  },
+  {
+    id: 'GUARDIAN-AUTHN-001',
+    capability: 'approval_or_boundary_control',
+    observation: 'Authentication check name indicator detected',
+    patterns: [/\b(?:authenticateUser|requireAuthentication|verifySession|verifyToken|require_authentication)\b/],
+  },
+  {
+    id: 'GUARDIAN-AUTHZ-001',
+    capability: 'approval_or_boundary_control',
+    observation: 'Authorization check name indicator detected',
+    patterns: [/\b(?:authorizeAction|checkAuthorization|requireAuthorization|authorize_action|check_authorization)\b/],
+  },
+  {
+    id: 'GUARDIAN-RECEIPT-001',
+    capability: 'approval_or_boundary_control',
+    observation: 'Audit or receipt generation name indicator detected',
+    patterns: [/\b(?:emitAuditEvent|writeAuditLog|recordReceipt|emitReceipt|audit_log|execution_receipt)\b/],
+  },
   {
     id: 'GUARDIAN-APPROVAL-001',
     capability: 'approval_or_boundary_control',
@@ -191,9 +284,14 @@ const DETECTORS = Object.freeze([
  */
 export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
   const root = resolveScanRoot(rootInput);
-  const limits = { ...DEFAULT_LIMITS };
+  const profile = options.profile ?? 'standard';
+  if (!['standard', 'action_coverage'].includes(profile)) {
+    throw new Error('Invalid Guardian inspection profile.');
+  }
+  const allowedLimits = profile === 'action_coverage' ? ACTION_COVERAGE_LIMITS : DEFAULT_LIMITS;
+  const limits = { ...allowedLimits };
   for (const [key, value] of Object.entries(options.limits || {})) {
-    if (!Object.hasOwn(DEFAULT_LIMITS, key) || !Number.isSafeInteger(value) || value < 1 || value > DEFAULT_LIMITS[key]) {
+    if (!Object.hasOwn(allowedLimits, key) || !Number.isSafeInteger(value) || value < 1 || value > allowedLimits[key]) {
       throw new Error(`Invalid Guardian limit: ${key}`);
     }
     limits[key] = value;
@@ -202,6 +300,9 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
   const observations = [];
   const seen = new Set();
   const pythonFiles = [];
+  const mcpConfigFiles = [];
+  let mcpConfigCount = 0;
+  let mcpConfigsSkippedLimit = 0;
   let observationLimitReached = false;
   let filesRead = 0;
   let bytesRead = 0;
@@ -238,6 +339,14 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
     if (text.includes('\u0000')) {
       filesSkippedBinary += 1;
       continue;
+    }
+    if (isMcpConfigCandidate(file.relativePath)) {
+      mcpConfigCount++;
+      if (mcpConfigFiles.length < 32) {
+        mcpConfigFiles.push(summarizeMcpConfig(file.relativePath, text));
+      } else {
+        mcpConfigsSkippedLimit++;
+      }
     }
     const basename = path.basename(file.relativePath);
     if (basename.toLowerCase().endsWith('.py')) pythonFiles.push({ relativePath: file.relativePath, text: text.split(/\r?\n/).map(line => line.length > limits.maxLineCharacters ? '' : line).join('\n') });
@@ -296,6 +405,7 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
       files_considered: inventory.files.length,
       files_read: filesRead,
       files_skipped_too_large: inventory.filesSkippedTooLarge,
+      files_skipped_too_large_examples: inventory.oversizeCandidates,
       files_skipped_limit: inventory.filesSkippedLimit,
       files_skipped_read: filesSkippedRead,
       files_skipped_binary: filesSkippedBinary,
@@ -306,9 +416,18 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
       total_bytes_read: bytesRead,
       observations_limit: limits.maxObservations,
       observations_truncated: observationLimitReached,
-      truncated: inventory.truncated || observationLimitReached || filesSkippedRead > 0 || filesSkippedBinary > 0 || linesSkippedTooLong > 0,
+      truncated: inventory.truncated || mcpConfigsSkippedLimit > 0 || observationLimitReached || filesSkippedRead > 0 || filesSkippedBinary > 0 || linesSkippedTooLong > 0,
     },
     summary: { ...summarise(observations), review_required: true },
+    mcp_config_inventory: {
+      schema:'arl.guardian.mcp-config-indicators.v1',
+      files_detected:mcpConfigCount,
+      files_skipped_config_limit:mcpConfigsSkippedLimit,
+      max_config_files:32,
+      files:mcpConfigFiles,
+      raw_secret_values_emitted:false,
+      enforcement_verified:false,
+    },
     observations,
     authority_notice: 'Guardian reports textual indicators only. No agent authority or deployment readiness is established. Human ARL review is required.',
   };

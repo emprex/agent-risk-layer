@@ -60,7 +60,10 @@
     "ai:smoke": "node --env-file-if-exists=.env scripts/ai-advisory-smoke.mjs",
     "adapter:mcp-agent": "python3 redteam/mcp-agent-local-adapter.py",
     "report:verify": "node scripts/verify-customer-report-bundle.mjs",
-    "report:disclosure": "node scripts/review-customer-report-disclosure.mjs"
+    "report:disclosure": "node scripts/review-customer-report-disclosure.mjs",
+    "guardian:actions": "node bin/arl-guardian-actions.mjs",
+    "test:guardian": "node --test packages/guardian/tests/*.test.mjs",
+    "guardian:bloc-b": "node bin/arl-guardian-bloc-b.mjs"
   },
   "dependencies": {
     "pg": "8.23.0"

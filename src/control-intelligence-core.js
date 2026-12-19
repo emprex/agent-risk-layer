@@ -1,9 +1,12 @@
-import crypto from 'node:crypto';
+import {canonicalJson,intelligenceDigest} from './canonical-intelligence-digest.mjs';
+export {canonicalJson,intelligenceDigest};
 import { db, id, nowIso } from './db.js';
 import { getSeveritySemantics } from './risk-knowledge-core.js';
 import { runtimeApprovalActionDigest } from './access-control.js';
 import { effectiveEvidenceTrust, evidenceTrustRows } from './control-evidence-effective-trust.js';
 import { ARCHITECTURE_FACTS, suggestControls, suggestionProfile } from './control-suggestions.js';
+import { isLocalCliModeEnabled } from './agent/local-cli-mode.mjs';
+import { LOCAL_OPERATOR_FULL_QUEUE } from './agent/local-operator-full-queue.mjs';
 
 const VIEW_ROLES = new Set(['viewer','analyst','developer','admin','owner']);
 const RECORD_ROLES = new Set(['analyst','developer','admin','owner']);
@@ -20,12 +23,6 @@ const SYSTEM_RISK_TIERS = new Set(['low','medium','high','critical']);
 const SYSTEM_RISK_TIER_RANK = { low:1, medium:2, high:3, critical:4 };
 const SYSTEM_RISK_CLASSIFICATION_METHOD = 'ARL-IMPACT-CLASSIFICATION-1.0.0';
 
-export function canonicalJson(value) {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
-  return JSON.stringify(value);
-}
-export function intelligenceDigest(value) { return crypto.createHash('sha256').update(canonicalJson(value)).digest('hex'); }
 
 export async function createSystemSnapshot({ projectId, userId, input = {} }) {
   validateSnapshotInput(input);
@@ -851,16 +848,19 @@ export async function getDerivedDeploymentReadiness({ projectId, userId } = {}) 
   };
 }
 
-export async function getControlIntelligence({ projectId, userId, limit = 25, offset = 0, status = '' }) {
+export async function getControlIntelligence({ projectId, userId, limit = 25, offset = 0, status = '', ...options }) {
   const access = await requireAccess(projectId, userId, VIEW_ROLES);
-  const safeLimit = Math.max(1, Math.min(50, Number(limit) || 25));
+  const privateOperatorQueue = isLocalCliModeEnabled() &&
+    options[LOCAL_OPERATOR_FULL_QUEUE] === true &&
+    Number(limit) === 108 && Number(offset) === 0 && status === '';
+  const safeLimit = Math.max(1, Math.min(privateOperatorQueue ? 108 : 50, Number(limit) || 25));
   const safeOffset = Math.max(0, Number(offset) || 0);
   const snapshot = await db.prepare("SELECT * FROM system_snapshots WHERE workspace_id=? AND project_id=? AND status='current' ORDER BY created_at DESC LIMIT 1").get(access.project.workspace_id, projectId);
   if (!snapshot) return emptyGraph(access, safeLimit, safeOffset);
   await verifySnapshot(snapshot);
   const allEvaluations = await db.prepare('SELECT * FROM control_snapshot_evaluations WHERE workspace_id=? AND project_id=? AND system_snapshot_id=? ORDER BY entry_id').all(access.project.workspace_id, projectId, snapshot.id);
   await verifyRows(allEvaluations,'content_digest','evaluation');
-  const derived = await loadDerivedRows(access, snapshot, allEvaluations);
+  const derived = await loadDerivedRows(access, snapshot, allEvaluations, {fullRevisionIndex:privateOperatorQueue});
   derived.testHistory=await db.prepare(`SELECT t.* FROM control_test_executions t WHERE t.workspace_id=? AND t.project_id=? AND (t.system_snapshot_id=? OR EXISTS (SELECT 1 FROM remediation_items r WHERE r.id=t.finding_id AND r.project_id=t.project_id AND r.status NOT IN ('verified_closed','accepted_risk','invalidated_unsubstantiated'))) ORDER BY t.created_at DESC LIMIT 500`).all(access.project.workspace_id,access.project.id,snapshot.id);
   derived.evidenceHistory=await db.prepare(`SELECT e.* FROM control_evidence_items e WHERE e.workspace_id=? AND e.project_id=? AND (e.system_snapshot_id=? OR EXISTS (SELECT 1 FROM control_test_executions t JOIN remediation_items r ON r.id=t.finding_id AND r.project_id=t.project_id WHERE t.id=e.test_execution_id AND r.status NOT IN ('verified_closed','accepted_risk','invalidated_unsubstantiated'))) ORDER BY e.observed_at DESC LIMIT 500`).all(access.project.workspace_id,access.project.id,snapshot.id);
   await verifyRows(derived.testHistory,'content_digest','test');await verifyRows(derived.evidenceHistory,'integrity_digest','evidence');
@@ -874,7 +874,9 @@ export async function getControlIntelligence({ projectId, userId, limit = 25, of
   if(latestDecision) await verifyRows([latestDecision],'decision_digest','decision');
   return { graphVersion: '1.0', project: { id: projectId, name: access.project.name, role: access.role }, systemSnapshot: serializeSnapshot(snapshot),
     controlProfileVersion: 'ARL-RKA-1.2.0', suggestionProfile:suggestionProfile(), summary: summarizeChains(chains, derived), deploymentState: latestDecision ? serializeDecision(latestDecision) : null,
-    items: page, total: filtered.length, limit: safeLimit, offset: safeOffset, hasMore: safeOffset + page.length < filtered.length,
+    items: privateOperatorQueue ? page.map(chain=>({
+      ...chain,recordedApplicability:derived.revisions.find(row=>row.entry_id===chain.controlId)?.decision||null
+    })) : page, total: filtered.length, limit: safeLimit, offset: safeOffset, hasMore: safeOffset + page.length < filtered.length,
     filters: { chainStatus: countValues(chains.map((chain) => chain.chainStatus)) }, nodes: graph.nodes, edges: graph.edges };
 }
 
@@ -938,7 +940,7 @@ export async function getControlIntelligenceControl({ projectId, controlId, user
     deploymentDecisions: decisions.map(serializeDecision), approvalRequirements:requirements.map(row=>({id:row.id,actionType:row.action_type,reuseScope:row.reuse_scope,requirementDigest:row.requirement_digest,details:parseJson(row.descriptor_json,{})})), frameworkMappings: mappings, chain, architectureFacts:snapshotFacts(snapshot), suggestion:suggestControls([{id:evaluation.entry_id,title:evaluation.title,category:evaluation.category,problem_json:evaluation.problem_json,content_digest:evaluation.entry_digest}],snapshotFacts(snapshot),snapshot.id)[0],suggestionProfile:suggestionProfile(),navigation:{previousControlId:previousControl?.entry_id||null,nextControlId:nextControl?.entry_id||null} };
 }
 
-async function loadDerivedRows(access, snapshot, evaluations) {
+async function loadDerivedRows(access, snapshot, evaluations, {fullRevisionIndex=false}={}) {
   const entryIds = evaluations.map((row) => row.entry_id);
   if (!entryIds.length) return { entries: [], checks: [], tests: [], evidence: [], links: [], remediations: [], runtime: [], approvals: [], requirements:[], decisions: [], decisionEvidence: [] };
   const marks = entryIds.map(() => '?').join(',');
@@ -960,7 +962,14 @@ async function loadDerivedRows(access, snapshot, evaluations) {
     db.prepare('SELECT * FROM control_deployment_decisions WHERE workspace_id=? AND project_id=? ORDER BY decided_at DESC LIMIT 25').all(access.project.workspace_id, access.project.id),
     db.prepare(`SELECT de.decision_id,de.evidence_id,de.relationship FROM deployment_decision_evidence de
       JOIN control_deployment_decisions d ON d.id=de.decision_id WHERE d.workspace_id=? AND d.project_id=? AND d.system_snapshot_id=? LIMIT 500`).all(access.project.workspace_id,access.project.id,snapshot.id),
-    db.prepare('SELECT entry_id,evaluation_digest,evaluated_at FROM control_applicability_revisions WHERE workspace_id=? AND project_id=? AND system_snapshot_id=? ORDER BY evaluated_at DESC,id DESC LIMIT 500').all(access.project.workspace_id,access.project.id,snapshot.id),
+    db.prepare(fullRevisionIndex
+      ? `SELECT entry_id,evaluation_digest,evaluated_at,decision FROM (
+          SELECT entry_id,evaluation_digest,evaluated_at,decision,
+            ROW_NUMBER() OVER (PARTITION BY entry_id ORDER BY evaluated_at DESC,id DESC) AS rn
+          FROM control_applicability_revisions WHERE workspace_id=? AND project_id=? AND system_snapshot_id=?
+        ) ranked WHERE rn=1`
+      : 'SELECT entry_id,evaluation_digest,evaluated_at FROM control_applicability_revisions WHERE workspace_id=? AND project_id=? AND system_snapshot_id=? ORDER BY evaluated_at DESC,id DESC LIMIT 500'
+    ).all(access.project.workspace_id,access.project.id,snapshot.id),
   ]);
   await verifyRows(tests, 'content_digest','test');
   await verifyRows(evidence, 'integrity_digest','evidence');
