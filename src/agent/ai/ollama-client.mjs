@@ -1,3 +1,5 @@
+import { performance } from 'node:perf_hooks';
+
 const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
 const DEFAULT_MODEL = 'qwen3:4b-instruct';
 const DEFAULT_TIMEOUT_MS = 60000;
