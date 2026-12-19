@@ -21,17 +21,19 @@ class SentCompactSmoke(unittest.TestCase):
         entries=[
             {"draft_id":DRAFT_1,"company_id":COMPANY,"company_name":"Zeus AI",
              "recipient_email":"sam@get-zeus.com","subject":"Zeus AI assessment",
-             "outcome":"accepted","mailbox_key":"direction"},
+             "outcome":"accepted","mailbox_key":"direction",
+             "provider_message_id":"provider-"+DRAFT_1},
             {"draft_id":DRAFT_2,"company_id":COMPANY,"company_name":"Zeus AI",
              "recipient_email":"other@example.invalid","subject":"Other message",
-             "outcome":"accepted","mailbox_key":"direction"}
+             "outcome":"accepted","mailbox_key":"direction",
+             "provider_message_id":"provider-"+DRAFT_2}
         ]
         def fake(_self,action,arg="",payload=None,callback=None):
             calls.append((action,arg,payload))
             if action=="mail-sent":
                 callback({"available":True,"items":entries},None)
             elif action=="mail-provider-status":
-                callback({"verified":True,"last_event":
+                callback({"verified":True,"provider_message_id":"provider-"+arg,"last_event":
                     "delivered" if arg==DRAFT_1 else "bounced"},None)
             elif action=="crm-mail-draft":
                 callback({"available":True,"draft":{
