@@ -52,7 +52,7 @@ test('all six capability families, reproducible JSON and reports without target 
   allNoAuthority(r);
   assert.equal(fs.readFileSync(agent, 'utf8'), original);
   assert.equal(fs.existsSync(path.join(root, 'out.txt')), false);
-  assert.match(formatGuardianMarkdown(r), /Guardian version.*0\.3\.0-rc\.6/);
+  assert.ok(formatGuardianMarkdown(r).includes(GUARDIAN_VERSION));
   assert.match(formatGuardianEvidenceMarkdown(r), /GUARDIAN-FS-001/);
   for (const args of [['inspect', root], ['inspect', root, '--json'], ['report', root], ['evidence', root]]) assert.equal(cliRun(...args).status, 0);
 });
