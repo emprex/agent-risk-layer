@@ -28,6 +28,16 @@ const DEFAULT_LIMITS = Object.freeze({
   maxLineCharacters: 16_384,
 });
 
+// ARL-SEC-01 explicitly opts into larger, still-bounded limits for
+// read-only action inventories. Normal Guardian inspect/report/evidence limits
+// and the published RC6 artifact remain unchanged.
+const ACTION_COVERAGE_LIMITS = Object.freeze({
+  ...DEFAULT_LIMITS,
+  maxReadableFileBytes: 2_000_000,
+  maxTotalReadBytes: 32_000_000,
+  maxObservations: 8_000,
+});
+
 // Generated, dependency, cache, and local-state directories are excluded to
 // reduce noise and to avoid inspecting data that is not part of source intent.
 const IGNORED_DIRS = new Set([
@@ -273,9 +283,14 @@ const DETECTORS = Object.freeze([
  */
 export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
   const root = resolveScanRoot(rootInput);
-  const limits = { ...DEFAULT_LIMITS };
+  const profile = options.profile ?? 'standard';
+  if (!['standard', 'action_coverage'].includes(profile)) {
+    throw new Error('Invalid Guardian inspection profile.');
+  }
+  const allowedLimits = profile === 'action_coverage' ? ACTION_COVERAGE_LIMITS : DEFAULT_LIMITS;
+  const limits = { ...allowedLimits };
   for (const [key, value] of Object.entries(options.limits || {})) {
-    if (!Object.hasOwn(DEFAULT_LIMITS, key) || !Number.isSafeInteger(value) || value < 1 || value > DEFAULT_LIMITS[key]) {
+    if (!Object.hasOwn(allowedLimits, key) || !Number.isSafeInteger(value) || value < 1 || value > allowedLimits[key]) {
       throw new Error(`Invalid Guardian limit: ${key}`);
     }
     limits[key] = value;
@@ -378,6 +393,7 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
       files_considered: inventory.files.length,
       files_read: filesRead,
       files_skipped_too_large: inventory.filesSkippedTooLarge,
+      files_skipped_too_large_examples: inventory.oversizeCandidates,
       files_skipped_limit: inventory.filesSkippedLimit,
       files_skipped_read: filesSkippedRead,
       files_skipped_binary: filesSkippedBinary,
