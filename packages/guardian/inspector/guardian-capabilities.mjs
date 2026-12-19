@@ -12,6 +12,7 @@
 import path from 'node:path';
 import { GUARDIAN_VERSION } from '../guardian/version.mjs';
 import { collectMcpChainIndicators } from '../guardian/mcp-authority-chain.mjs';
+import { isMcpConfigCandidate, summarizeMcpConfig } from './mcp-config-summary.mjs';
 import { readBoundedRegularFile, resolveScanRoot, discoverSourceFiles, readPassiveGitIdentity } from './safe-read.mjs';
 
 export { GUARDIAN_VERSION };
@@ -299,6 +300,9 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
   const observations = [];
   const seen = new Set();
   const pythonFiles = [];
+  const mcpConfigFiles = [];
+  let mcpConfigCount = 0;
+  let mcpConfigsSkippedLimit = 0;
   let observationLimitReached = false;
   let filesRead = 0;
   let bytesRead = 0;
@@ -335,6 +339,14 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
     if (text.includes('\u0000')) {
       filesSkippedBinary += 1;
       continue;
+    }
+    if (isMcpConfigCandidate(file.relativePath)) {
+      mcpConfigCount++;
+      if (mcpConfigFiles.length < 32) {
+        mcpConfigFiles.push(summarizeMcpConfig(file.relativePath, text));
+      } else {
+        mcpConfigsSkippedLimit++;
+      }
     }
     const basename = path.basename(file.relativePath);
     if (basename.toLowerCase().endsWith('.py')) pythonFiles.push({ relativePath: file.relativePath, text: text.split(/\r?\n/).map(line => line.length > limits.maxLineCharacters ? '' : line).join('\n') });
@@ -404,9 +416,18 @@ export function inspectGuardianCapabilities(rootInput = '.', options = {}) {
       total_bytes_read: bytesRead,
       observations_limit: limits.maxObservations,
       observations_truncated: observationLimitReached,
-      truncated: inventory.truncated || observationLimitReached || filesSkippedRead > 0 || filesSkippedBinary > 0 || linesSkippedTooLong > 0,
+      truncated: inventory.truncated || mcpConfigsSkippedLimit > 0 || observationLimitReached || filesSkippedRead > 0 || filesSkippedBinary > 0 || linesSkippedTooLong > 0,
     },
     summary: { ...summarise(observations), review_required: true },
+    mcp_config_inventory: {
+      schema:'arl.guardian.mcp-config-indicators.v1',
+      files_detected:mcpConfigCount,
+      files_skipped_config_limit:mcpConfigsSkippedLimit,
+      max_config_files:32,
+      files:mcpConfigFiles,
+      raw_secret_values_emitted:false,
+      enforcement_verified:false,
+    },
     observations,
     authority_notice: 'Guardian reports textual indicators only. No agent authority or deployment readiness is established. Human ARL review is required.',
   };
