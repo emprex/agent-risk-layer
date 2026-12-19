@@ -9,7 +9,7 @@ const source = readFileSync(
 
 test('Mail CRM link has write permission in the bridge', () => {
   const section = source.match(
-    /const readOnly\s*=\s*!\[([\s\S]*?)\]\.includes\(command\);/
+    /const readOnly\s*=.*?:\s*!\[([^\n]*?)\]\.includes\(command\);/
   );
   assert.ok(section, 'Writable operation list must exist');
 

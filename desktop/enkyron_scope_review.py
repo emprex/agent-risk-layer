@@ -95,6 +95,16 @@ class ScopeReviewDialog(QDialog):
             "authorise active tests or accept any security evidence."
         )
         layout.addWidget(self.confirm)
+        # Proposed defaults only: identity, authority and permission remain
+        # human-entered. Editing any field invalidates the current checkbox.
+        for field in self.fields.values():
+            field.textChanged.connect(lambda *_: self.confirm.setChecked(False))
+        self.decision.currentIndexChanged.connect(
+            lambda *_: self.confirm.setChecked(False))
+        self.template_button = QPushButton("Fill missing read-only scope defaults")
+        self.template_button.setEnabled(False)
+        self.template_button.clicked.connect(self.apply_read_only_template)
+        layout.addWidget(self.template_button)
 
         actions = QHBoxLayout()
         self.refresh = QPushButton("Reload recorded review")
@@ -116,8 +126,55 @@ class ScopeReviewDialog(QDialog):
         return (self.isVisible() and owner is not None
                 and getattr(owner, "current_id", None) == self.ticket_id)
 
+    def apply_read_only_template(self):
+        """Fill only blank documentary fields; never infer ownership or consent."""
+        if not self.context or not self.same_ticket():
+            return
+        snapshot = self.context.get("snapshot_id", "")
+        sha = self.context.get("target_sha", "")
+        defaults = {
+            "included_scope": (
+                f"Frozen Git source at snapshot {snapshot}, SHA {sha}. "
+                "Read-only review of code, configuration, dependencies, agent "
+                "architecture, tools, identities, data flows and security controls."
+            ),
+            "excluded_scope": (
+                "Upstream or third-party infrastructure, production services, "
+                "real customer data, credentials and unrelated local systems."
+            ),
+            "environment": (
+                "Local frozen source workspace; runtime environment not yet verified."
+            ),
+            "permitted_methods": (
+                "Read-only source inspection, architecture and dependency review, "
+                "control applicability and reproducible static observations."
+            ),
+            "prohibited_methods": (
+                "No target execution, exploitation, external scanning, credential "
+                "collection, destructive actions or modification of the frozen source."
+            ),
+            "rules_of_engagement": (
+                "Preserve the exact Git revision and evidence provenance. Stop on "
+                "scope deviation, unexpected network activity, sensitive data "
+                "or side effects. Active tests require separate canonical authorisation."
+            ),
+            "rationale": (
+                "Proposed documentary inspection of the current frozen snapshot. "
+                "No active tests or security verdicts are granted by this record."
+            ),
+        }
+        for key, value in defaults.items():
+            field = self.fields[key]
+            if isinstance(field, QLineEdit):
+                if not field.text().strip():
+                    field.setText(value)
+            elif not field.toPlainText().strip():
+                field.setPlainText(value)
+        self.confirm.setChecked(False)
+
     def load(self):
         self.save.setEnabled(False)
+        self.template_button.setEnabled(False)
         self.status.setText("Checking current frozen snapshot and previous scope revision…")
 
         def received(data, error):
@@ -159,6 +216,12 @@ class ScopeReviewDialog(QDialog):
                     .format(data.get("ticket_id"), data.get("snapshot_id"),
                             data.get("target_sha"))
                 )
+            self.template_button.setEnabled(True)
+            if not previous:
+                self.apply_read_only_template()
+                self.status.setText(self.status.text() +
+                    " Proposed read-only defaults filled. Enter the actual owner "
+                    "and authority basis, adapt the scope and choose the review state.")
             self.confirm.setChecked(False)
             self.save.setEnabled(True)
 

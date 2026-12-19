@@ -25,6 +25,12 @@ test('CRM direct opportunities require reviewed company and never accept a ticke
  const next='Research current status.\nPrepare a personalised email.';
  assert.equal(validateDirectCompanyOpportunityCreate({...direct,next_action:next}).next_action,next);
 });
+test('direct company opportunity accepts an optional validated calendar date',()=>{
+ assert.equal(validateDirectCompanyOpportunityCreate({...direct,due_date:'2026-12-18'}).due_date,'2026-12-18');
+ assert.equal(validateDirectCompanyOpportunityCreate(direct).due_date,null);
+ assert.throws(()=>validateDirectCompanyOpportunityCreate({...direct,due_date:'2026-02-30'}),/calendar date/);
+ assert.throws(()=>validateDirectCompanyOpportunityCreate({...direct,due_date:'18/12/2026'}),/due date/);
+});
 test('historical origin correction requires all reviewed identifiers and a reason',()=>{
  const req={company_id:company,opportunity_id:opportunity,ticket_id:ticket,
   ticket_number_at_review:'ARL-2026-000007',

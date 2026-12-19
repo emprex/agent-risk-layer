@@ -17,6 +17,11 @@ _KEEP = frozenset({
     "h1", "h2", "h3", "h4", "blockquote", "pre", "code",
     "ul", "ol", "li", "table", "thead", "tbody", "tr", "td", "th",
 })
+# Email layout tables lose their column widths when sanitized. Qt can then
+# squeeze nested cells to a single character. Render them as flowing blocks
+# instead, retaining all cell contents and the existing inert-resource policy.
+_FLOW_TAGS = {tag: "div" for tag in ("table", "thead", "tbody", "tr", "td", "th")}
+
 _VOID = frozenset({"br", "hr"})
 _BLOCK_CONTENT = frozenset({
     "script", "style", "head", "title", "svg", "iframe", "object",
@@ -104,8 +109,8 @@ class _SafeEmailHTML(HTMLParser):
                 self.result.append('<img src="' + escape(url, quote=True)
                                    + '" alt="' + escape(alt, quote=True) + '">')
             else:
-                label = "[Image blocked: " + alt + "]" if alt else "[Image blocked]"
-                self.result.append("<em>" + escape(label, quote=True) + "</em>")
+                if alt:
+                    self.result.append("<em>" + escape(alt, quote=True) + "</em> ")
             return
         if tag == "a":
             href = next((v for k, v in attrs if k.lower() == "href"), None)
@@ -116,7 +121,7 @@ class _SafeEmailHTML(HTMLParser):
             return
         if tag in _KEEP and len(self.open_tags) < 64:
             self.open_tags.append(tag)
-            self.result.append("<" + tag + ">")
+            self.result.append("<" + _FLOW_TAGS.get(tag, tag) + ">")
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -140,7 +145,7 @@ class _SafeEmailHTML(HTMLParser):
         if tag in self.open_tags:
             while self.open_tags:
                 last = self.open_tags.pop()
-                self.result.append("</" + last + ">")
+                self.result.append("</" + _FLOW_TAGS.get(last, last) + ">")
                 if last == tag:
                     break
 
@@ -157,16 +162,83 @@ class _SafeEmailHTML(HTMLParser):
             self.result.append(escape("&#" + name + ";", quote=True))
 
 
-def safe_mail_html(value, allow_remote_images=False):
-    """Convert at most 20k characters of untrusted HTML into inert Qt markup."""
+def safe_mail_html(value, allow_remote_images=False, *, limit=20000):
+    """Bound untrusted HTML before generating allowlisted Qt markup."""
     if not isinstance(value, str) or not value.strip():
         return ""
     parser = _SafeEmailHTML(allow_remote_images=allow_remote_images)
     try:
-        parser.feed(value[:20000])
+        parser.feed(value[:limit])
         parser.close()
     except (ValueError, AssertionError):
         return ""
     while parser.open_tags:
-        parser.result.append("</" + parser.open_tags.pop() + ">")
+        tag = parser.open_tags.pop()
+        parser.result.append("</" + _FLOW_TAGS.get(tag, tag) + ">")
     return "".join(parser.result)[:120000]
+
+
+class _ArchiveReader(HTMLParser):
+    """Extract inert text without collecting URLs, attributes or markup."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.blocked = None
+        self.depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if self.blocked:
+            if tag == self.blocked:
+                self.depth += 1
+        elif tag in _BLOCK_CONTENT:
+            self.blocked, self.depth = tag, 1
+        elif tag == "img":
+            alt = next((value for name, value in attrs if name == "alt"), None)
+            if alt:
+                self.parts.append(" " + alt[:240].translate(_BIDI) + " ")
+        elif tag in _VOID or tag in _FLOW_TAGS or tag in {
+                "div", "p", "section", "article", "li", "blockquote", "pre",
+                "h1", "h2", "h3", "h4", "h5", "h6"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag == self.blocked:
+            self.depth -= 1
+            if not self.depth:
+                self.blocked = None
+        elif not self.blocked and tag in {"p", "div", "li", "h1", "h2", "h3"}:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.blocked:
+            self.parts.append(data.translate(_BIDI))
+
+
+def archive_text(html):
+    parser = _ArchiveReader()
+    parser.feed(html)
+    parser.close()
+    return "\n".join(line.strip() for line in "".join(parser.parts).splitlines()
+                     if line.strip())
+
+
+if __name__ == "__main__":
+    # Isolated, on-demand conversion in the local bridge. No Qt or I/O
+    # beyond the bounded document on stdin and plain UTF-8 on stdout.
+    import sys
+    raw = sys.stdin.buffer.read(2097153)
+    if len(raw) > 2097152:
+        raise SystemExit(1)
+    source = raw.decode("utf-8")
+    text = archive_text(source)
+    if sys.argv[1:] in (["--reader"], ["--images"]):
+        import json
+        # Inert formatting only. Avoid clipping inside markup or falling back
+        # to a shorter body when a newsletter has excessive layout overhead.
+        with_images = sys.argv[1] == "--images"
+        markup = safe_mail_html(source, allow_remote_images=with_images, limit=2097152)
+        has_images = "<img" in source.lower()
+        if len(markup) >= 120000 or markup.count("<") > 3500:
+            markup = ""
+        text = json.dumps({"text": text, "markup": markup, "images": has_images}, ensure_ascii=False)
+    sys.stdout.buffer.write(text.encode("utf-8"))

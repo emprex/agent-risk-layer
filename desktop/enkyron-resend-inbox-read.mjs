@@ -102,7 +102,7 @@ export function createResendInboxReader({organizationId,mailboxes,credentialProv
         id:requireUuid(item.id),
         subject:safeText(item.subject,400),
         // Preserve only known display-safe fields, never HTML or raw headers.
-        last_message_at:safeText(item.last_message_at,64),
+        last_message_at:safeText(item.last_message_at||item.received_at,64),
         unread:item.read===false,
       })),has_more:payload.has_more};
     },

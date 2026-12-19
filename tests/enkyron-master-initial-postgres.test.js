@@ -68,6 +68,10 @@ test('Master revision 1 uses database-generated identity on real PostgreSQL', {
       'CREATE TEMP TABLE system_snapshots ('+
         'id TEXT PRIMARY KEY,project_id TEXT,status TEXT,'+
         'assessment_configuration_json JSONB);'+
+      'CREATE TEMP TABLE enkyron_ticket_scope_reviews ('+
+        'id TEXT PRIMARY KEY,ticket_id TEXT,revision INTEGER,project_id TEXT,'+
+        'assessment_id TEXT,system_snapshot_id TEXT,target_sha TEXT,decision TEXT,'+
+        'technical_owner TEXT,owner_permission_reference TEXT,recorded_by TEXT);'+
       'CREATE TEMP TABLE assessment_master_dossier_revisions ('+
         'id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,'+
         'project_id TEXT NOT NULL,system_snapshot_id TEXT NOT NULL,'+
@@ -98,8 +102,17 @@ test('Master revision 1 uses database-generated identity on real PostgreSQL', {
         targetBinding:{source:'git',revision:sha}
       })]
     );
+    await pool.query(
+      'INSERT INTO enkyron_ticket_scope_reviews '+
+      '(id,ticket_id,revision,project_id,assessment_id,system_snapshot_id,target_sha,decision,'+
+      'technical_owner,owner_permission_reference,recorded_by) VALUES ($1,$2,1,$3,$4,$5,$6,$7,$8,$9,$10)',
+      ['scope-r1',ticketId,project,assessment,snapshot,sha,'read_only_scope_reviewed',
+       'Reviewed synthetic owner','Synthetic scope record',ticket.assigned_to]
+    );
     const deps={scopeReader:async()=>scope,queueReader:async()=>queue};
     const candidate=await previewInitialMaster(pool,ticketId,ticket.assigned_to,deps);
+    assert.match(candidate.document_md,/Reviewed synthetic owner/);
+    assert.match(candidate.document_md,/Synthetic scope record/);
     const result=await recordInitialMaster(pool,{
       ticket_id:ticketId,snapshot_id:snapshot,target_sha:sha,
       preview_digest:candidate.preview_digest,confirmed:true

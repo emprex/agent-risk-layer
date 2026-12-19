@@ -1,0 +1,33 @@
+{
+  "name": "@agentrisklayer/guardian",
+  "version": "0.3.0-rc.6",
+  "description": "Local, read-only capability discovery for AI-agent repositories.",
+  "type": "module",
+  "bin": {
+    "arl-guardian": "guardian/arl-guardian.mjs"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "files": [
+    "guardian",
+    "inspector",
+    "README.md",
+    "NOTICE.txt",
+    "tests",
+    "CHANGELOG.md"
+  ],
+  "dependencies": {},
+  "author": "Guillaume Strohecker",
+  "license": "UNLICENSED",
+  "keywords": [
+    "ai-agent-security",
+    "agentic-security",
+    "mcp",
+    "security-assessment",
+    "static-analysis"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

@@ -18,7 +18,7 @@ test('local conversation list selects external participants, not the most recent
   assert.equal(result.items[0].sender,'Samuel Essiaw <sam@example.invalid>');
   assert.equal(calls.length,1);
   assert.deepEqual(calls[0].params,
-    ['local:mail-test','inbox','all','',0,own]);
+    ['local:mail-test','inbox','all','',0,own,'all']);
   assert.match(calls[0].sql,/COALESCE\(external_mail\.sender,external_to\.recipient/);
   assert.match(calls[0].sql,/jsonb_array_elements_text/);
   assert.match(calls[0].sql,/< > ALL|<> ALL/);

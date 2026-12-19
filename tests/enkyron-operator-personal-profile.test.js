@@ -74,7 +74,7 @@ test('UX-15 stale versions and no-op writes rollback; read is scoped',async()=>{
 test('UX-15 IPC contains all three command classifications exactly once',async()=>{
   const source=await readFile(new URL('../desktop/enkyron-bridge.mjs',import.meta.url),'utf8');
   const lines=source.split('\n');
-  for(const token of ["if (!['tickets'","const payload = [","const readOnly = !["]){
+  for(const token of ["if (!fileCommand && !['tickets'","const payload = fileCommand ? await attachmentInput() : [","const readOnly = command==='mail-scheduled'"]){
     const l=lines.find(x=>x.includes(token));
     assert.ok(l,'Missing bridge command list '+token);
     assert.equal(l.split("'operator-profile-save'").length-1,1,

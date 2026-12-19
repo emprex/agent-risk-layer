@@ -7,12 +7,12 @@ import re
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from PySide6.QtCore import QDate, Qt, QTime, Signal
+from PySide6.QtCore import QSettings, QDate, Qt, QTime, Signal, QTimer, QMimeData
 from PySide6.QtWidgets import (
     QCalendarWidget, QCheckBox, QComboBox, QDateEdit, QDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QTabWidget, QTableWidget,
     QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget, QHeaderView,
-    QAbstractItemView,
+    QAbstractItemView, QMenu, QListWidget, QListWidgetItem, QToolButton,
 )
 
 TZ = ZoneInfo("Europe/London")
@@ -94,6 +94,15 @@ def parse_task_mail_source(notes):
             "subject": subject[:200]}
 
 
+def waiting_source(row):
+    notes = row.get("notes") if isinstance(row, dict) else None
+    ref = parse_task_mail_source(notes)
+    if (ref and ref.get("source_kind") == "sent"
+            and notes.splitlines()[7:8] == ["Waiting for reply: v1"]):
+        return ref
+    return None
+
+
 class CalendarEntryDialog(QDialog):
     """Free-standing editor; no implicit mail send or meeting invitation."""
 
@@ -136,6 +145,19 @@ class CalendarEntryDialog(QDialog):
             self.due_input = QTimeEdit(QTime(17, 0))
             self.due_input.setDisplayFormat("HH:mm")
             form.addRow("Due by", self.due_input)
+            presets = QHBoxLayout()
+            def choose_day(offset):
+                today = datetime.now(TZ).date()
+                day = today + timedelta(days=offset if offset is not None else 7 - today.weekday())
+                if self.edit_record is not None:
+                    self.has_due_date.setChecked(True)
+                self.date_input.setDate(QDate(day.year, day.month, day.day))
+            for label, offset in (("Today", 0), ("Tomorrow", 1), ("Next Monday", None)):
+                button = QPushButton(label)
+                button.setAutoDefault(False)
+                button.clicked.connect(lambda checked=False, n=offset: choose_day(n))
+                presets.addWidget(button)
+            form.addRow("", presets)
             if self.edit_record is not None:
                 self.has_due_date = QCheckBox("Task has a due date")
                 self.has_due_date.setChecked(bool(self.edit_record.get("due_at")))
@@ -207,6 +229,240 @@ class CalendarEntryDialog(QDialog):
                 "notes": self.notes_input.toPlainText()[:4000]}
 
 
+class CalendarReminders(QDialog):
+    """One non-modal reminder list. No calendar writes or external notifications."""
+
+    waitChanged = Signal()
+
+    def __init__(self, calendar, bridge, settings=None):
+        super().__init__(calendar)
+        self.calendar_view = calendar
+        self.bridge = bridge
+        self.settings = settings if settings is not None else QSettings("AgentRiskLayer", "ENKYRON")
+        self.settings.beginGroup("Calendar/Reminders")
+        self.sequence = 0
+        self.active = {}
+        self.stopped = False
+        self.setWindowTitle("ENKYRON · Reminders")
+        self.resize(550, 325)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        layout = QVBoxLayout(self)
+        self.status = QLabel("Checking reminders…")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.listing = QListWidget()
+        self.listing.setAccessibleName("Due tasks and upcoming appointments")
+        self.listing.setStyleSheet(
+            "QListWidget {background:white; border:1px solid #d3e1e8; border-radius:6px;}"
+            "QListWidget::item {padding:9px 7px; border-bottom:1px solid #e5edf1;}"
+            "QListWidget::item:selected {background:#deeff7; color:#173d55; border-left:3px solid #176c7b;}")
+        self.listing.itemDoubleClicked.connect(lambda *_: self.open_item())
+        layout.addWidget(self.listing)
+        actions = QHBoxLayout()
+        layout.addLayout(actions)
+        self.open_button = QPushButton("Open")
+        self.open_button.clicked.connect(self.open_item)
+        actions.addWidget(self.open_button)
+        actions.addStretch()
+        self.delay = QComboBox()
+        self.delay.setAccessibleName("Snooze duration")
+        for name, minutes in (("5 minutes", 5), ("10 minutes", 10), ("15 minutes", 15),
+                              ("30 minutes", 30), ("1 hour", 60), ("1 day", 1440)):
+            self.delay.addItem(name, minutes)
+        self.delay.setCurrentIndex(1)
+        actions.addWidget(self.delay)
+        self.snooze = QPushButton("Snooze")
+        self.snooze.clicked.connect(lambda: self.resolve(self.delay.currentData()))
+        actions.addWidget(self.snooze)
+        self.dismiss = QPushButton("Dismiss")
+        self.dismiss.setToolTip("Stop this reminder without completing the task")
+        self.dismiss.clicked.connect(lambda: self.resolve(0))
+        actions.addWidget(self.dismiss)
+        for button in (self.open_button, self.dismiss, self.snooze):
+            button.setAutoDefault(False)
+        self.popups = QCheckBox("Show reminders automatically while ENKYRON is running")
+        self.popups.setChecked(self.settings.value("popups", True, type=bool))
+        self.popups.toggled.connect(lambda value: self.settings.setValue("popups", value))
+        layout.addWidget(self.popups)
+        calendar.reminder_button.clicked.connect(self.reveal)
+        calendar.reminder_button.show()
+        self.timer = QTimer(self)
+        self.timer.setInterval(60000)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start()
+        self.startup = QTimer(self)
+        self.startup.setSingleShot(True)
+        self.startup.timeout.connect(self.refresh)
+        self.startup.start(2000)
+        self.render()
+
+    def wait_status(self, mailbox, draft_id):
+        return self.settings.value(f"waiting/{mailbox}/{draft_id}", "", type=str)
+
+    def stop_wait(self, mailbox, draft_id, reason):
+        if (mailbox not in ("direction", "support") or not MAIL_SOURCE_UUID.fullmatch(str(draft_id))
+                or reason not in ("replied", "failed", "bounced", "suppressed", "complained")
+                or self.wait_status(mailbox, draft_id)):
+            return
+        self.settings.setValue(f"waiting/{mailbox}/{draft_id}", reason)
+        for key, (_, kind, row) in list(self.active.items()):
+            ref = waiting_source(row) if kind == "Task" else None
+            if ref and (ref["mailbox"], ref["draft_id"]) == (mailbox, draft_id):
+                del self.active[key]
+        self.render()
+        if not self.active:
+            self.hide()
+        self.waitChanged.emit()
+
+    def check_one_wait(self, rows):
+        # One read per cycle, rotating through active reminders. No task writes.
+        if getattr(self, "_checking_wait", False):
+            return
+        refs = [ref for row in rows if (ref := waiting_source(row))
+                and not self.wait_status(ref["mailbox"], ref["draft_id"])]
+        if not refs:
+            return
+        index = getattr(self, "_wait_index", 0) % len(refs)
+        self._wait_index = index + 1
+        ref = refs[index]
+        mailbox, draft_id = ref["mailbox"], ref["draft_id"]
+        self._checking_wait = True
+
+        def checked(data, error):
+            self._checking_wait = False
+            if (not self.stopped and not error and isinstance(data, dict)
+                    and data.get("replied") is True and data.get("mailbox") == mailbox
+                    and data.get("draft_id") == draft_id):
+                self.stop_wait(mailbox, draft_id, "replied")
+        self.bridge.call("mail-thread-conversation", payload={
+            "draft_id": draft_id, "mailbox": mailbox, "check_reply": True}, callback=checked)
+
+    def reveal(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.refresh()
+
+    def stop(self):
+        self.stopped = True
+        self.sequence += 1
+        self.timer.stop()
+        self.startup.stop()
+        self.close()
+
+    def refresh(self):
+        if self.stopped:
+            return
+        self.startup.stop()
+        self.sequence += 1
+        sequence = self.sequence
+        today = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+        def received(data, error):
+            if self.stopped or sequence != self.sequence:
+                return
+            if (error or not isinstance(data, dict) or
+                    not all(isinstance(data.get(k), list) for k in ("events", "tasks"))):
+                self.status.setText("Calendar unavailable · Showing last known reminders. Retrying in one minute.")
+                self.calendar_view.reminder_button.setText("Reminders · !")
+                return
+            self.update_items(data, datetime.now(TZ))
+            self.check_one_wait(data.get("waiting", []))
+        self.bridge.call("calendar-list", payload={
+            "waiting_for_reply": True, "start": (today - timedelta(days=7)).isoformat(),
+            "end": (today + timedelta(days=2)).isoformat()}, callback=received)
+
+    def update_items(self, data, now):
+        import hashlib
+        epoch = now.timestamp()
+        cutoff = (now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=7)).timestamp()
+        for key in self.settings.childKeys():
+            if key.startswith("item-") and self.settings.value(key, 0.0, type=float) < cutoff:
+                self.settings.remove(key)
+        items = {}
+        for group, kind, field in (("tasks", "Task", "due_at"), ("events", "Appointment", "starts_at")):
+            for row in data[group]:
+                if not isinstance(row, dict) or not row.get("id") or row.get("completed_at"):
+                    continue
+                ref = waiting_source(row) if kind == "Task" else None
+                if ref and self.wait_status(ref["mailbox"], ref["draft_id"]):
+                    continue
+                stamp = self.calendar_view._local_stamp(row.get(field))
+                if not stamp or stamp.timestamp() < cutoff:
+                    continue
+                due = stamp.timestamp()
+                if kind == "Appointment":
+                    end = self.calendar_view._local_stamp(row.get("ends_at"))
+                    if not end or end.timestamp() <= epoch or due > epoch + 900:
+                        continue
+                elif due > epoch:
+                    continue
+                token = f"{kind}/{row['id']}/{due}"
+                key = "item-" + hashlib.sha256(token.encode()).hexdigest()
+                if self.settings.value(key, 0.0, type=float) > epoch:
+                    continue
+                items[key] = (stamp, kind, row)
+        new = items.keys() - self.active.keys()
+        self.active = items
+        self.render()
+        if len(data["tasks"]) >= 300 or len(data["events"]) >= 500:
+            self.status.setText("Calendar result limit reached. Check individual days for additional items.")
+        if new and self.popups.isChecked() and not self.isVisible():
+            self.show()
+
+    def render(self):
+        selected = self.current_key()
+        scroll = self.listing.verticalScrollBar()
+        position = scroll.value()
+        self.listing.clear()
+        for key, (stamp, kind, row) in sorted(self.active.items(), key=lambda pair: pair[1][0].timestamp()):
+            title = " ".join(str(row.get("title") or "Untitled").split())[:200]
+            item = QListWidgetItem(f"{stamp:%a %d %b · %H:%M}   {kind}   {title}")
+            item.setToolTip(item.text())
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            self.listing.addItem(item)
+            if key == selected:
+                self.listing.setCurrentItem(item)
+        if self.active and self.listing.currentRow() < 0:
+            self.listing.setCurrentRow(0)
+        scroll.setValue(position)
+        for control in (self.delay, self.snooze, self.dismiss, self.open_button):
+            control.setEnabled(bool(self.active))
+        self.calendar_view.reminder_button.setText(
+            f"Reminders ({len(self.active)})" if self.active else "Reminders")
+        self.status.setText(("No reminders due. " if not self.active else "") +
+                            "Tasks due since last week · Appointments 15 minutes before start · London time")
+
+    def current_key(self):
+        item = self.listing.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def open_item(self):
+        item = self.active.get(self.current_key())
+        if item:
+            self.calendar_view._show_item_details(item[1], item[2])
+
+    def resolve(self, minutes):
+        key = self.current_key()
+        if key not in self.active:
+            return
+        now = datetime.now(TZ).timestamp()
+        # A dismissal outlives the seven-day lookback. A reschedule gets a new key.
+        until = now + (minutes * 60 if minutes else 9 * 86400)
+        stamp, kind, record = self.active[key]
+        if minutes:
+            limit = (self.calendar_view._local_stamp(record["ends_at"]) if kind == "Appointment"
+                     else stamp.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=8))
+            if until >= limit.timestamp():
+                self.status.setText("That delay is beyond the reminder period. Choose a shorter time or dismiss.")
+                return
+        self.settings.setValue(key, until)
+        self.settings.sync()
+        del self.active[key]
+        self.render()
+        if not self.active:
+            self.hide()
+
+
 class MailCalendarView(QWidget):
     detachRequested = Signal()
     rangeRequested = Signal(dict)
@@ -270,7 +526,12 @@ class MailCalendarView(QWidget):
         root.addLayout(top)
         self.status = QLabel("Your appointments and tasks are stored locally.")
         self.status.setStyleSheet("color: #5f7182;")
-        root.addWidget(self.status)
+        status_line = QHBoxLayout()
+        status_line.addWidget(self.status, 1)
+        self.reminder_button = QPushButton("Reminders")
+        self.reminder_button.hide()
+        status_line.addWidget(self.reminder_button)
+        root.addLayout(status_line)
         self.period_label = QLabel()
         self.period_label.setObjectName("enkyronCalendarVisiblePeriod")
         self.period_label.setStyleSheet("font-weight: 600; color: #20354a;")
@@ -627,8 +888,11 @@ class MailCalendarView(QWidget):
     def open_editor(self, kind, prefill=None, edit_record=None, details_dialog=None):
         chosen_date = (QDate.currentDate() if prefill is not None
                        else self.calendar.selectedDate())
+        if kind == "task" and isinstance(prefill, dict) and "wait_days" in prefill:
+            day = datetime.now(TZ).date() + timedelta(days=prefill["wait_days"] or 1)
+            chosen_date = QDate(day.year, day.month, day.day)
         dialog = CalendarEntryDialog(chosen_date, kind, edit_record=edit_record)
-        if kind == "task" and isinstance(prefill, dict):
+        if kind in ("task", "event") and isinstance(prefill, dict):
             dialog.title_input.setText(
                 str(prefill.get("title") or "")[:200])
             dialog.notes_input.setPlainText(
@@ -795,16 +1059,16 @@ class MailCalendarView(QWidget):
             edit.clicked.connect(lambda: self.open_editor(
                 "task", edit_record=record, details_dialog=dialog))
             layout.addWidget(edit)
-            reference = parse_task_mail_source(record.get("notes"))
-            if reference is not None:
-                source_button = QPushButton("Open source email")
-                source_button.setObjectName("enkyronTaskOpenSourceMail")
-                source_button.setToolTip(
-                    "Read the exact referenced message from ENKYRON Mail")
-                source_button.clicked.connect(
-                    lambda _checked=False, ref=reference:
-                    self.sourceMailRequested.emit(ref))
-                layout.addWidget(source_button)
+        reference = parse_task_mail_source(record.get("notes"))
+        if reference is not None:
+            source_button = QPushButton("Open source email")
+            source_button.setObjectName("enkyronTaskOpenSourceMail")
+            source_button.setToolTip(
+                "Read the exact referenced message from ENKYRON Mail")
+            source_button.clicked.connect(
+                lambda _checked=False, ref=reference:
+                self.sourceMailRequested.emit(ref))
+            layout.addWidget(source_button)
 
         close = QPushButton("Close")
         close.clicked.connect(dialog.accept)
@@ -820,8 +1084,10 @@ class MailCalendarView(QWidget):
     def complete_task_row(self, index):
         if index<0 or index>=len(self.task_rows):
             return
-        task=self.task_rows[index]
-        if task.get("completed_at"):
+        self.confirm_completion(self.task_rows[index])
+
+    def confirm_completion(self, task):
+        if task.get("completed_at") or not task.get("id"):
             return
         response=QMessageBox.question(self, "Complete task",
             "Mark this task complete?",
@@ -836,3 +1102,240 @@ class MailCalendarView(QWidget):
         for dialog in list(self._dialogs):
             dialog.close()
         self._dialogs.clear()
+
+
+class DayList(QListWidget):
+    """Accept only internal sources. A drop prepares an editor, never a write."""
+
+    def __init__(self, panel, kind):
+        super().__init__(panel)
+        self.panel = panel
+        self.kind = kind
+        self.setAccessibleName(kind + "s today")
+        self.setDragDropMode(self.DragDropMode.DragDrop)
+        self.setDragEnabled(kind == "Task")
+        self.setDefaultDropAction(Qt.DropAction.CopyAction)
+        self.setAcceptDrops(True)
+        self.setWordWrap(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.itemActivated.connect(self.open_details)
+
+    def mimeData(self, items):
+        # Never export task notes through the default Qt model MIME format.
+        mime = QMimeData()
+        if self.kind == "Task" and len(items) == 1:
+            mime.setData("application/x-enkyron-day-task", b"1")
+        return mime
+
+    def open_details(self, item):
+        record = item.data(Qt.ItemDataRole.UserRole)
+        if record:
+            self.panel.calendar._show_item_details(self.kind, record)
+
+    def contextMenuEvent(self, event):
+        item = self.itemAt(event.pos())
+        record = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if not record or self.kind != "Task":
+            return
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        schedule = menu.addAction("Schedule in Calendar…")
+        schedule.triggered.connect(lambda: self.panel.calendar.open_editor(
+            "event", prefill=dict(title=record.get("title"), notes=record.get("notes"))))
+        done = menu.addAction("Mark complete…")
+        done.triggered.connect(lambda: self.panel.calendar.confirm_completion(record))
+        menu.popup(event.globalPos())
+
+    def _accept(self, event):
+        if (event.possibleActions() & Qt.DropAction.CopyAction
+                and self.panel.prefill(event.source(), self.kind)):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return True
+        event.ignore()
+        return False
+
+    def dragEnterEvent(self, event):
+        self._accept(event)
+
+    def dragMoveEvent(self, event):
+        self._accept(event)
+
+    def dropEvent(self, event):
+        if self._accept(event):
+            self.panel.prepare(event.source(), self.kind)
+
+
+class MailDayPanel(QWidget):
+    """Read the current London day independently of Calendar navigation."""
+
+    def __init__(self, mail, calendar, bridge):
+        super().__init__()
+        self.mail, self.calendar, self.bridge = mail, calendar, bridge
+        self.sequence = 0
+        self.setMinimumWidth(236)
+        self.resize(292, 480)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(9, 4, 4, 4)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setStyleSheet("font-weight:bold;color:#146b7b;")
+        top = QHBoxLayout()
+        top.addWidget(self.status, 1)
+        reload_button = QToolButton()
+        reload_button.setText("↻")
+        reload_button.setAccessibleName("Refresh My Day")
+        reload_button.clicked.connect(self.refresh)
+        top.addWidget(reload_button)
+        layout.addLayout(top)
+        self.events = DayList(self, "Appointment")
+        self.tasks = DayList(self, "Task")
+        for target, title, kind in ((self.events, "Calendar", "event"), (self.tasks, "Tasks", "task")):
+            header = QHBoxLayout()
+            header.addWidget(QLabel(title), 1)
+            add = QToolButton()
+            add.setText("+")
+            add.setAccessibleName("New " + target.kind.lower())
+            add.setToolTip(add.accessibleName())
+            add.clicked.connect(lambda checked=False, key=kind: calendar.open_editor(key, prefill={}))
+            header.addWidget(add)
+            layout.addLayout(header)
+            layout.addWidget(target, 1)
+        self.wait_status = lambda mailbox, draft_id: ""
+        self.wait_header = QLabel("Waiting for reply")
+        self.waiting = DayList(self, "Task")
+        self.waiting.setAccessibleName("Waiting for reply")
+        self.waiting.setDragDropMode(self.waiting.DragDropMode.NoDragDrop)
+        self.waiting.setAcceptDrops(False)
+        layout.addWidget(self.wait_header)
+        layout.addWidget(self.waiting, 1)
+        help_text = QLabel("Drag a conversation here, or drag a task to Calendar to schedule it.")
+        help_text.setWordWrap(True)
+        layout.addWidget(help_text)
+        self.setStyleSheet("QListWidget {border:1px solid #d8e2ea;border-radius:6px;}"
+                           "QListWidget::item {padding:8px;border-bottom:1px solid #edf2f6;}"
+                           "QToolButton {padding:3px 8px;}")
+        self.timer = QTimer(self)
+        self.timer.setInterval(300000)
+        self.timer.timeout.connect(self.refresh)
+
+    def prefill(self, source, kind):
+        if source is self.tasks and kind == "Appointment":
+            item = self.tasks.currentItem()
+            record = item.data(Qt.ItemDataRole.UserRole) if item and item.isSelected() else None
+            if record:
+                return dict(title=record.get("title"), notes=record.get("notes"))
+        if source is not self.mail.thread_list or self.mail._grouping:
+            return None
+        selected = source.selectedItems()
+        if len(selected) != 1 or selected[0].isHidden():
+            return None
+        row = selected[0]
+        index = row.data(Qt.ItemDataRole.UserRole + 2)
+        if not isinstance(index, int) or not 0 <= index < len(self.mail.items):
+            return None
+        record = self.mail.items[index]
+        box, thread = record.get("mailbox") or self.mail.selected_mailbox, record.get("id")
+        if (box not in self.mail._mailboxes or not isinstance(thread, str)
+                or not MAIL_SOURCE_UUID.fullmatch(thread)
+                or row.data(Qt.ItemDataRole.UserRole) != (box, thread)
+                or row.data(Qt.ItemDataRole.UserRole + 1) in ("drafts", "sent", "hidden")):
+            return None
+        return mail_entry_prefill(box, thread, record.get("subject"), kind == "Appointment")
+
+    def prepare(self, source, kind):
+        values = self.prefill(source, kind)
+        if values:
+            self.calendar.open_editor("event" if kind == "Appointment" else "task", prefill=values)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.timer.start()
+        self.refresh()
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        self.sequence += 1
+        self.events.clear()
+        self.tasks.clear()
+        self.waiting.clear()
+        super().hideEvent(event)
+
+    def refresh(self):
+        if not self.isVisible():
+            return
+        self.sequence += 1
+        sequence = self.sequence
+        start = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+        end = start + timedelta(days=1)
+        self.status.setText("Loading My Day…")
+        self.events.clear()
+        self.tasks.clear()
+        self.waiting.clear()
+
+        def received(data, error):
+            if sequence != self.sequence or not self.isVisible():
+                return
+            if (error or not isinstance(data, dict)
+                    or not all(isinstance(data.get(k), list) for k in ("events", "tasks"))):
+                self.status.setText("Calendar unavailable")
+                return
+            self.status.setText(start.strftime("Today · %a %d %b"))
+            count = 0
+            for row in data.get("waiting", []):
+                ref = waiting_source(row)
+                if not ref or row.get("completed_at"):
+                    continue
+                stamp = self.calendar._local_stamp(row.get("due_at"))
+                if not stamp:
+                    continue
+                reason = self.wait_status(ref["mailbox"], ref["draft_id"])
+                if reason:
+                    continue
+                overdue = stamp < datetime.now(TZ)
+                label = ("Overdue · " if overdue else "") + stamp.strftime("%d %b %H:%M")
+                item = QListWidgetItem(label + "\n" + ref["recipient"] + "\n" + ref["subject"])
+                item.setData(Qt.ItemDataRole.UserRole, row)
+                item.setToolTip("Open task to edit, complete or view the original email")
+                if overdue:
+                    item.setForeground(Qt.GlobalColor.darkRed)
+                self.waiting.addItem(item)
+                count += 1
+            self.wait_header.setText(f"Waiting for reply ({count})" + (" · first 300" if data.get("waiting_more") else ""))
+            if data.get("waiting_unavailable"):
+                self.waiting.addItem("Reply tracking unavailable")
+            elif not count:
+                self.waiting.addItem("No active reply reminders")
+            for target, key, field, empty in (
+                    (self.events, "events", "starts_at", "No appointments today"),
+                    (self.tasks, "tasks", "due_at", "No open tasks due today")):
+                entries = []
+                for row in data[key]:
+                    if not isinstance(row, dict) or row.get("completed_at"):
+                        continue
+                    if key == "tasks" and waiting_source(row) and "waiting" in data and not data.get("waiting_more"):
+                        continue
+                    stamp = self.calendar._local_stamp(row.get(field))
+                    finish = self.calendar._local_stamp(row.get("ends_at")) if key == "events" else None
+                    if stamp and stamp < end and (stamp >= start or (finish and finish > start)):
+                        entries.append((stamp, row))
+                for stamp, row in sorted(entries, key=lambda pair: pair[0]):
+                    when = stamp.strftime("%H:%M") if stamp >= start else "Ongoing"
+                    title = " ".join(str(row.get("title") or "Untitled").split())[:200]
+                    item = QListWidgetItem(when + "   " + title)
+                    item.setData(Qt.ItemDataRole.UserRole, row)
+                    target.addItem(item)
+                if not entries:
+                    item = QListWidgetItem(empty)
+                    item.setFlags(Qt.ItemFlag.NoItemFlags)
+                    target.addItem(item)
+        self.bridge.call("calendar-list", payload={"waiting_for_reply": True, "start": start.isoformat(),
+                                                 "end": end.isoformat()}, callback=received)
+
+
+def mail_entry_prefill(mailbox, thread_id, subject, appointment=False):
+    subject = " ".join(str(subject or "").split())[:150] or "Mail conversation"
+    notes = ("Source: ENKYRON Mail conversation (local reference only)\n"
+             f"Mailbox: {mailbox}\nThread ID: {thread_id}\nSubject: {subject}\n\n"
+             + ("Agenda:\n" if appointment else "Follow-up instructions:\n"))
+    return {"title": subject if appointment else "Follow up: " + subject, "notes": notes}

@@ -66,5 +66,8 @@ test('My Work second-resolution London-offset window is accepted by Calendar',as
     start:'2026-10-22T19:18:00+00:00',
     end:'2027-01-20T19:18:00+00:00'
   });
-  assert.equal(f.statements.filter(x=>x.sql.startsWith('SELECT ')).length,2);
+  const reads=f.statements.filter(x=>x.sql.startsWith('SELECT '));
+  assert.equal(reads.length,3);
+  for(const read of reads) assert.deepEqual(read.params,['local:operator','2026-10-22T19:18:00.000Z','2027-01-20T19:18:00.000Z']);
+  assert.ok(reads.some(x=>x.sql.includes('FROM enkyron_crm_company_followups')));
 });

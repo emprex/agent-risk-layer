@@ -126,3 +126,65 @@ test('reviewed CRM identity is saved while original prospect remains unchanged',
   assert.ok(!calls.some(c=>c.sql.startsWith(
     'UPDATE sales_prospects')));
 });
+
+test('reviewed registration validates fields and never accepts contact authority or another company',()=>{
+  const input={...valid,company_name:'Reviewed Ltd',website:'https://reviewed.invalid',
+    company_details:{legal_name:'Reviewed Legal Ltd',sector:'Software',city:'London',country:'UK'},
+    contact:{full_name:'Synthetic Buyer',job_title:'CTO',email:'buyer@example.invalid',phone:''}};
+  const r=validateProspectLink(input);
+  assert.equal(r.company_details.legal_name,'Reviewed Legal Ltd');
+  assert.equal(r.contact.email,'buyer@example.invalid');
+  for(const invalid of [
+    {...input,contact:{full_name:'A',marketing_permission:'opt_in'}},
+    {...input,contact:{full_name:'A',company_id:companyId}},
+    {...input,contact:{full_name:'A',email:'invalid'}},
+    {...input,contact:{full_name:' '}},
+    {...input,company_details:{legal_name:'A',registration_number:'123'}},
+    {...valid,company_details:{city:'London'}},
+    {...valid,mode:'existing',company_id:companyId,company_details:{city:'London'}},
+    {...input,reviewed:false}
+  ]) assert.throws(()=>validateProspectLink(invalid),/CRM/);
+  assert.equal(validateProspectLink(valid).contact,null);
+});
+
+test('reviewed company, optional contact and link commit together, or all roll back',async()=>{
+  const input={...valid,company_name:'Reviewed Ltd',website:'https://reviewed.invalid',
+    company_details:{legal_name:'Reviewed Legal Ltd',sector:'Software',city:'London',country:'UK'},
+    contact:{full_name:'Synthetic Buyer',job_title:'CTO',email:'buyer@example.invalid',phone:'+44 0000'}};
+  async function run(flags={},payload=input){
+    const calls=[];
+    const client={async query(sql,params=[]){
+      calls.push({sql,params});
+      if(sql.includes('FROM sales_prospects'))return {rows:[prospect]};
+      if(sql.includes('WHERE workspace_key=$1 AND id=$2 FOR KEY SHARE'))return {rows:[{id:companyId}]};
+      if(sql.includes('ORDER BY c.name,c.id LIMIT 26'))return {rows:flags.companyDuplicate?[{id:companyId}]:[]};
+      if(sql.includes('ORDER BY ct.created_at DESC,ct.id LIMIT 26'))return {rows:flags.contactDuplicate?[{id:companyId}]:[]};
+      if(flags.failEvent && sql.includes("VALUES ($1,$2,'contact'"))throw Error('event failure');
+      return {rows:[]};
+    },release(){calls.push({sql:'RELEASE'});}};
+    let result,error;
+    try{result=await associateProspect({connect:async()=>client},payload,'ci-operator');}
+    catch(e){error=e;}
+    return {calls,result,error};
+  }
+  const success=await run();
+  assert.ok(success.result.contact_id);
+  const company=success.calls.find(x=>x.sql.startsWith('INSERT INTO enkyron_crm_companies'));
+  assert.deepEqual(company.params.slice(5),['Reviewed Legal Ltd','Software','London','UK']);
+  const contact=success.calls.find(x=>x.sql.startsWith('INSERT INTO enkyron_crm_contacts'));
+  assert.deepEqual(contact.params.slice(1),['local:ci-operator',success.result.company_id,
+    'Synthetic Buyer','CTO','buyer@example.invalid','+44 0000','ci-operator']);
+  assert.ok(success.calls.some(x=>x.sql==='COMMIT'));
+  assert.ok(success.calls.some(x=>x.sql.includes('pg_advisory_xact_lock(hashtext')));
+  for(const flags of [{companyDuplicate:true},{contactDuplicate:true},{failEvent:true}]){
+    const failure=await run(flags);
+    assert.ok(failure.error);
+    assert.ok(failure.calls.some(x=>x.sql==='ROLLBACK'));
+    assert.ok(!failure.calls.some(x=>x.sql==='COMMIT'));
+    assert.ok(!failure.calls.some(x=>x.sql.startsWith('INSERT INTO enkyron_crm_prospect_links')));
+  }
+  const existing=await run({}, {...valid,mode:'existing',company_id:companyId,contact:input.contact});
+  assert.ok(existing.result.contact_id);
+  assert.equal(existing.result.company_created,false);
+  assert.ok(!existing.calls.some(x=>x.sql.startsWith('INSERT INTO enkyron_crm_companies')));
+});

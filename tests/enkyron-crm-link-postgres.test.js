@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import pg from 'pg';
+import { randomUUID } from 'node:crypto';
 import { previewProspectLink,associateProspect } from '../desktop/enkyron-crm-link.mjs';
 import { createCompany } from '../desktop/enkyron-crm.mjs';
 
@@ -105,5 +106,48 @@ test('real CI PostgreSQL: explicit review, no duplicate company and immutable pr
     assert.equal((await pool.query(
       'SELECT count(*)::int AS n FROM enkyron_crm_contacts'
     )).rows[0].n,priorContactCount);
+  }finally{await pool.end();}
+});
+
+test('real CI PostgreSQL: consolidated review persists fields and rolls back on duplicate contact',{
+  skip:!url && 'Only disposable CI PostgreSQL permitted',timeout:45_000
+},async()=>{
+  const pool=new pg.Pool({connectionString:safeUrl(),max:2});
+  const suffix=randomUUID().slice(0,8),actor='ci-prospect-'+suffix;
+  const user='usr_qualification_'+suffix, first='lead_qualification_'+suffix,
+    second=first+'_duplicate';
+  const now=new Date().toISOString();
+  try{
+    await pool.query('INSERT INTO users(id,email,password_hash,created_at) VALUES($1,$2,$3,$4)',
+      [user,suffix+'@example.invalid','synthetic-only',now]);
+    for(const id of [first,second]){
+      await pool.query('INSERT INTO sales_prospects(id,company_name,created_by,source,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6)',
+        [id,'Synthetic '+id,user,'synthetic-research',now,now]);
+    }
+    const preview=await previewProspectLink(pool,first,actor);
+    const contact={full_name:'Synthetic Buyer',job_title:'CTO',email:suffix+'@example.invalid',phone:''};
+    const input={prospect_id:first,source_digest:preview.source_digest,mode:'create',
+      reviewed:true,review_note:rationale,company_name:'Synthetic '+suffix,
+      website:'https://'+suffix+'.invalid',
+      company_details:{legal_name:'Legal '+suffix,sector:'Software',city:'London',country:'UK'},
+      contact};
+    const saved=await associateProspect(pool,input,actor);
+    const company=(await pool.query('SELECT legal_name,sector,city,country FROM enkyron_crm_companies WHERE id=$1',[saved.company_id])).rows[0];
+    assert.deepEqual(company,input.company_details);
+    const buyer=(await pool.query('SELECT company_id,full_name,marketing_permission,relationship_state FROM enkyron_crm_contacts WHERE id=$1',[saved.contact_id])).rows[0];
+    assert.deepEqual(buyer,{company_id:saved.company_id,full_name:contact.full_name,
+      marketing_permission:'unknown',relationship_state:'unverified'});
+    const preview2=await previewProspectLink(pool,second,actor);
+    await assert.rejects(()=>associateProspect(pool,{
+      ...input,prospect_id:second,source_digest:preview2.source_digest,
+      company_name:'Other '+suffix,website:'https://other-'+suffix+'.invalid',
+      company_details:{legal_name:'Other Legal '+suffix}
+    },actor),/possible duplicate contact/);
+    const key='local:'+actor;
+    for(const table of ['enkyron_crm_companies','enkyron_crm_contacts','enkyron_crm_prospect_links']){
+      const count=(await pool.query('SELECT count(*)::int AS n FROM '+table+' WHERE workspace_key=$1',[key])).rows[0].n;
+      assert.equal(count,1,table+' must contain only the committed record');
+    }
+    assert.equal((await previewProspectLink(pool,second,actor)).linked,null);
   }finally{await pool.end();}
 });

@@ -5,6 +5,11 @@ Skipped on hosts without PySide6; no PostgreSQL, Git target or external service 
 """
 import os
 import unittest
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
@@ -13,6 +18,9 @@ try:
         QApplication, QDialog, QDialogButtonBox, QListWidgetItem, QWidget,
     )
     from desktop.enkyron_control_review import ControlReviewDialog
+    from desktop.enkyron_control_batch import (
+        BatchApplicabilityDialog, ReviewTextWindow, parse_batch_drafts,
+    )
     HAVE_QT = True
 except ImportError:
     HAVE_QT = False
@@ -47,6 +55,208 @@ class ControlReviewGuiTest(unittest.TestCase):
         self.view.reject()
         self.view.close()
         self.parent.close()
+
+    def test_direct_desktop_launcher_imports_without_repository_on_pythonpath(self):
+        # The installed desktop shortcut runs the script directly, not as
+        # python -m desktop.enkyron. Exercise that import mode independently
+        # of the repository-root package path used by the Qt smoke suite.
+        directory = Path(__file__).resolve().parents[1] / "desktop"
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "import enkyron; "
+            "from enkyron_control_review import ControlReviewDialog; "
+            "from enkyron_control_batch import BatchApplicabilityDialog; "
+            "assert enkyron.ControlReviewDialog is ControlReviewDialog"
+        )
+        with tempfile.TemporaryDirectory() as working_directory:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", code, str(directory)],
+                cwd=working_directory, capture_output=True, text=True, timeout=20,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_review_window_resizes_and_maximises_without_losing_work(self):
+        self.view.show()
+        self.app.processEvents()
+        self.assertTrue(self.view.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint)
+        self.assertIs(self.view.parent(), self.parent)
+        self.assertTrue(self.view.same_ticket())
+        self.assertTrue(self.view.controls.wordWrap())
+        self.assertEqual(self.view.controls.textElideMode(), Qt.TextElideMode.ElideNone)
+        self.assertEqual(self.view.detail_splitter.count(), 2)
+        self.assertFalse(self.view.detail_splitter.childrenCollapsible())
+        self.assertTrue(self.view.form_scroll.widgetResizable())
+        self.assertNotIn("miniagent", self.view.reason.placeholderText().lower())
+        rationale = "Specific target architecture evidence, not a test verdict."
+        self.view.reason.setPlainText(rationale)
+        self.view.expand_button.click()
+        self.app.processEvents()
+        self.assertTrue(self.view.isMaximized())
+        self.assertEqual(self.view.expand_button.text(), "Restore window")
+        self.assertEqual(self.view.reason.toPlainText(), rationale)
+        self.assertTrue(self.view.save.isVisible())
+        self.view.expand_button.click()
+        self.app.processEvents()
+        self.assertFalse(self.view.isMaximized())
+        self.assertEqual(self.view.reason.toPlainText(), rationale)
+        self.assertFalse(self.view.save.isEnabled())
+        self.assertEqual(self.bridge.calls, [])
+
+    def test_text_window_fits_screen_and_preserves_draft_when_maximised(self):
+        self.view.show()
+        brief = "Architecture context. " * 100
+        window = ReviewTextWindow(self.view, "Local AI", "Long instruction. " * 100,
+                                  brief, "Prepare drafts")
+        # A long label must wrap rather than drive the minimum window width.
+        # Use a realistic instruction length for available-height checks.
+        window.layout().itemAt(0).widget().setText("Long instruction. " * 20)
+        window.show()
+        self.app.processEvents()
+        geometry = window.screen().availableGeometry()
+        self.assertEqual(window.windowModality(), Qt.WindowModality.NonModal)
+        self.assertTrue(window.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint)
+        self.assertLessEqual(window.width(), geometry.width())
+        self.assertLessEqual(window.height(), geometry.height())
+        self.assertTrue(window.rect().contains(window.submit_button.mapTo(
+            window, window.submit_button.rect().bottomRight())))
+        window.expand_button.click()
+        self.app.processEvents()
+        self.assertTrue(window.isMaximized())
+        self.assertEqual(window.text(), brief)
+        window.expand_button.click()
+        self.app.processEvents()
+        self.assertFalse(window.isMaximized())
+        self.assertEqual(window.text(), brief)
+        self.assertEqual(self.bridge.calls, [])
+        window.reject()
+
+    def test_nonmodal_batch_editor_locks_edits_and_cancel_is_read_only(self):
+        self.view.show()
+        self.view.context = {"snapshot_id": "sys_synthetic_123", "target_sha": "a" * 40,
+                             "items": [{"control_id": "ARL-KB-037", "stage": "applicability"}]}
+        self.view.open_batch()
+        dialog = self.view.batch_dialog
+        self.assertIsNotNone(dialog)
+        self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
+        self.assertFalse(self.view.form_scroll.isEnabled())
+        self.assertFalse(self.view.refresh.isEnabled())
+        self.app.processEvents()
+        request = self.bridge.calls[-1][2]
+        row = {"control_id": "ARL-KB-037", "title": "Long title " * 16,
+               "objective": "Review exact target.", "snapshot_digest": "c" * 64,
+               "evaluation_digest": "b" * 64, "draft_decision": None, "draft_reason": ""}
+        request["callback"]({"available": True, "snapshot_id": dialog.snapshot,
+                             "target_sha": dialog.sha, "snapshot_digest": "c" * 64,
+                             "rows": [row], "skipped": []}, None)
+        self.app.processEvents()
+        dialog.request_advice()
+        editor = dialog.text_window
+        self.assertIsInstance(editor, ReviewTextWindow)
+        self.assertTrue(editor.isVisible())
+        self.assertFalse(dialog.scroll.isEnabled())
+        self.assertFalse(dialog.save.isEnabled())
+        self.assertEqual(editor.windowModality(), Qt.WindowModality.NonModal)
+        editor.editor.setPlainText("Unsubmitted source-grounded architecture brief.")
+        editor.reject()
+        self.assertIsNone(dialog.text_window)
+        self.assertTrue(dialog.scroll.isEnabled())
+        self.assertEqual([call[0] for call in self.bridge.calls], ["control-batch-preview"])
+        dialog.reject()
+        self.assertIsNone(self.view.batch_dialog)
+        self.assertTrue(self.view.form_scroll.isEnabled())
+        self.assertTrue(self.view.refresh.isEnabled())
+
+    def test_advice_prepares_small_groups_keeps_results_and_never_saves(self):
+        self.view.show()
+        self.view.context = {"snapshot_id": "sys_synthetic_123", "target_sha": "a" * 40}
+        ids = ["ARL-KB-037", "ARL-KB-038", "ARL-KB-039", "ARL-KB-040", "ARL-KB-041"]
+        dialog = BatchApplicabilityDialog(self.view, ids)
+        dialog.show()
+        self.app.processEvents()
+        rows = [
+            {"control_id": cid, "title": cid, "objective": "Inspect exact scope.",
+             "snapshot_digest": "c" * 64, "evaluation_digest": "b" * 64,
+             "draft_decision": None, "draft_reason": ""}
+            for cid in ids
+        ]
+        bound = {"available": True, "snapshot_id": dialog.snapshot,
+                 "target_sha": dialog.sha, "snapshot_digest": "c" * 64}
+        self.bridge.calls[-1][2]["callback"]({**bound, "rows": rows, "skipped": []}, None)
+        dialog.prepare_advice("A verified source-grounded architectural description for the assessed agent.")
+        op, _, request = self.bridge.calls[-1]
+        self.assertEqual(op, "control-batch-advice")
+        self.assertEqual(request["payload"]["control_ids"], ids[:2])
+        self.assertFalse(dialog.save.isEnabled())
+        self.assertTrue(dialog.progress.isVisible())
+        drafts = [{"control_id": cid, "decision": "applicable",
+                   "reason": "Specific source-grounded advisory rationale."} for cid in ids[:2]]
+        request["callback"]({**bound, "rows": rows[:2], "drafts": drafts,
+                             "advisory_status": "unverified_local_ai_drafts"}, None)
+        self.assertEqual(dialog.rows[ids[0]][2].toPlainText(), drafts[0]["reason"])
+        self.assertEqual(dialog.progress.value(), 2)
+        self.app.processEvents()
+        request = self.bridge.calls[-1][2]
+        self.assertEqual(request["payload"]["control_ids"], ids[2:4])
+        dialog.cancel_advice()
+        request["callback"]({**bound, "rows": rows[2:4], "drafts": [],
+                             "advisory_status": "invalid_drafts",
+                             "advisory_error": "Incomplete local AI response"}, None)
+        self.app.processEvents()
+        self.assertIsNone(dialog.advice_run)
+        self.assertFalse(dialog.busy)
+        self.assertEqual(dialog.rows[ids[0]][2].toPlainText(), drafts[0]["reason"])
+        self.assertIn("2 failed", dialog.status.text())
+        self.assertIn("1 not attempted", dialog.status.text())
+        self.assertIn("Incomplete local AI response", dialog.status.text())
+        self.assertFalse(dialog.save.isEnabled())
+        self.assertEqual(len(self.bridge.calls), 3)
+        dialog.reject()
+
+    def test_batch_requires_review_and_preserves_exact_snapshot(self):
+        self.view.show()
+        self.view.context = {"snapshot_id": "sys_synthetic_123", "target_sha": "a" * 40}
+        dialog = BatchApplicabilityDialog(self.view, ["ARL-KB-037", "ARL-KB-038"])
+        dialog.show()
+        self.app.processEvents()
+        operation, _, request = self.bridge.calls[-1]
+        self.assertEqual(operation, "control-batch-preview")
+        rows = [
+            {"control_id": cid, "title": cid, "objective": "Inspect applicable scope.",
+             "snapshot_digest": "c" * 64, "evaluation_digest": "b" * 64,
+             "draft_decision": None, "draft_reason": ""}
+            for cid in ("ARL-KB-037", "ARL-KB-038")
+        ]
+        request["callback"]({"available": True, "snapshot_id": "sys_synthetic_123",
+                             "target_sha": "a" * 40, "snapshot_digest": "c" * 64,
+                             "rows": rows, "skipped": []}, None)
+        drafts = [
+            {"control_id": row["control_id"], "decision": "applicable",
+             "reason": "Specific source-grounded human applicability rationale."}
+            for row in rows
+        ]
+        packet = {"snapshot_id": "sys_synthetic_123", "target_sha": "a" * 40, "rows": drafts}
+        with self.assertRaises(ValueError):
+            parse_batch_drafts(json.dumps({**packet, "target_sha": "f" * 40}),
+                               dialog.snapshot, dialog.sha, set(dialog.rows))
+        dialog.apply_drafts(parse_batch_drafts(json.dumps(packet), dialog.snapshot,
+                                               dialog.sha, set(dialog.rows)))
+        self.assertFalse(dialog.save.isEnabled())
+        dialog.confirm.setChecked(True)
+        self.assertTrue(dialog.save.isEnabled())
+        dialog.rows["ARL-KB-037"][2].setPlainText("Edited specific human rationale for the exact control.")
+        self.assertFalse(dialog.save.isEnabled())
+        dialog.confirm.setChecked(True)
+        dialog.save.click()
+        self.assertEqual(self.bridge.calls[-1][0], "control-batch-save")
+        request = self.bridge.calls[-1][2]
+        self.assertTrue(request["payload"]["confirmed"])
+        self.assertEqual(request["payload"]["snapshot_digest"], "c" * 64)
+        self.assertEqual(len(request["payload"]["rows"]), 2)
+        request["callback"]({"saved": True, "snapshot_id": dialog.snapshot,
+                             "target_sha": dialog.sha, "count": 2,
+                             "control_ids": ["ARL-KB-037", "ARL-KB-038"]}, None)
+        self.assertTrue(dialog.saved)
+        self.assertEqual(dialog.last_recorded, "ARL-KB-038")
 
     def test_full_length_rationale_scrolls_without_hiding_confirmation(self):
         self.view.show()
@@ -184,6 +394,98 @@ class ControlReviewGuiTest(unittest.TestCase):
         self.assertIn("Architecture context still required", self.view.status.text())
         self.assertNotIn("control-queue", [c[0] for c in self.bridge.calls])
 
+    def test_recorded_context_gaps_are_visible_and_not_queued_again(self):
+        from desktop.enkyron_control_review import next_pending_control_row
+        self.view.show()
+        self.view.load_queue()
+        items = [
+            {"control_id": f"ARL-KB-{n:03d}", "title": f"Control {n}",
+             "stage": "test" if n <= 75 else "applicability",
+             "recorded_applicability": "applicable" if n <= 75 else "context_required"}
+            for n in range(1, 109)
+        ]
+        self.bridge.calls[-1][2]["callback"]({
+            "available": True, "total": 108, "items": items,
+            "snapshot_id": "sys_example", "target_sha": "a" * 40,
+            "stages": {"applicability": 33, "test": 75},
+        }, None)
+        self.assertIn("Recorded first reviews: 108/108", self.view.status.text())
+        self.assertIn("Context required (recorded): 33", self.view.status.text())
+        self.assertIn("Not yet reviewed: 0", self.view.status.text())
+        self.assertIn("Test planning: 75", self.view.status.text())
+        self.assertIn("TEST PLANNING", self.view.controls.item(0).text())
+        self.assertIn("CONTEXT REQUIRED · RECORDED", self.view.controls.item(107).text())
+        self.assertFalse(self.view.batch_button.isEnabled())
+        self.assertIsNone(next_pending_control_row(items, "ARL-KB-108"))
+
+    def test_recorded_rationale_visible_consistently_and_no_automatic_revision(self):
+        self.view.show()
+        cases = [
+            ("ARL-KB-001", "test", "applicable", True, "Manual review rationale preserved."),
+            ("ARL-KB-108", "applicability", "context_required", False,
+             "Batch review rationale preserved. Production procedures remain unverified."),
+            ("ARL-KB-002", "evidence", "applicable", False, "Earlier recorded rationale remains visible."),
+            ("ARL-KB-003", "deployment_decision", "not_applicable", False, "Recorded exclusion rationale remains visible."),
+            ("ARL-KB-004", "applicability", None, False, "Initial evaluation text, not a human review."),
+        ]
+        self.view.context = {
+            "snapshot_id": "sys_example", "target_sha": "a" * 40,
+            "items": [{"control_id": cid, "stage": stage, "recorded_applicability": decision}
+                      for cid, stage, decision, _, _ in cases],
+        }
+        for cid, _, _, _, _ in cases:
+            item = QListWidgetItem(cid)
+            item.setData(Qt.ItemDataRole.UserRole, cid)
+            self.view.controls.addItem(item)
+        for row, (cid, stage, decision, correction, reason) in enumerate(cases):
+            with self.subTest(control=cid):
+                self.view.controls.setCurrentRow(row)
+                request = next(call[2] for call in reversed(self.bridge.calls)
+                               if call[0] == "control-detail" and
+                               call[2]["payload"]["control_id"] == cid)
+                request["callback"]({
+                    "available": True, "control_id": cid, "snapshot_id": "sys_example",
+                    "target_sha": "a" * 40, "stage": stage,
+                    "applicability_status": decision or "context_required",
+                    "recorded_applicability": decision, "applicability_reason": reason,
+                    "correction_allowed": correction, "evaluation_digest": "b" * 64,
+                }, None)
+                self.assertEqual(self.view.reason.toPlainText(), reason if decision else "")
+                self.assertEqual(self.view.decision.currentData(), decision)
+                self.assertEqual(self.view.reason.isReadOnly(), stage != "applicability" and not correction)
+                self.assertFalse(self.view.confirm.isChecked())
+                self.assertFalse(self.view.save.isEnabled())
+                self.view.confirm.setChecked(True)
+                self.assertFalse(self.view.save.isEnabled())
+                if decision == "context_required":
+                    self.view.reason.setPlainText(reason + " Newly verified context.")
+                    self.assertTrue(self.view.save.isEnabled())
+                    self.view.reason.setPlainText(reason)
+                    self.assertFalse(self.view.save.isEnabled())
+                self.view.confirm.setChecked(False)
+        self.assertTrue(all(call[0] == "control-detail" for call in self.bridge.calls))
+
+    def test_saved_context_rationale_does_not_block_reviewing_other_controls(self):
+        self.view.show()
+        self.view.context = {
+            "snapshot_id": "sys_example", "target_sha": "a" * 40,
+            "items": [
+                {"control_id": "ARL-KB-107", "stage": "applicability",
+                 "recorded_applicability": "context_required"},
+                {"control_id": "ARL-KB-108", "stage": "applicability"},
+            ],
+        }
+        self.view.detail = {"stage": "applicability", "recorded_applicability": "context_required",
+                            "applicability_reason": "Recorded context rationale."}
+        self.view.decision.setCurrentIndex(self.view.decision.findData("context_required"))
+        self.view.reason.setPlainText("Recorded context rationale.")
+        self.view.open_batch()
+        self.assertIsNotNone(self.view.batch_dialog)
+        # Batch loads via QTimer.singleShot(0); drain the Qt event loop first.
+        self.app.processEvents()
+        self.assertEqual(self.bridge.calls[-1][0], "control-batch-preview")
+        self.view.batch_dialog.reject()
+
     def test_next_pending_wraps_only_after_reaching_end(self):
         from desktop.enkyron_control_review import next_pending_control_row
         items = [
@@ -268,6 +570,7 @@ class ControlReviewGuiTest(unittest.TestCase):
             "snapshot_id": "sys_example", "target_sha": "a" * 40,
             "title": "Personal data", "category": "Governance",
             "stage": "test", "applicability_status": "applicable",
+            "recorded_applicability": "applicable",
             "applicability_reason": "Wrong KB-009 explanation pasted here.",
             "evaluation_digest": "a" * 64,
             "correction_allowed": True,

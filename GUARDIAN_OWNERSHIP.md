@@ -15,21 +15,19 @@ The canonical owner is the AgentRiskLayer repository:
 The current published preview is:
 
 - product version: `0.3.0`
-- active release candidate: `0.3.0-rc.5`
-- artifact: `public/downloads/agentrisklayer-guardian-0.3.0-rc.5.tgz`
-- digest sidecar: `public/downloads/agentrisklayer-guardian-0.3.0-rc.5.tgz.sha256`
+- active release candidate: `0.3.0-rc.6`
+- artifact: `public/downloads/agentrisklayer-guardian-0.3.0-rc.6.tgz`
+- digest sidecar: `public/downloads/agentrisklayer-guardian-0.3.0-rc.6.tgz.sha256`
 
 Earlier RC artifacts are retained only as historical release evidence and are not active releases.
 
 ## Source status
 
-The current repository contains the published Guardian release artifacts and public contract, but it does not contain a separately maintained Guardian source tree that can be identified as the build source for RC5.
+The standalone Guardian source was recovered from the exact published RC5 artifact and security-hardened in this repository at `packages/guardian`. This is its single canonical source location. RC6 includes regression tests and the public handoff contract; it remains a public preview.
 
-That is a cleanup gap, not a second product architecture.
+From `packages/guardian`, run `npm test` and `npm pack --offline --pack-destination <output-directory>` using Node.js 22.5+ and npm 10.9.2 (the tested packaging environment). Compare the rebuilt tarball with the release SHA-256 sidecar before publication.
 
-No new Guardian version or release candidate should be published until the Guardian source is restored into this canonical repository under a clearly owned source path and the release artifact can be rebuilt and integrity-checked from that source.
-
-The existing RC5 artifact remains preserved and usable while this source-recovery work is completed.
+RC5 is historical release evidence only and is superseded by the security-hardened RC6. Do not recommend RC5 for inspection of untrusted repositories. The website update must be merged only after this release artifact and source are on `main`.
 
 ## Release rules
 

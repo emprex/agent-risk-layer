@@ -72,6 +72,11 @@ test('Sent listing exposes CRM company only as recorded, not inferred',async()=>
     if(sql.includes('enkyron_local_mail_access'))return {rows:[
       {mailbox_key:'direction',role:'organization_owner_l5',can_read:true,can_send:true}
     ]};
+    if(sql.includes('FROM enkyron_mail_local_events')){
+      assert.deepEqual(params,['local:ci-owner',[draftId]]);
+      return {rows:[]};
+    }
+    if(!sql.includes('FROM enkyron_mail_send_attempts s JOIN'))return {rows:[]};
     statement=sql;
     assert.deepEqual(params,['local:ci-owner']);
     return {rows:[{draft_id:draftId,company_name:'Zeus AI',company_id:companyId}]};
@@ -79,4 +84,5 @@ test('Sent listing exposes CRM company only as recorded, not inferred',async()=>
   const listed=await mailSent(fake,'ci-owner');
   assert.equal(listed.items[0].company_name,'Zeus AI');
   assert.match(statement,/LEFT JOIN enkyron_crm_companies/);
+  assert.match(statement,/co\.workspace_key=d\.workspace_key AND co\.id=d\.company_id/);
 });
