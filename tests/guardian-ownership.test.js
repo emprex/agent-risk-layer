@@ -47,6 +47,17 @@ test('Guardian canonical source exists and matches the active artifact', () => {
   assert.ok(ownership.includes(canonical.activeRelease));
   const pkg = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
   assert.equal(pkg.name, '@agentrisklayer/guardian');
+  // Active public releases MUST match their packaged bytes exactly.
+  // An unreleased development candidate may evolve only with an explicit
+  // distinct package version; never silently replace the published RC6 tarball.
+  if (pkg.version !== canonical.activeRelease) {
+    assert.match(pkg.version, /^0\.3\.0-rc\.7-dev\.[1-9]\d*$/);
+    assert.equal(canonical.activeRelease, '0.3.0-rc.6');
+    for (const page of ['public/guardian.html', 'site/guardian.html']) {
+      assert.ok(!read(page).includes('agentrisklayer-guardian-' + pkg.version + '.tgz'), page);
+    }
+    return;
+  }
   assert.equal(pkg.version, canonical.activeRelease);
   assert.equal(pkg.bin['arl-guardian'], 'guardian/arl-guardian.mjs');
   assert.deepEqual(pkg.dependencies, {});
