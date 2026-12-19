@@ -1,0 +1,52 @@
+# ARL-SEC-01 — Guardian Action Coverage Analysis
+
+## Scope
+The action coverage feature is a **read-only, deterministic candidate inventory**. It reuses Guardian's canonical bounded inspector at `packages/guardian/inspector/guardian-capabilities.mjs`; it does not introduce an independent file walker, a second security engine, or new assessment authority.
+
+Run on an **owner-authorised, clean, local Git repository**:
+
+```bash
+npm run guardian:actions -- /path/to/authorised-clean-git-repository
+```
+
+The output is JSON on stdout. It includes a Git SHA, static action candidates, source file/line, detector IDs, stable source-locator hashes and caveats. It does **not** output source lines, raw credentials, external requests or secret values. Consider the result private assessment material.
+
+## Technical flow
+1. Reuse the canonical `freezeLocalRepository` function to reject dirty Git state and capture exact Git revision.
+2. Call Guardian's existing bounded, symlink-safe capability inspector **once**.
+3. Validate that its target and any passive Git revision do not contradict the frozen target.
+4. Freeze the Git state again. Reject changed repository path, revision or dirty state.
+5. Project Guardian's action-relevant observations into `arl.guardian.action-coverage.v1`.
+
+The projection function alone is **unverified**; only the frozen wrapper may claim `git_binding: clean_git_before_and_after_guardian_scan`.
+
+## Action candidates
+Read/write filesystem, process/shell, outbound network/HTTP, MCP tool calls, database operations, credential references, email operations, financial operations and destructive calls. MCP configuration markers are retained as related context, **not** mislabelled as actual tool calls.
+
+Additional policy, approval, authentication, authorization and audit/receipt identifiers are **nearby control indicators only**. Same-file source proximity is not evidence of a policy decision or effective protection.
+
+All automated candidates remain `coverage_status: UNKNOWN`, `verification_status: NOT_TESTED`, and `review_required: true`. `PROTECTED`, `UNPROTECTED`, `PARTIALLY_PROTECTED` and `NOT_APPLICABLE` require separate accountable evidence-based review. They are not auto-inferred.
+
+The `source_locator_sha256` digest protects the locator metadata only. It is **not** the hash of the source contents or independent proof that a runtime action occurred.
+
+## Safety and coverage limits
+- This command executes Git metadata/status commands for snapshot checks, not the target agent or any target-defined security test. Use it only for an explicitly authorised local scope.
+- Guardian's existing limits on file counts, bytes, line lengths, observation count, symlinks, FIFOs and binary entries still apply. A truncated scan is reported.
+- Regex-style source indicators can misidentify dead code/docstrings or miss aliases, wrappers and dynamic dispatch. No exhaustive coverage claim follows from zero candidates.
+- A Git HEAD/status check before and after a scan cannot prove immutability against transient file mutations between the checks.
+- This prototype does not import into Control Intelligence, record authoritative evidence, run dynamic tests, assign severity, accept a finding or decide deployment readiness.
+- The externally observed protection status is never inferred from a syntactic call to an approval function.
+
+## Validation gates
+1. `node --test tests/action-coverage-analysis.test.js tests/guardian-frozen-action-coverage.test.js`
+2. `node --test packages/guardian/tests/*.test.mjs`
+3. `npm run check && npm test`
+4. `npm run smoke && npm run validate`
+5. Inspect exact-head GitHub CI, review the diff and evaluate live Debian testing before merge.
+
+Only synthetic test repositories are used in automated tests. No external customer target, customer secret, research sample or active-test authorisation is included.
+
+## Relationship to the remaining program
+- SEC-02 will verify security boundaries using separately authorised tests and independently observed actions.
+- SEC-03 will deepen MCP permissions and trust-boundary assessment.
+- ProofLayer remains a separate application. This module does not create a competing persistence or signing service.
