@@ -98,6 +98,7 @@ export function readBoundedRegularFile(root, relativePath, maximum, expected = n
 export function discoverSourceFiles(root, limits, ignoredDirs, isCandidate) {
   const state = {
     files: [], totalBytes: 0, filesSkippedTooLarge: 0, filesSkippedLimit: 0,
+    oversizeCandidates: [],
     entriesSkippedUnsafe: 0, entriesConsidered: 0, truncated: false,
   };
   const stack = [{ relative: '', depth: 0 }];
@@ -142,7 +143,15 @@ export function discoverSourceFiles(root, limits, ignoredDirs, isCandidate) {
             else stack.push({ relative: rel, depth: depth + 1 });
             continue;
           }
-          if (stat.size > limits.maxReadableFileBytes) { state.filesSkippedTooLarge++; state.truncated = true; continue; }
+          if (stat.size > limits.maxReadableFileBytes) {
+            state.filesSkippedTooLarge++;
+            state.truncated = true;
+            // Bounded metadata only; never read large source contents.
+            if (state.oversizeCandidates.length < 20) {
+              state.oversizeCandidates.push({ path: rel, bytes: stat.size });
+            }
+            continue;
+          }
           if (state.files.length >= limits.maxFiles || state.totalBytes + stat.size > limits.maxTotalReadBytes) {
             state.filesSkippedLimit++;
             state.truncated = true;
@@ -155,6 +164,7 @@ export function discoverSourceFiles(root, limits, ignoredDirs, isCandidate) {
     } catch { state.entriesSkippedUnsafe++; state.truncated = true; }
   }
   state.files.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  state.oversizeCandidates.sort((a, b) => a.path.localeCompare(b.path));
   return state;
 }
 

@@ -16,6 +16,7 @@ try {
   if (error?.code !== 'ENOENT') throw error;
 }
 
+const bootstrapOnly = process.env.ARL_BOOTSTRAP_ONLY === '1';
 const repositoryArgument = String(process.argv[2] || '').trim();
 const openDashboardInBrowser = process.env.ARL_OPERATOR_OPEN_DASHBOARD === '1';
 if (openDashboardInBrowser && process.argv.length !== 3) {
@@ -62,35 +63,19 @@ try {
 process.chdir(productRoot);
 
 try {
+  // Load only the trusted identity/inspection/snapshot code before
+  // ENKYRON onboarding. Assessment, reporting and AI modules are not
+  // necessary to link a Git target and can add substantial startup cost.
   const [
     { resolveLocalAssessmentContext, findExistingLocalAssessmentContext },
     { inspectFrozenRepository },
     { buildFrozenInspectionTransport },
-    { ensureInitialAssessmentSnapshot },
-    { runLocalAssessment },
-    {
-      buildCustomerAssessmentDeliverable,
-      detectCustomerAssessmentDeliverableCommand,
-      publicCustomerAssessmentDeliverable,
-      writeCustomerAssessmentDeliverable
-    },
-    { runArlAgent },
-    {
-      explainAssessmentState
-    },
-    {
-      isAssessmentStateExplanationRequest
-    }
+    { ensureInitialAssessmentSnapshot }
   ] = await Promise.all([
     import('./local-assessment-context.mjs'),
     import('./tools/inspect-frozen-repository.mjs'),
     import('./frozen-inspection-transport.mjs'),
-    import('./initial-assessment-snapshot.mjs'),
-    import('./local-assessment-workflow.mjs'),
-    import('./customer-assessment-deliverable.mjs'),
-    import('./arl-operational-orchestrator.mjs'),
-    import('./ai/assessment-explainer.mjs'),
-    import('./ai/advisory-context.mjs')
+    import('./initial-assessment-snapshot.mjs')
   ]);
 
   // Opening an existing local dashboard is strictly non-provisioning.
@@ -142,6 +127,38 @@ try {
         buildFrozenInspectionTransport(frozen)
     });
   }
+
+  // ENKYRON's onboarding needs only canonical identity + initial snapshot.
+  // Never run the full 108-control assessment workflow during ticket linking:
+  // that workflow is slower, has separate authority gates, and can time out.
+  if (bootstrapOnly) {
+    console.log([
+      'ARL LOCAL ASSESSMENT BOOTSTRAP COMPLETE',
+      'Frozen Git SHA: ' + expectedRevision,
+      'Canonical context and initial snapshot created or verified.',
+      'No active tests, evidence acceptance, findings or verdicts recorded.'
+    ].join('\n'));
+    process.exit(0);
+  }
+
+  const [
+    { runLocalAssessment },
+    {
+      buildCustomerAssessmentDeliverable,
+      detectCustomerAssessmentDeliverableCommand,
+      publicCustomerAssessmentDeliverable,
+      writeCustomerAssessmentDeliverable
+    },
+    { runArlAgent },
+    { explainAssessmentState },
+    { isAssessmentStateExplanationRequest }
+  ] = await Promise.all([
+    import('./local-assessment-workflow.mjs'),
+    import('./customer-assessment-deliverable.mjs'),
+    import('./arl-operational-orchestrator.mjs'),
+    import('./ai/assessment-explainer.mjs'),
+    import('./ai/advisory-context.mjs')
+  ]);
 
   const deliverableCommand =
     detectCustomerAssessmentDeliverableCommand(request);
