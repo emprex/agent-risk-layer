@@ -35,7 +35,8 @@ class MissionBoardWiringTests(unittest.TestCase):
         self.assertIn("Invalid planning request. Nothing was recorded.", text)
         self.assertIn("self.bridge.call(action, payload=details, callback=received)", text)
         self.assertIn('self.bridge.call("psa-board", "", callback=received)', text)
-        self.assertIn("go_projects.clicked.connect(lambda: self.navigation.setCurrentRow(5))", text)
+        self.assertIn("self.navigation.currentRowChanged.connect(self.module_changed)", text)
+        self.assertRegex(text, r"if index == 5:\n[^\n]*\n\s*self\.pages\.setCurrentIndex\(4\)\n\s*self\.load_mission_board_companies\(\)\n\s*self\.load_mission_board\(\)")
 
     def test_example_never_uses_bridge_or_enables_actions(self):
         text = VIEW.read_text(encoding="utf-8")
