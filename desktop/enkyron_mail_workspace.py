@@ -3914,8 +3914,8 @@ class MailInboxView(QWidget):
         layout.addWidget(rule_summary)
         controls = QHBoxLayout()
         layout.addLayout(controls)
-        up, down, edit, remove = [QPushButton(t) for t in ("Move up", "Move down", "Edit", "Remove")]
-        for button in (up, down, edit, remove):
+        up, down, edit, remove, cancel_edit = [QPushButton(t) for t in ("Move up", "Move down", "Edit", "Remove", "Cancel edit")]
+        for button in (up, down, edit, remove, cancel_edit):
             button.setAutoDefault(False)
             controls.addWidget(button)
         account, field, dest = QComboBox(), QComboBox(), QComboBox()
@@ -3989,6 +3989,7 @@ class MailInboxView(QWidget):
             i = listing.currentRow()
             preview.setEnabled(hasattr(self, "rule_bridge") and editing is None and 0 <= i < len(rules)
                                and rules[i].get("enabled", True))
+            cancel_edit.setEnabled(editing is not None)
             up.setEnabled(editing is None and i > 0)
             down.setEnabled(editing is None and 0 <= i < len(rules)-1)
             for button in (edit, remove):
@@ -4040,10 +4041,25 @@ class MailInboxView(QWidget):
             listing.setEnabled(False)
             controls_state()
 
+        def abandon_edit():
+            nonlocal editing
+            if editing is None:
+                return
+            index = editing
+            editing = None
+            listing.setEnabled(True)
+            add.setText("Add rule")
+            term.clear()
+            note.setText("Edit cancelled. Saved rules are unchanged.")
+            refresh(index)
+
         def append():
             nonlocal editing
             value = term.text().strip()
             key = field.currentData()
+            if account.currentData() not in self._mailboxes or key not in self._rule_fields:
+                note.setText("Choose a valid account and condition.")
+                return False
             if dest.currentIndex() < 0 or category.currentIndex() < 0 or not (dest.currentData() or category.currentData()):
                 note.setText("Choose a valid folder or category, or both.")
                 return False
@@ -4111,6 +4127,7 @@ class MailInboxView(QWidget):
         up.clicked.connect(lambda: move(-1))
         down.clicked.connect(lambda: move(1))
         edit.clicked.connect(begin_edit)
+        cancel_edit.clicked.connect(abandon_edit)
         remove.clicked.connect(discard)
         add.clicked.connect(append)
         save.clicked.connect(finish)
