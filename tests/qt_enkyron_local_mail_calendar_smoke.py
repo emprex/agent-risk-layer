@@ -2,6 +2,7 @@
 import os
 import unittest
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+from PySide6.QtCore import QDate
 from PySide6.QtWidgets import QApplication
 from desktop.enkyron_mail_workspace import MailInboxView
 from desktop.enkyron_calendar_view import MailCalendarView
@@ -27,7 +28,9 @@ class LocalMailCalendarSmoke(unittest.TestCase):
             view.set_owner_mailboxes(CARD)
             self.assertTrue(view.local_mode)
             self.assertTrue(view.folder_picker.isHidden())
-            self.assertEqual(view.splitter.count(),3)
+            self.assertEqual(view.splitter.count(),2)
+            self.assertEqual(view.reading_split.count(),2)
+            self.assertIs(view.splitter.widget(1), view.reading_split)
             self.assertEqual(view.mail_stack.currentIndex(),1)
             self.assertEqual(view.selected_folder,"inbox")
             self.assertEqual(view.folder_tree.topLevelItemCount(),6)
@@ -79,10 +82,11 @@ class LocalMailCalendarSmoke(unittest.TestCase):
             self.assertEqual(tasks[0]["title"],"Follow up Lukas")
             self.assertTrue(tasks[0]["due_at"].endswith(("+00:00","+01:00")))
             self.assertEqual(view.events_table.rowCount(),0)
+            view._set_date_without_switching_view(QDate(2026,11,11))
             view.show_data({"events":[{"id":THREAD,"title":"Planning",
                 "starts_at":"2026-11-11T10:00:00Z","location":"Online"}],
                 "tasks":[{"id":THREAD,"title":"Follow up Lukas",
-                    "due_at":"2026-11-13T17:00:00Z","completed_at":None}]})
+                    "due_at":"2026-11-11T17:00:00Z","completed_at":None}]})
             self.assertEqual(view.events_table.rowCount(),1)
             self.assertEqual(view.tasks_table.rowCount(),1)
         finally:
