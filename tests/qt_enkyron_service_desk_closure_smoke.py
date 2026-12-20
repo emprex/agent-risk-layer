@@ -322,6 +322,9 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
             "Keep this analysis after a conflict")
         self.assertIn("not saved", self.w.note_draft_notice.text())
         self.assertFalse(self.w.note_draft_available)
+        # Teardown is deliberately non-interactive. The application itself
+        # still guards a real operator against losing the unsaved text.
+        self.w.note_editor.clear()
 
     def test_cancel_and_missing_rationale_never_dispatch_status(self):
         with patch.object(QInputDialog,"getMultiLineText",return_value=("",False)):
