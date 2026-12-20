@@ -1117,9 +1117,7 @@ class EnkyronWindow(QMainWindow):
         self.ticket_notes_shortcut.setIconSize(QSize(18, 18))
         self.ticket_notes_shortcut.setToolTip("Open the ticket work notes workspace")
         self.ticket_notes_shortcut.setEnabled(False)
-        self.ticket_notes_shortcut.clicked.connect(
-            lambda: self.tabs.setCurrentIndex(2)
-        )
+        self.ticket_notes_shortcut.clicked.connect(self.open_work_note_editor)
         status_bar.addWidget(self.ticket_notes_shortcut)
         overview_l.addLayout(status_bar)
         # Contextual actions use the same outlined icon vocabulary as Mail.
@@ -1150,6 +1148,17 @@ class EnkyronWindow(QMainWindow):
         work_actions.addWidget(self.ticket_close_button)
         work_actions.addStretch()
         overview_l.addLayout(work_actions)
+        self.ticket_quick_step = QLabel(
+            "Next step: select a ticket to see the available workflow."
+        )
+        self.ticket_quick_step.setObjectName("enkyronTicketNextStep")
+        self.ticket_quick_step.setWordWrap(True)
+        self.ticket_quick_step.setStyleSheet(
+            "background:#eaf4f6; color:#235466; border:1px solid #c5dce5;"
+            "border-radius:6px; padding:10px 12px; font-weight:600;"
+        )
+        self.ticket_quick_step.setVisible(False)
+        overview_l.addWidget(self.ticket_quick_step)
         self.ticket_workflow_profile = "reviewed"
         self.ticket_closure_note_id = None
         self.ticket_allowed_statuses = []
@@ -1233,6 +1242,7 @@ class EnkyronWindow(QMainWindow):
         self.tabs.addTab(master, "Master Dossier")
 
         notes = QScrollArea()
+        self.ticket_notes_scroll = notes
         notes.setObjectName("ticketWorkNotesScroll")
         notes.setWidgetResizable(True)
         notes.setHorizontalScrollBarPolicy(
@@ -24216,14 +24226,48 @@ class EnkyronWindow(QMainWindow):
         self.triage_submit.clicked.connect(submit)
         dialog.open()
 
+    def open_work_note_editor(self):
+        """Focus the actual editor rather than the top of a long notes journal."""
+        if not self.current_id:
+            return
+        self.tabs.setCurrentIndex(2)
+        self.note_editor.setFocus()
+        QTimer.singleShot(
+            0, lambda: self.ticket_notes_scroll.ensureWidgetVisible(
+                self.note_editor, 16, 24
+            )
+        )
+
+    def update_ticket_workflow_guidance(self):
+        """Describe only server-authorised routine actions, never invent access."""
+        ticket = self.current_ticket or {}
+        routine = self.ticket_workflow_profile == "routine_internal"
+        self.ticket_quick_step.setVisible(routine)
+        self.ticket_escalate_button.setVisible(not routine)
+        if not routine:
+            return
+        if ticket.get("archived_at"):
+            step = "Archived · history preserved. Restore if you are the archiving operator."
+        elif ticket.get("status") == "new":
+            step = "Next: Start Work. ENKYRON assigns this routine ticket to you."
+        elif ticket.get("status") == "in_progress":
+            if self.ticket_close_button.isEnabled():
+                step = "Ready to close · saved Work Note available. Choose Close Ticket."
+            else:
+                step = "Next: record a Work Note, save it, then choose Close Ticket."
+        elif ticket.get("status") == "closed":
+            step = "Closed · no further work required. Archive in one action."
+        else:
+            step = "Routine request · follow the allowed status transitions."
+        self.ticket_quick_step.setText(step)
+
     def continue_ticket_work(self):
         """Start routine internal work, otherwise focus the active work notes."""
         ticket = self.current_ticket
         if not ticket or not self.current_id:
             return
         if ticket.get("status") == "in_progress":
-            self.tabs.setCurrentIndex(2)
-            self.note_editor.setFocus()
+            self.open_work_note_editor()
             return
         if (ticket.get("status") != "new"
                 or self.ticket_workflow_profile != "routine_internal"
@@ -24855,6 +24899,8 @@ class EnkyronWindow(QMainWindow):
         self.ticket_notes_shortcut.setEnabled(False)
         self.ticket_continue_button.setEnabled(False)
         self.ticket_close_button.setEnabled(False)
+        self.ticket_quick_step.setVisible(False)
+        self.ticket_escalate_button.setVisible(True)
         self.ticket_workflow_profile = "reviewed"
         self.ticket_closure_note_id = None
         self.ticket_allowed_statuses = []
@@ -25022,7 +25068,10 @@ class EnkyronWindow(QMainWindow):
             )
             in_progress = active and ticket["status"] == "in_progress"
             self.ticket_continue_button.setText(
-                "Start Work" if can_start else "Continue Investigation"
+                "Start Work" if can_start else
+                "Write Work Note" if self.ticket_workflow_profile == "routine_internal"
+                    and in_progress else
+                "Continue Investigation"
             )
             self.ticket_continue_button.setEnabled(can_start or in_progress)
             self.ticket_continue_button.setToolTip(
@@ -25037,7 +25086,8 @@ class EnkyronWindow(QMainWindow):
                 and bool(self.ticket_closure_note_id)
             )
             self.ticket_close_button.setText(
-                "Close Ticket" if can_close else "Close Investigation"
+                "Close Ticket" if self.ticket_workflow_profile == "routine_internal"
+                else "Close Investigation"
             )
             self.ticket_close_button.setEnabled(can_close)
             self.ticket_close_button.setToolTip(
@@ -25094,6 +25144,7 @@ class EnkyronWindow(QMainWindow):
             triage = data.get("triage") or {}
             review = triage.get("current") or {}
             self._apply_ticket_visual_context(ticket, review, linked_assessment)
+            self.update_ticket_workflow_guidance()
             self.ticket_triage_latest_id = review.get("id")
             self.ticket_triage_current = dict(review)
             if not triage.get("available"):
