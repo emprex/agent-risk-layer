@@ -25,6 +25,15 @@ export function noteInput(input) {
   return { ticketId, body: input.body.trim() };
 }
 
+// Native Work Notes must identify the actual OS operator, not a historical
+// assessment engineer or an untrusted author supplied through IPC.
+export function localWorkNoteOperator(name) {
+  if(typeof name!=='string' ||
+      !/^[A-Za-z0-9_.-]{1,120}$/.test(name))
+    throw new Error('Invalid local Work Note operator');
+  return name;
+}
+
 // A master document is historical evidence only, not an assessment verdict.
 export function verifiedMaster(record, projectId, assessmentId) {
   if (!record) throw new Error('Master dossier not found');
