@@ -530,6 +530,72 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.assertEqual(self.calls[-1][1], "pending review")
         self.assertEqual(len(self.calls), 1)
 
+    def test_compact_manual_ticket_intake_hides_optional_contact_until_needed(self):
+        self.w.open_new_ticket()
+        try:
+            self.assertTrue(self.w.new_ticket_dialog.isVisible())
+            self.assertEqual(self.w.intake_source.currentData(), "manual")
+            self.assertEqual(self.w.intake_client_label.text(),
+                             "Organisation / team *")
+            self.assertTrue(self.w.intake_contact_panel.isHidden())
+            self.assertLessEqual(self.w.intake_description.maximumHeight(), 165)
+            self.assertEqual(self.w.intake_contact_toggle.text(),
+                             "▸ Contact details (optional)")
+            self.w.intake_contact_toggle.click()
+            self.assertFalse(self.w.intake_contact_panel.isHidden())
+            self.w.intake_phone.setText("+44 20 7000 0000")
+            self.w.intake_contact_toggle.click()
+            self.assertEqual(self.w.intake_phone.text(), "+44 20 7000 0000")
+            self.w.intake_source.setCurrentIndex(
+                self.w.intake_source.findData("phone")
+            )
+            self.assertFalse(self.w.intake_contact_panel.isHidden())
+            self.assertEqual(self.w.intake_client_label.text(),
+                             "Organisation / client *")
+            self.w.intake_source.setCurrentIndex(
+                self.w.intake_source.findData("manual")
+            )
+            self.assertFalse(self.w.intake_contact_panel.isHidden(),
+                             "Existing contact data should stay accessible")
+            self.assertEqual(self.calls, [])
+        finally:
+            self.w.new_ticket_dialog.reject()
+
+    def test_new_ticket_resets_old_status_and_owner_filters_after_readback(self):
+        self.w.ticket_status_filter.setCurrentIndex(
+            self.w.ticket_status_filter.findData("closed")
+        )
+        self.w.my_tickets.setChecked(True)
+        self.calls.clear()
+        self.w.open_new_ticket()
+        self.w.intake_client.setText("Internal engineering")
+        self.w.intake_title.setText("Review operational checklist")
+        self.w.intake_description.setPlainText(
+            "Review the existing internal operational checklist"
+        )
+        self.w.create_ticket()
+        self.assertEqual(self.calls[-1][0], "create-ticket")
+        self.assertEqual(self.calls[-1][2]["source"], "manual")
+        self.assertEqual(self.calls[-1][2]["client_name"], "Internal engineering")
+        self.calls[-1][3]({
+            "id":TICKET,"ticket_number":"ARL-2026-000999",
+            "status":"new","source":"manual"
+        },None)
+        self.assertEqual(self.calls[-1][0], "ticket")
+        self.calls[-1][3]({
+            "ticket":{
+                "id":TICKET,"ticket_number":"ARL-2026-000999",
+                "title":"Review operational checklist",
+                "client_name":"Internal engineering",
+                "target_reference":"intake:manual","status":"new"
+            },
+            "events":[{"id":EVENT,"event_type":"created"}]
+        },None)
+        self.assertIsNone(self.w.ticket_status_filter.currentData())
+        self.assertFalse(self.w.my_tickets.isChecked())
+        self.assertEqual(self.calls[-1][0],"tickets")
+        self.assertEqual(self.w.pending_ticket_id,TICKET)
+
     def test_new_ticket_from_company_prefills_exact_identity_but_never_auto_links(self):
         company_id="33333333-4444-4555-8666-777777777777"
         self.w.crm_company_id=company_id
