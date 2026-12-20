@@ -171,6 +171,65 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         finally:
             self.w.ticket_triage_dialog.reject()
 
+    def test_routine_internal_start_uses_one_contextual_action(self):
+        self.w.current_ticket["status"] = "new"
+        self.w.current_ticket["assigned_to"] = None
+        self.w.ticket_workflow_profile = "routine_internal"
+        self.w.ticket_allowed_statuses = ["in_progress", "scoping"]
+        self.w.ticket_status.clear()
+        self.w.ticket_status.addItem("In Progress", "in_progress")
+        self.w.ticket_status.setEnabled(True)
+        self.w.ticket_continue_button.setEnabled(True)
+        self.w.continue_ticket_work()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][0], "ticket-status")
+        self.assertEqual(self.calls[0][2], {
+            "ticket_id": TICKET, "status": "in_progress",
+            "expected_status": "new", "confirmed": True
+        })
+
+    def test_routine_internal_close_reuses_note_without_new_rationale_dialog(self):
+        note_id = "44444444-5555-4666-8777-888888888888"
+        self.w.current_ticket["status"] = "in_progress"
+        self.w.ticket_workflow_profile = "routine_internal"
+        self.w.ticket_closure_note_id = note_id
+        self.w.ticket_allowed_statuses = ["closed", "pending_review"]
+        self.w.ticket_status.clear()
+        self.w.ticket_status.addItem("Closed", "closed")
+        self.w.ticket_status.setEnabled(True)
+        self.w.ticket_close_button.setEnabled(True)
+        with patch.object(QInputDialog, "getMultiLineText") as rationale, patch.object(
+                QMessageBox, "question",
+                return_value=QMessageBox.StandardButton.Yes) as confirm:
+            self.w.close_ticket_contextually()
+        rationale.assert_not_called()
+        self.assertEqual(confirm.call_count, 1)
+        self.assertEqual(self.calls[0][0], "ticket-status")
+        self.assertEqual(self.calls[0][2], {
+            "ticket_id": TICKET, "status": "closed",
+            "expected_status": "in_progress", "review_note": "",
+            "confirmed": True,
+        })
+        self.calls[0][3]({
+            "ticket_id": TICKET, "from": "in_progress", "status": "closed",
+            "event_id": EVENT, "closure_note_id": note_id
+        }, None)
+        self.assertEqual(self.calls[-1][0], "ticket")
+        with patch.object(self.w, "load_tickets"), patch.object(
+                self.w, "ticket_changed"):
+            self.calls[-1][3]({
+                "ticket": {
+                    "id": TICKET, "ticket_number": "ARL-2026-000999",
+                    "status": "closed"
+                },
+                "events": [{
+                    "id": EVENT, "event_type": "status_changed",
+                    "detail": "in_progress -> closed\\nWork note reference: " + note_id
+                }]
+            }, None)
+        self.assertIn("verified", self.w.status.text())
+        self.assertFalse(self.w.ticket_escalate_button.isEnabled())
+
     def test_cancel_and_missing_rationale_never_dispatch_status(self):
         with patch.object(QInputDialog,"getMultiLineText",return_value=("",False)):
             self.w.change_ticket_status()
