@@ -150,3 +150,71 @@ export async function readDeskDuplicateLink(pool,ticketId){
     throw error;
   }
 }
+
+/**
+ * Close ONLY a previously linked duplicate, after a separate human-reviewed
+ * resolution step. The primary remains open. Never bypass ordinary incident
+ * resolution or independently certify source evidence.
+ */
+export function validateDuplicateClosureRequest(input){
+  if(!input||typeof input!=='object'||Array.isArray(input)||
+     Object.keys(input).some(k=>![
+       'primary_ticket_id','duplicate_ticket_id','expected_duplicate_status',
+       'review_note','confirmed'
+     ].includes(k)))throw Error('Duplicate closure: invalid request');
+  const primaryId=requireTicketId(input.primary_ticket_id);
+  const duplicateId=requireTicketId(input.duplicate_ticket_id);
+  if(primaryId===duplicateId||input.expected_duplicate_status!=='resolved'||
+     input.confirmed!==true)throw Error('Duplicate closure: resolved status and human confirmation required');
+  return {primaryId,duplicateId,
+    reviewNote:text(input.review_note,30,500,'completion review')};
+}
+export async function closeDeskLinkedDuplicate(pool,input,actor,{uuid=randomUUID}={}){
+  const data=validateDuplicateClosureRequest(input);
+  if(typeof actor!=='string'||!USER.test(actor))
+    throw Error('Duplicate closure: invalid operator');
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const rows=(await client.query(
+      'SELECT id,status,assigned_to,archived_at FROM arl_workbench_tickets '+
+      'WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE',
+      [[data.primaryId,data.duplicateId].sort()]
+    )).rows;
+    if(rows.length!==2)throw Error('Duplicate closure: both tickets must exist');
+    const byId=new Map(rows.map(x=>[x.id,x]));
+    const primary=byId.get(data.primaryId),duplicate=byId.get(data.duplicateId);
+    if(!primary||!duplicate||primary.archived_at||primary.status==='closed')
+      throw Error('Duplicate closure: primary ticket must remain open');
+    if(duplicate.archived_at||duplicate.status!=='resolved')
+      throw Error('Duplicate closure: duplicate must be resolved and not archived');
+    if(duplicate.assigned_to!==actor)
+      throw Error('Duplicate closure: assign duplicate to current operator');
+    const links=(await client.query(
+      'SELECT id FROM enkyron_ticket_duplicate_links '+
+      'WHERE primary_ticket_id=$1 AND duplicate_ticket_id=$2',
+      [data.primaryId,data.duplicateId]
+    )).rows;
+    if(links.length!==1)throw Error('Duplicate closure: exact evidence link required');
+    const eventId=uuid();
+    await client.query(
+      "UPDATE arl_workbench_tickets SET status='closed',updated_at=NOW() WHERE id=$1",
+      [data.duplicateId]
+    );
+    await client.query(
+      'INSERT INTO arl_workbench_ticket_events '+
+      "(id,ticket_id,event_type,detail,actor) VALUES ($1,$2,'status_changed',$3,$4)",
+      [eventId,data.duplicateId,
+        'resolved -> closed\\nHuman duplicate closure review: '+data.reviewNote+
+        '\\nPrimary ticket: '+data.primaryId+'\\nEvidence link: '+links[0].id,
+        actor]
+    );
+    await client.query('COMMIT');
+    return {ticket_id:data.duplicateId,from:'resolved',status:'closed',
+      primary_ticket_id:data.primaryId,primary_status:primary.status,
+      evidence_link_id:links[0].id,event_id:eventId};
+  }catch(error){
+    await client.query('ROLLBACK').catch(()=>{});
+    throw error;
+  }finally{client.release();}
+}
