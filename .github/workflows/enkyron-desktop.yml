@@ -2229,9 +2229,13 @@ jobs:
               "local_operator": "ci-operator",
           }, None)
           assert window.current_status_label.text() == "Current: IN PROGRESS"
-          assert calls[-1][0] == "ticket-actions"
+          assert calls[-2][0] == "ticket-actions"
+          assert calls[-1][0] == "ticket-duplicate-links"
           assert not window.ticket_actions_button.isEnabled()
-          calls[-1][3]({"available": True, "items": []}, None)
+          calls[-2][3]({"available": True, "items": []}, None)
+          calls[-1][3]({"available": False, "items": [],
+                        "notice": "Migration 129 not installed."}, None)
+          assert not window.ticket_duplicate_link_button.isEnabled()
           assert window.ticket_actions_button.isEnabled()
           assert "No actions recorded" in window.ticket_actions_empty_notice.text()
           assert window.ticket_actions_view.isHidden()
