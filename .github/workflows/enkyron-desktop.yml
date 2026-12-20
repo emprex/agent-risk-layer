@@ -158,6 +158,7 @@ jobs:
           node --check scripts/enkyron-crm-retention-schema.mjs
           node --check scripts/enkyron-client-desk-schema.mjs
           node --check desktop/enkyron-soc-evidence-review.mjs
+          node --check scripts/enkyron-ticket-duplicates-schema.mjs
           node --check desktop/enkyron-ticket-duplicates.mjs
           node --test tests/enkyron-ticket-duplicates.test.js
           node --test tests/enkyron-soc-evidence-review.test.js
