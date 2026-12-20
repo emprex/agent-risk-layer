@@ -13,7 +13,57 @@ export const TICKET_TRANSITIONS = Object.freeze({
   resolved: ['closed', 'in_progress'],
   closed: ['in_progress']
 });
+// Direct workflow is deliberately limited to low-risk internal requests.
+// Historic sensitive classifications and any Git/assessment binding are sticky
+// exclusions: re-triaging a security ticket cannot bypass its review gates.
+const DIRECT_INTERNAL_TYPES = new Set(['internal_training','internal_administration']);
+const SENSITIVE_TYPES = new Set([
+  'assessment_request','security_incident','security_investigation',
+  'false_positive_investigation'
+]);
 const TICKET_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+
+export function ticketWorkflowProfile(ticket, requestTypes, note=null) {
+  const base=TICKET_TRANSITIONS[ticket.status] || [];
+  const direct= !ticket.archived_at &&
+    DIRECT_INTERNAL_TYPES.has(requestTypes[0]) &&
+    !requestTypes.some(kind=>SENSITIVE_TYPES.has(kind)) &&
+    ticket.target_kind!=='git' &&
+    !ticket.linked_project_id && !ticket.linked_assessment_id;
+  const allowed=[...base];
+  if(direct && ticket.status==='new') allowed.unshift('in_progress');
+  if(direct && ticket.status==='in_progress' && note?.id && ticket.assigned_to)
+    allowed.unshift('closed');
+  return {
+    profile: direct?'routine_internal':'reviewed',
+    allowed_statuses:ticket.archived_at?[]:allowed,
+    closure_note_id:direct && note?.id || null
+  };
+}
+
+export async function readTicketWorkflow(pool, ticket) {
+  let types=[];
+  try {
+    const rows=(await pool.query(
+      'SELECT request_type FROM enkyron_ticket_triage_reviews '+
+      'WHERE ticket_id=$1 ORDER BY recorded_at DESC,id DESC',
+      [ticket.id]
+    )).rows;
+    types=rows.map(row=>row.request_type);
+  } catch(error) {
+    if(error?.code!=='42P01')throw error;
+    return ticketWorkflowProfile(ticket,[]);
+  }
+  // Only routine, never-sensitive tickets need an additional work-note lookup.
+  if(!DIRECT_INTERNAL_TYPES.has(types[0]) || types.some(x=>SENSITIVE_TYPES.has(x)))
+    return ticketWorkflowProfile(ticket,types);
+  const note=(await pool.query(
+    "SELECT id,body FROM arl_workbench_notes WHERE ticket_id=$1 "+
+    "AND source_type='manual' ORDER BY created_at DESC,id DESC LIMIT 1",
+    [ticket.id]
+  )).rows[0]||null;
+  return {...ticketWorkflowProfile(ticket,types,note),latest_note:note};
+}
 
 function field(value, name, max, required=false) {
   if (typeof value !== 'string' || value.length > max || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)) {
@@ -68,6 +118,15 @@ export function validateStatusChange(data) {
   // the transaction independently blocks unreviewed closed -> in_progress.
   const proposedReopen=data.status==='in_progress' &&
     data.expected_status==='closed';
+  const directStart=data.status==='in_progress' &&
+    data.expected_status==='new';
+  const directClose=data.status==='closed' &&
+    data.expected_status==='in_progress';
+  if(directStart) {
+    if(data.confirmed!==true)throw new Error('Starting internal work requires operator confirmation');
+    return {ticketId:data.ticket_id,status:data.status,
+      expectedStatus:'new',directStart:true};
+  }
   if (!REVIEWED_COMPLETION.has(data.status) && !proposedReopen) {
     return {ticketId:data.ticket_id, status:data.status};
   }
@@ -76,15 +135,16 @@ export function validateStatusChange(data) {
   if (data.confirmed !== true
       || typeof data.expected_status !== 'string'
       || !Object.hasOwn(TICKET_TRANSITIONS, data.expected_status)
-      || !TICKET_TRANSITIONS[data.expected_status].includes(data.status)) {
+      || (!directClose &&
+        !TICKET_TRANSITIONS[data.expected_status].includes(data.status))) {
     throw new Error('Reviewed ticket resolution/closure requires expected status and confirmation');
   }
-  const reviewNote=field(data.review_note,'completion rationale',500,true);
-  if (reviewNote.length<30) {
+  const reviewNote=field(data.review_note??'','completion rationale',500,!directClose);
+  if(!directClose && reviewNote.length<30) {
     throw new Error('Ticket completion rationale must contain at least 30 characters');
   }
-  return {ticketId:data.ticket_id, status:data.status,
-    expectedStatus:data.expected_status, reviewNote};
+  return {ticketId:data.ticket_id,status:data.status,
+    expectedStatus:data.expected_status,reviewNote,directClose};
 }
 
 // Read-only, bounded Service Desk queue; a local assignment filter is an
@@ -204,26 +264,37 @@ export async function createDeskTicket(pool, data, actor, options={}) {
 }
 
 export async function updateDeskTicketStatus(pool, data, actor=null, options={}) {
-  const {ticketId,status,expectedStatus,reviewNote}=validateStatusChange(data);
+  const {ticketId,status,expectedStatus,reviewNote,directClose,directStart}=validateStatusChange(data);
   const completion=REVIEWED_COMPLETION.has(status);
   const proposedReopen=status==='in_progress' && expectedStatus==='closed';
-  const principal=(completion || proposedReopen)?
+  const principal=(completion || proposedReopen || directStart)?
     field(actor,'local operator',120,true):null;
-  if ((completion || proposedReopen) &&
+  if ((completion || proposedReopen || directStart) &&
       !/^[A-Za-z0-9_.-]{1,120}$/.test(principal)) {
     throw new Error('Invalid local ticket operator');
   }
   return transaction(pool, async client => {
     const current = (await client.query(
-      'SELECT status,assessor_name,assigned_to,archived_at FROM arl_workbench_tickets WHERE id=$1 FOR UPDATE',
+      'SELECT id,status,assessor_name,assigned_to,archived_at,target_kind,'+
+      'linked_project_id,linked_assessment_id FROM arl_workbench_tickets '+
+      'WHERE id=$1 FOR UPDATE',
       [ticketId]
     )).rows[0];
     if (!current) throw new Error('Ticket not found');
     if (current.archived_at) throw new Error('Archived ticket is read-only');
-    if (!Object.hasOwn(TICKET_TRANSITIONS,current.status) ||
-        !TICKET_TRANSITIONS[current.status].includes(status)) {
-      throw new Error('Status transition not allowed');
+    const workflow=await readTicketWorkflow(client,current);
+    if (!workflow.allowed_statuses.includes(status)) {
+      throw new Error('Status transition not allowed for this ticket type and history');
     }
+    if((directStart || directClose) && workflow.profile!=='routine_internal') {
+      throw new Error('Direct workflow unavailable for this ticket type');
+    }
+    if(directStart && expectedStatus!==current.status)
+      throw new Error('Ticket changed; refresh before starting work');
+    if(directStart && current.assigned_to && current.assigned_to!==principal)
+      throw new Error('Ticket assigned to another operator');
+    if(directClose && !workflow.closure_note_id)
+      throw new Error('Save a manual Work Note before closing this internal ticket');
     const reopening=current.status==='closed' && status==='in_progress';
     if (reopening && (!proposedReopen || data.confirmed!==true || !reviewNote)) {
       throw new Error('Reviewed ticket reopening requires expected closed status and human confirmation');
@@ -236,9 +307,25 @@ export async function updateDeskTicketStatus(pool, data, actor=null, options={})
     if (reviewed && current.assigned_to!==operator) {
       throw new Error('Assign this ticket to your local operator before completion');
     }
-    const eventId=(options.uuid||randomUUID)();
+    const uuid=options.uuid||randomUUID;
+    if(directStart && !current.assigned_to) {
+      await client.query(
+        'UPDATE arl_workbench_tickets SET assigned_to=$1 WHERE id=$2',
+        [principal,ticketId]
+      );
+      await client.query(
+        'INSERT INTO arl_workbench_ticket_events '+
+        "(id,ticket_id,event_type,detail,actor) VALUES ($1,$2,'assigned',$3,$4)",
+        [uuid(),ticketId,'Self-assigned for routine internal work',principal]
+      );
+    }
+    const eventId=uuid();
+    const closureSummary=directClose
+      ? (reviewNote || 'Completed as documented in saved Work Note')
+      : reviewNote;
     const detail=current.status+' -> '+status+
-      (reviewed?'\\nHuman '+(reopening?'reopen':'completion')+' review: '+reviewNote:'');
+      (reviewed?'\\nHuman '+(reopening?'reopen':'completion')+' review: '+closureSummary:'')+
+      (directClose?'\\nWork note reference: '+workflow.closure_note_id:'');
     await client.query(
       'UPDATE arl_workbench_tickets SET status=$1,updated_at=NOW() WHERE id=$2',
       [status,ticketId]
@@ -246,10 +333,11 @@ export async function updateDeskTicketStatus(pool, data, actor=null, options={})
     await client.query(
       'INSERT INTO arl_workbench_ticket_events ' +
       "(id,ticket_id,event_type,detail,actor) VALUES ($1,$2,'status_changed',$3,$4)",
-      [eventId,ticketId,detail,reviewed?operator:current.assessor_name]
+      [eventId,ticketId,detail,(reviewed || directStart)?principal:current.assessor_name]
     );
     return {ticket_id:ticketId, from:current.status, status,
-      ...(reviewed?{event_id:eventId}: {})};
+      ...((reviewed || directStart)?{event_id:eventId}: {}),
+      ...(directClose?{closure_note_id:workflow.closure_note_id}: {})};
   });
 }
 
