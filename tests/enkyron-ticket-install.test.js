@@ -59,7 +59,11 @@ test('ENK-TICKET installer cannot run without one explicit operator confirmation
   assert.match(body,/INSTALL ENK-TICKET 126-128/g);
   assert.match(body,/pg_virtualenv/);
   assert.match(body,/REHEARSAL_PORT=55477/);
-  assert.match(body,/data_dir\?\.includes\('pg_virtualenv'\)/);
+  assert.match(body,/PG_CLUSTER_CONF_ROOT/);
+  assert.match(body,/PGVERSION!=='17'/);
+  assert.match(body,/\.by_pg_virtualenv/);
+  assert.match(body,/fs\.realpathSync\(state\.data_dir\)!==expectedData/);
+  assert.doesNotMatch(body,/process\.env\.PGCLUSTER\|\|/);
   assert.match(body,/pg_restore/);
   assert.match(body,/--single-transaction/);
   assert.match(body,/await rehearseBackup\(backup\)/);
