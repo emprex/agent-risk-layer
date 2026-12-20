@@ -1256,6 +1256,22 @@ class EnkyronWindow(QMainWindow):
             self.note_character_count, alignment=Qt.AlignmentFlag.AlignRight
         )
         self.note_editor.textChanged.connect(self.update_note_character_count)
+        self.note_draft_timer = QTimer(self)
+        self.note_draft_timer.setSingleShot(True)
+        self.note_draft_timer.setInterval(1700)
+        self.note_draft_timer.timeout.connect(self.persist_work_note_draft)
+        self.note_draft_available = False
+        self.note_draft_migration_missing = False
+        self.note_draft_revision = None
+        self.note_draft_saved_text = ""
+        self.note_draft_dirty = False
+        self.note_draft_inflight = False
+        self.note_draft_suppress = False
+        self.note_editor.textChanged.connect(self.schedule_work_note_autosave)
+        self.note_draft_notice = QLabel("Draft: select a ticket")
+        self.note_draft_notice.setObjectName("subtle")
+        self.note_draft_notice.setWordWrap(True)
+        notes_l.addWidget(self.note_draft_notice)
         self.note_save_shortcut = QShortcut(
             QKeySequence("Ctrl+Return"), self.note_editor
         )
@@ -7440,6 +7456,9 @@ class EnkyronWindow(QMainWindow):
             self.bridge.call("crm-mail-draft", draft_id, callback=received)
 
     def closeEvent(self, event):
+        if not self.may_leave_work_note():
+            event.ignore()
+            return
         # M02: protect an unsent inline reply before closing any workspace.
         # A refused close must leave all windows and the reply intact.
         if (hasattr(self, "mail_inbox")
@@ -8237,6 +8256,8 @@ class EnkyronWindow(QMainWindow):
         self.load_followups()
 
     def show_ticket_index(self):
+        if not self.may_leave_work_note():
+            return
         # Reset the selection so clicking the same record opens it again.
         # An in-flight ticket callback must not reopen a record after Back.
         self.ticket_views.setCurrentIndex(0)
@@ -24709,6 +24730,26 @@ class EnkyronWindow(QMainWindow):
         if not item:
             return
         ticket_id = item.data(Qt.ItemDataRole.UserRole)
+        if ticket_id != self.current_id and not self.may_leave_work_note():
+            # Keep the old selection until its draft has been safely written.
+            self.ticket_list.blockSignals(True)
+            if _previous is not None:
+                self.ticket_list.setCurrentItem(_previous)
+            else:
+                self.ticket_list.setCurrentRow(-1)
+            self.ticket_list.blockSignals(False)
+            return
+        self.note_draft_timer.stop()
+        self.note_draft_available = False
+        self.note_draft_migration_missing = False
+        self.note_draft_revision = None
+        self.note_draft_saved_text = ""
+        self.note_draft_dirty = False
+        self.note_draft_inflight = False
+        self.note_draft_suppress = True
+        self.note_editor.clear()
+        self.note_draft_suppress = False
+        self.note_draft_notice.setText("Draft: loading…")
         # A detached panel must not remain visible with another client's data.
         if (ticket_id != self.current_id and
                 self.batch_review_detached_window is not None):
@@ -24843,6 +24884,7 @@ class EnkyronWindow(QMainWindow):
                 )
             )
             self._display_ticket_notes(data.get("notes", []))
+            self.restore_work_note_draft(data.get("note_draft"), ticket)
             self.events_view.setPlainText(
                 "\n".join("{}  |  {}  |  {}  |  {}".format(
                     display_date(e["created_at"]), e["event_type"], e["actor"], e["detail"]
