@@ -1293,6 +1293,7 @@ class EnkyronWindow(QMainWindow):
         self.note_template.addItem("Choose a template… (optional)", None)
         self.note_template.addItem("Training report", "training")
         self.note_template.addItem("Investigation findings", "investigation")
+        self.note_template.addItem("Security evidence review", "security_evidence")
         self.note_template.addItem("Next action", "next_action")
         self.note_template.addItem("General work update", "update")
         self.note_template.currentIndexChanged.connect(self.insert_work_note_template)
@@ -26914,6 +26915,17 @@ class EnkyronWindow(QMainWindow):
                 "Technical findings:\n"
                 "Analyst conclusion:\n"
                 "Next actions:"
+            ),
+            "security_evidence": (
+                "Source system / source event ID:\n"
+                "Target asset and environment:\n"
+                "Observed time / timezone:\n"
+                "Approved scope (if applicable):\n"
+                "Requested action vs observed execution:\n"
+                "Acknowledgement / verification evidence:\n"
+                "Evidence gaps and uncertainty:\n"
+                "Decision / authorised responder:\n"
+                "Next verification action:"
             ),
             "next_action": (
                 "Action taken:\n"
