@@ -5,7 +5,8 @@ import {
   updateDeskTicketStatus, TICKET_TRANSITIONS, listDeskTickets,
   validateDeskQueueFilter,
   validateAssignment, assignDeskTicket, validateArchive, archiveDeskTicket,
-  validateRestore, restoreDeskTicket, ticketWorkflowProfile, readTicketWorkflow
+  validateRestore, restoreDeskTicket, ticketWorkflowProfile, readTicketWorkflow,
+  reviewDeskDuplicateEvidence
 } from '../desktop/enkyron-ticket-intake.mjs';
 
 const ticketId = '1111111a-2222-4333-8444-555555555555';
@@ -537,4 +538,37 @@ test('queue explicitly reports absent optional triage/action history schema with
   assert.equal(result.items[0].priority,null);
   assert.equal(result.items[0].next_due_on,null);
   await assert.rejects(()=>listDeskTickets(pool,'',''),/local operator is required/);
+});
+
+test('SOC duplicate preview requires matching verified event owner and scope, never closes',()=>{
+  const sample={
+    primary:{id:ticketId,source_event_id:'E7',verified_owner_id:'asset-owner-7',
+      scope_digest:'a'.repeat(64),status:'in_progress',archived:false},
+    duplicate:{id:'2222222a-2222-4333-8444-555555555555',source_event_id:'E7',
+      verified_owner_id:'asset-owner-7',scope_digest:'a'.repeat(64),
+      status:'new',archived:false}
+  };
+  const good=reviewDeskDuplicateEvidence(sample);
+  assert.equal(good.eligible_for_human_review,true);
+  assert.equal(good.action,'REVIEW_ONLY');
+  assert.match(good.warning,/primary ticket must remain open/);
+  for(const [field, value] of [
+    ['source_event_id','E8'],['verified_owner_id','different-owner'],
+    ['scope_digest','b'.repeat(64)],['status','closed'],['archived',true]
+  ]){
+    const changed={...sample,duplicate:{...sample.duplicate,[field]:value}};
+    assert.equal(reviewDeskDuplicateEvidence(changed).eligible_for_human_review,false,field);
+  }
+  assert.equal(reviewDeskDuplicateEvidence({
+    ...sample,primary:{...sample.primary,status:'closed'}
+  }).eligible_for_human_review,false);
+  assert.throws(()=>reviewDeskDuplicateEvidence({
+    ...sample,duplicate:{...sample.duplicate,id:ticketId}
+  }),/cannot duplicate itself/);
+  assert.throws(()=>reviewDeskDuplicateEvidence({
+    ...sample,duplicate:{...sample.duplicate,scope_digest:'unverified'}
+  }),/Invalid duplicate ticket evidence/);
+  assert.throws(()=>reviewDeskDuplicateEvidence({
+    ...sample,duplicate:{...sample.duplicate,source_event_id:'E7\nUNTRUSTED'}
+  }),/Invalid duplicate ticket evidence/);
 });
