@@ -8,7 +8,7 @@ import {ticketFiles} from './enkyron-ticket-files.mjs';
 import {listMailDocumentCandidates} from './enkyron-mail-document-candidates.mjs';
 import {linkAttachmentToDossier as saveMailDossier, validateDossierLink as validateMailDossier} from './enkyron-mail-document-dossier-links.mjs';
 import { resolveEnkyronDatabase, requireEnkyronUatCommand, requireEnkyronUatPayload, requireEnkyronUxPreviewCommand, verifyEnkyronUatDatabase } from './enkyron-uat-database.mjs';
-import { boundedSearch, noteInput, requireTicketId, verifiedMaster } from './enkyron-contract.mjs';
+import { boundedSearch, noteInput, requireTicketId, verifiedMaster, localWorkNoteOperator } from './enkyron-contract.mjs';
 import {archivedAssessmentReport} from './enkyron-final-report-reader.mjs';
 import { readEvidenceRegister, validatedEvidenceRequest } from './enkyron-evidence-register.mjs';
 import {readT05Queue,readT05Qualification,previewT05Qualification,recordT05Qualification,recordT05SharedScope,validateT05SharedScopeRecord,validateT05Identity,validateT05Review} from './enkyron-t05-qualification.mjs';
@@ -257,11 +257,12 @@ async function masterDetails(pool, ticketId) {
 
 async function saveNote(pool, payload) {
   const { ticketId, body } = noteInput(payload);
+  const operator = localWorkNoteOperator(os.userInfo().username);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const ticket = (await client.query(
-      'SELECT assessor_name,status,archived_at FROM arl_workbench_tickets WHERE id=$1 FOR UPDATE',
+      'SELECT status,archived_at FROM arl_workbench_tickets WHERE id=$1 FOR UPDATE',
       [ticketId]
     )).rows[0];
     if (!ticket) throw new Error('Ticket not found');
@@ -272,13 +273,13 @@ async function saveNote(pool, payload) {
       `INSERT INTO arl_workbench_notes
        (id,ticket_id,body,source_type,entered_by)
        VALUES($1,$2,$3,'manual',$4)`,
-      [id, ticketId, body, ticket.assessor_name]
+      [id, ticketId, body, operator]
     );
     await client.query(
       `INSERT INTO arl_workbench_ticket_events
        (id,ticket_id,event_type,detail,actor)
        VALUES($1,$2,'note_added','Manual work note',$3)`,
-      [crypto.randomUUID(), ticketId, ticket.assessor_name]
+      [crypto.randomUUID(), ticketId, operator]
     );
     await client.query('UPDATE arl_workbench_tickets SET updated_at=NOW() WHERE id=$1', [ticketId]);
     await client.query('COMMIT');
