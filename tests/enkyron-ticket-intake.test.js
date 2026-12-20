@@ -4,7 +4,7 @@ import {
   validateIntake, validateStatusChange, createDeskTicket,
   updateDeskTicketStatus, TICKET_TRANSITIONS, listDeskTickets,
   validateAssignment, assignDeskTicket, validateArchive, archiveDeskTicket,
-  ticketWorkflowProfile, readTicketWorkflow
+  validateRestore, restoreDeskTicket, ticketWorkflowProfile, readTicketWorkflow
 } from '../desktop/enkyron-ticket-intake.mjs';
 
 const ticketId = '1111111a-2222-4333-8444-555555555555';
@@ -14,8 +14,8 @@ const call = {
   title:'Request a consultation', request_text:'Customer called to discuss a security review.'
 };
 function fakePool({
-  previous='new',sequence='42',assignee=null,archivedAt=null,types=[],
-  note=null,targetKind='other',linkedProject=null,linkedAssessment=null
+  previous='new',sequence='42',assignee=null,archivedAt=null,archivedBy=null,
+  types=[],note=null,targetKind='other',linkedProject=null,linkedAssessment=null
 }={}) {
   const calls=[];
   const db={
@@ -25,7 +25,8 @@ function fakePool({
       if (sql.includes('FOR UPDATE')) return {
         rows:previous===null?[]:[{
           id:ticketId,status:previous,assessor_name:'localoperator',
-          assigned_to:assignee,archived_at:archivedAt,target_kind:targetKind,
+          assigned_to:assignee,archived_at:archivedAt,archived_by:archivedBy,
+          target_kind:targetKind,
           linked_project_id:linkedProject,linked_assessment_id:linkedAssessment
         }]
       };
@@ -368,6 +369,63 @@ test('archiving requires CLOSED ticket, reason and operator confirmation in UI',
   assert.equal(ops[4],'COMMIT');
   assert.doesNotMatch(ops.join(' '),/\bDELETE FROM\b|DROP TABLE/);
   assert.throws(()=>validateArchive({...good,reason:'short'}));
+});
+
+
+test('ENK-TICKET-09 closes the administrative loop: archive in one action',async()=>{
+  const validated=validateArchive({ticket_id:ticketId});
+  assert.deepEqual(validated,{ticketId,reason:''});
+  const db=fakePool({previous:'closed'});
+  const result=await archiveDeskTicket(db,{ticket_id:ticketId},'localoperator',{
+    uuid:()=> '00000000-0000-4000-8000-000000000070'
+  });
+  assert.equal(result.archive_reason,'Archived after recorded ticket closure');
+  assert.equal(result.archived,true);
+  assert.equal(db.calls[2].params[1],result.archive_reason);
+  assert.equal(db.calls[3].params[2],'Archive reason: '+result.archive_reason);
+  assert.equal(db.calls.at(-2).sql,'COMMIT');
+  assert.ok(!db.calls.some(x=>/\\bDELETE\\b|\\bDROP\\b/i.test(x.sql)));
+  assert.throws(()=>validateArchive({ticket_id:ticketId,reason:'short'}),
+    /at least 10/);
+  assert.throws(()=>validateArchive({ticket_id:ticketId,unexpected:'skip'}),
+    /Invalid ticket archive/);
+});
+
+test('ENK-TICKET-09 same operator restores archived ticket with immutable event',async()=>{
+  const db=fakePool({
+    previous:'closed',archivedAt:'2026-11-05T12:00:00Z',
+    archivedBy:'localoperator'
+  });
+  const eventId='00000000-0000-4000-8000-000000000071';
+  const result=await restoreDeskTicket(db,{ticket_id:ticketId},
+    'localoperator',{uuid:()=>eventId});
+  assert.deepEqual(result,{ticket_id:ticketId,restored:true,status:'closed'});
+  assert.match(db.calls[2].sql,/SET archived_at=NULL,archived_by=NULL/);
+  assert.match(db.calls[3].sql,/restored/);
+  assert.deepEqual(db.calls[3].params,
+    [eventId,ticketId,'Restored closed ticket from archive','localoperator']);
+  assert.ok(!db.calls.some(x=>/\\bDELETE\\b|\\bDROP\\b/i.test(x.sql)));
+  assert.equal(db.calls.at(-2).sql,'COMMIT');
+});
+
+test('ENK-TICKET-09 restore rejects wrong actor, active and open archived tickets',async()=>{
+  const invalid=[
+    {sample:{previous:'closed',archivedAt:'date',archivedBy:'anotheroperator'},
+      error:/Only the local operator/},
+    {sample:{previous:'closed',archivedAt:null,archivedBy:null},
+      error:/not archived/},
+    {sample:{previous:'in_progress',archivedAt:'date',archivedBy:'localoperator'},
+      error:/Only a closed archived ticket/},
+    {sample:{previous:null},error:/Ticket not found/}
+  ];
+  for(const {sample,error} of invalid){
+    const db=fakePool(sample);
+    await assert.rejects(
+      ()=>restoreDeskTicket(db,{ticket_id:ticketId},'localoperator'),error);
+    assert.ok(!db.calls.some(x=>/^UPDATE |^INSERT /.test(x.sql)));
+    assert.equal(db.calls.at(-2).sql,'ROLLBACK');
+  }
+  assert.throws(()=>validateRestore({ticket_id:ticketId,actor:'forged'}));
 });
 
 test('open/already archived tickets cannot be archived or modified',async()=>{
