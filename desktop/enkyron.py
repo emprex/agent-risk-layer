@@ -1180,8 +1180,10 @@ class EnkyronWindow(QMainWindow):
         assignment.addStretch()
         overview_l.addLayout(assignment)
         self.ticket_escalation_notice = QLabel(
-            "Assignment is limited to the local operator. L1–L5 escalation "
-            "is unavailable: multi-user role enforcement is not deployed."
+            "Assignment is limited to the local operator. An assigned ticket "
+            "or automated event is NOT a human handover acknowledgement. "
+            "L1–L5 escalation and receiving-analyst acceptance are unavailable "
+            "until authenticated multi-user roles are deployed."
         )
         self.ticket_escalation_notice.setObjectName("subtle")
         self.ticket_escalation_notice.setWordWrap(True)
