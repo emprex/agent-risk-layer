@@ -112,6 +112,55 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
                 self.app.processEvents()
         self.assertNotIn("SYNTHETIC UAT-04", self.w.windowTitle())
 
+    def test_ticket_visual_design_uses_mail_outline_icons_and_context(self):
+        self.assertFalse(self.w.archive_button.icon().isNull())
+        self.assertFalse(self.w.ticket_notes_shortcut.icon().isNull())
+        internal = {"status": "in_progress", "target_kind": "other"}
+        review = {"request_type": "internal_training", "priority": "low"}
+        self.w._apply_ticket_visual_context(internal, review, False)
+        self.assertTrue(self.w.assessment_link_button.isHidden())
+        self.assertTrue(self.w.assessment_heading.isHidden())
+        self.assertTrue(self.w.assessment_guide.isHidden())
+        self.assertTrue(self.w.ticket_escalation_notice.isHidden())
+        self.assertEqual(self.w.ticket_priority_badge.text(), "Priority: Low")
+        self.assertTrue(self.w.ticket_notes_shortcut.isEnabled())
+        self.w.ticket_notes_shortcut.click()
+        self.assertEqual(self.w.tabs.currentIndex(), 2)
+        assessment = {"status": "in_progress", "target_kind": "git"}
+        self.w._apply_ticket_visual_context(
+            assessment, {"request_type": "assessment_request", "priority": "high"},
+            True,
+        )
+        self.assertFalse(self.w.assessment_heading.isHidden())
+        self.assertFalse(self.w.assessment_link_button.isHidden())
+        self.assertFalse(self.w.assessment_guide.isHidden())
+        self.assertEqual(self.w.ticket_priority_badge.text(), "Priority: High")
+        self.assertNotIn("background:#e7eef4", self.w.ticket_priority_badge.styleSheet())
+        self.assertEqual(self.calls, [])
+
+    def test_routine_triage_defaults_are_editable_and_reason_has_live_counter(self):
+        self.w.ticket_triage_button.setEnabled(True)
+        self.w.ticket_triage_current = {}
+        self.w.open_ticket_triage()
+        try:
+            self.assertIsNotNone(self.w.ticket_triage_dialog)
+            internal = self.w.triage_type.findData("internal_training")
+            self.assertGreater(internal, 0)
+            self.w.triage_type.setCurrentIndex(internal)
+            self.assertEqual(self.w.triage_impact.currentData(), "low")
+            self.assertEqual(self.w.triage_urgency.currentData(), "low")
+            self.assertEqual(self.w.triage_priority.currentData(), "normal")
+            self.w.triage_priority.setCurrentIndex(
+                self.w.triage_priority.findData("high"))
+            self.w.triage_type.setCurrentIndex(
+                self.w.triage_type.findData("internal_project"))
+            self.assertEqual(self.w.triage_priority.currentData(), "high")
+            self.w.triage_note.setPlainText("example note")
+            self.assertEqual(self.w.triage_character_count.text(), "12 / 2000 characters")
+            self.assertEqual(self.calls, [])
+        finally:
+            self.w.ticket_triage_dialog.reject()
+
     def test_cancel_and_missing_rationale_never_dispatch_status(self):
         with patch.object(QInputDialog,"getMultiLineText",return_value=("",False)):
             self.w.change_ticket_status()
