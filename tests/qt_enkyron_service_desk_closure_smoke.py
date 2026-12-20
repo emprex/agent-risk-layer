@@ -183,6 +183,25 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.assertFalse(self.w.ticket_escalate_button.isHidden())
         self.assertEqual(self.calls, [])
 
+    def test_ticket_history_shows_profile_and_retains_original_actor(self):
+        self.w.operator_profile_state = {
+            "local_operator": "emprex",
+            "current": {"display_name": "Test Analyst"},
+        }
+        self.assertEqual(
+            self.w.ticket_history_actor_display("emprex"),
+            "Test Analyst [emprex]",
+        )
+        self.assertEqual(
+            self.w.ticket_history_actor_display("other-operator"),
+            "other-operator",
+        )
+        self.assertEqual(
+            self.w.ticket_history_actor_display(None),
+            "Unknown operator",
+        )
+        self.assertEqual(self.calls, [])
+
     def test_work_note_shortcut_targets_editor_not_old_journal(self):
         self.w.ticket_notes_shortcut.setEnabled(True)
         self.w.ticket_notes_shortcut.click()
