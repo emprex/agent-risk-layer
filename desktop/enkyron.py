@@ -24036,9 +24036,10 @@ class EnkyronWindow(QMainWindow):
         dialog.setMinimumWidth(640)
         layout = QVBoxLayout(dialog)
         notice = QLabel(
-            "The current ticket is the potential DUPLICATE. Choose the PRIMARY "
-            "ticket from the visible queue. Independently compare event, verified "
-            "owner and scope in both source records. This does not close a ticket.")
+            "Link this duplicate to an existing primary ticket. Review both "
+            "training records first. Enter the shared event, owner and scope "
+            "once, then retain two distinct evidence references. "
+            "This is operator-attested evidence; no ticket closes automatically.")
         notice.setWordWrap(True)
         layout.addWidget(notice)
         form = QFormLayout()
@@ -24050,31 +24051,26 @@ class EnkyronWindow(QMainWindow):
             if candidate and candidate != ticket_id:
                 primary.addItem(item.text().split("\n", 1)[0][:150], candidate)
         form.addRow("Primary ticket", primary)
-        evidence_fields = {}
-        for key, label in (
-            ("source_event_id", "Source event ID"),
-            ("verified_owner_id", "Verified owner ID"),
-            ("scope_digest", "SHA-256 scope digest"),
-            ("source_reference", "Immutable source reference")
+        # Simple human review: avoid asking the operator to type shared data twice.
+        shared_fields = {}
+        for key, label, limit in (
+            ("source_event_id", "Shared event ID", 120),
+            ("verified_owner_id", "Shared owner ID", 120),
+            ("scope", "Shared scope description", 240),
+            ("primary_reference", "Primary evidence reference", 500),
+            ("duplicate_reference", "Duplicate evidence reference", 500),
         ):
-            p = QLineEdit()
-            d = QLineEdit()
-            if key == "scope_digest":
-                p.setMaxLength(64)
-                d.setMaxLength(64)
-            else:
-                p.setMaxLength(500 if key == "source_reference" else 120)
-                d.setMaxLength(500 if key == "source_reference" else 120)
-            form.addRow("Primary · " + label, p)
-            form.addRow("Duplicate · " + label, d)
-            evidence_fields[key] = (p, d)
+            edit = QLineEdit()
+            edit.setMaxLength(limit)
+            form.addRow(label, edit)
+            shared_fields[key] = edit
         layout.addLayout(form)
         rationale = QPlainTextEdit()
-        rationale.setPlaceholderText("Human comparison rationale (30–1000 characters)")
+        rationale.setPlaceholderText("Why both training records represent the same event (30–1000 characters)")
         rationale.setMaximumHeight(90)
         layout.addWidget(rationale)
         confirmed = QCheckBox(
-            "I independently checked both evidence sources and understand this is not automatic verification.")
+            "I reviewed both tickets and confirm that the shared evidence is an operator attestation.")
         layout.addWidget(confirmed)
         save = QPushButton("Record duplicate link")
         save.setObjectName("primary")
@@ -24087,15 +24083,28 @@ class EnkyronWindow(QMainWindow):
             if ticket_id != self.current_id or not dialog.isVisible():
                 return
             primary_id = primary.currentData()
-            a = {k: pair[0].text().strip() for k, pair in evidence_fields.items()}
-            b = {k: pair[1].text().strip() for k, pair in evidence_fields.items()}
+            fields = {k: edit.text().strip()
+                      for k, edit in shared_fields.items()}
             note = rationale.toPlainText().strip()
             if (not primary_id or not confirmed.isChecked() or
                     not 30 <= len(note) <= 1000 or
-                    any(not a[k] or not b[k] for k in a)):
+                    any(not value for value in fields.values()) or
+                    fields["primary_reference"] == fields["duplicate_reference"]):
                 QMessageBox.warning(dialog, "Evidence incomplete",
-                                    "Select a primary, fill both sources, add rationale and confirm.")
+                                    "Select a primary, enter shared evidence, two distinct "
+                                    "references, your rationale and confirm the review.")
                 return
+            # The digest expresses the operator's shared scope description,
+            # not an independently verified security assertion.
+            import hashlib
+            digest = hashlib.sha256(fields["scope"].encode("utf-8")).hexdigest()
+            evidence = {
+                "source_event_id": fields["source_event_id"],
+                "verified_owner_id": fields["verified_owner_id"],
+                "scope_digest": digest,
+            }
+            a = {**evidence, "source_reference": fields["primary_reference"]}
+            b = {**evidence, "source_reference": fields["duplicate_reference"]}
             if QMessageBox.question(
                 dialog, "Confirm duplicate relationship",
                 "Record a documentary link only? Neither ticket will be closed.",
