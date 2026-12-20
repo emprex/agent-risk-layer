@@ -34,8 +34,8 @@ test('ENK-TICKET install rejects missing provenance, unrelated work, checksum dr
       {...x,checksum:'f'.repeat(64)}:x),b,c,f],
     ([a,b,c,f])=>[a,[...b,{version:'129_other.sql',checksum:'a'.repeat(64)}],c,f],
     ([a,b,c,f])=>[[...a,{version:names[0],checksum:files[0].sha256}],b,c,f],
-    ([a,b,c,f])=>[[...a,{version:'063_assessment_workbench_tickets.sql',
-      checksum:'c'.repeat(64)}],b,c,f],
+    ([a,b,c,f])=>[a.map(x=>x.version==='063_assessment_workbench_tickets.sql'
+      ? {...x,checksum:'c'.repeat(64)} : x),b,c,f],
     ([a,b,c,f])=>[a,b,c,f.slice(0,2)]
   ];
   for(const alter of cases)
