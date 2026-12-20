@@ -324,6 +324,16 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         )
         self.assertEqual(self.calls, [])
 
+    def test_reselecting_same_template_does_not_duplicate_it(self):
+        self.w.note_editor.clear()
+        idx = self.w.note_template.findData("training")
+        self.w.note_template.setCurrentIndex(idx)
+        first = self.w.note_editor.toPlainText()
+        self.assertTrue(first.startswith("Training objective:"))
+        self.w.note_template.setCurrentIndex(idx)
+        self.assertEqual(self.w.note_editor.toPlainText(), first)
+        self.assertEqual(self.w.note_template.currentData(), None)
+
     def test_draft_recovers_exact_note_and_autosaves_with_revision(self):
         ticket = self.w.current_ticket
         self.w.restore_work_note_draft({
