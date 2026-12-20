@@ -24731,7 +24731,7 @@ class EnkyronWindow(QMainWindow):
         if not item:
             return
         ticket_id = item.data(Qt.ItemDataRole.UserRole)
-        if ticket_id != self.current_id and not self.may_leave_work_note():
+        if self.current_id and not self.may_leave_work_note():
             # Keep the old selection until its draft has been safely written.
             self.ticket_list.blockSignals(True)
             if _previous is not None:
@@ -26859,21 +26859,41 @@ class EnkyronWindow(QMainWindow):
     def save_note(self):
         if not self.current_ticket or self.current_ticket["status"] == "closed":
             return
+        if self.note_commit_inflight or self.note_draft_inflight:
+            self.status.setText(
+                "A Work Note write is still pending; retry after confirmation."
+            )
+            return
         body = self.note_editor.toPlainText()
         if not body.strip() or len(body.strip()) > 12000:
             QMessageBox.warning(self, "Cannot save", "Enter a note between 1 and 12000 characters.")
             return
         ticket_id = self.current_id
+        self.note_draft_timer.stop()
+        self.note_commit_inflight = True
         self.save_button.setEnabled(False)
         self.status.setText("Saving the manual work note…")
         def received(data, error):
             if ticket_id != self.current_id:
                 return
-            if error:
-                self.show_error(error)
+            self.note_commit_inflight = False
+            if error or not isinstance(data, dict) or data.get("saved") is not True:
+                self.show_error(error or "Work Note save was not confirmed.")
                 self.save_button.setEnabled(True)
+                self.schedule_work_note_autosave()
                 return
+            # The bridge inserts the official note and clears this operator's
+            # draft in one transaction; only now may the editor be cleared.
+            self.note_draft_timer.stop()
+            self.note_draft_suppress = True
             self.note_editor.clear()
+            self.note_draft_suppress = False
+            self.note_draft_revision = None
+            self.note_draft_saved_text = ""
+            self.note_draft_dirty = False
+            self.note_draft_notice.setText(
+                "Work Note recorded; unsent draft cleared from PostgreSQL."
+            )
             self.status.setText("Note saved to PostgreSQL and ticket history.")
             self.ticket_changed(self.ticket_list.currentItem(), None)
         self.bridge.call("note", payload={"ticket_id": ticket_id, "body": body}, callback=received)
