@@ -166,8 +166,10 @@ export function validateDuplicateClosureRequest(input){
   const duplicateId=requireTicketId(input.duplicate_ticket_id);
   if(primaryId===duplicateId||input.expected_duplicate_status!=='resolved'||
      input.confirmed!==true)throw Error('Duplicate closure: resolved status and human confirmation required');
-  return {primaryId,duplicateId,
-    reviewNote:text(input.review_note,30,500,'completion review')};
+  let reviewNote;
+  try{reviewNote=text(input.review_note,30,500,'completion review');}
+  catch{throw Error('Duplicate closure: invalid completion review');}
+  return {primaryId,duplicateId,reviewNote};
 }
 export async function closeDeskLinkedDuplicate(pool,input,actor,{uuid=randomUUID}={}){
   const data=validateDuplicateClosureRequest(input);
