@@ -148,6 +148,41 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.assertNotIn("background:#e7eef4", self.w.ticket_priority_badge.styleSheet())
         self.assertEqual(self.calls, [])
 
+    def test_routine_next_step_guidance_uses_actual_authorized_workflow(self):
+        """No security workflow may inherit a quick-close recommendation."""
+        self.w.current_ticket["status"] = "new"
+        self.w.ticket_workflow_profile = "routine_internal"
+        self.w.ticket_close_button.setEnabled(False)
+        self.w.update_ticket_workflow_guidance()
+        self.assertIn("Start Work", self.w.ticket_quick_step.text())
+        self.assertFalse(self.w.ticket_quick_step.isHidden())
+        self.assertTrue(self.w.ticket_escalate_button.isHidden())
+
+        self.w.current_ticket["status"] = "in_progress"
+        self.w.update_ticket_workflow_guidance()
+        self.assertIn("record a Work Note", self.w.ticket_quick_step.text())
+        self.w.ticket_close_button.setEnabled(True)
+        self.w.update_ticket_workflow_guidance()
+        self.assertIn("saved Work Note", self.w.ticket_quick_step.text())
+
+        self.w.current_ticket["status"] = "closed"
+        self.w.update_ticket_workflow_guidance()
+        self.assertIn("Archive", self.w.ticket_quick_step.text())
+
+        self.w.ticket_workflow_profile = "reviewed"
+        self.w.update_ticket_workflow_guidance()
+        self.assertTrue(self.w.ticket_quick_step.isHidden())
+        self.assertFalse(self.w.ticket_escalate_button.isHidden())
+        self.assertEqual(self.calls, [])
+
+    def test_work_note_shortcut_targets_editor_not_old_journal(self):
+        self.w.ticket_notes_shortcut.setEnabled(True)
+        self.w.ticket_notes_shortcut.click()
+        self.assertEqual(self.w.tabs.currentIndex(), 2)
+        self.assertIs(self.w.ticket_notes_scroll.widget().parent(),
+                      self.w.ticket_notes_scroll.widget())
+        self.assertEqual(self.calls, [])
+
     def test_routine_triage_defaults_are_editable_and_reason_has_live_counter(self):
         self.w.ticket_triage_button.setEnabled(True)
         self.w.ticket_triage_current = {}
