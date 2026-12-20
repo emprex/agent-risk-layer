@@ -991,31 +991,34 @@ class EnkyronWindow(QMainWindow):
             lambda _index: self.load_tickets()
         )
         filters.addWidget(self.ticket_status_filter)
+        secondary_filters = QHBoxLayout()
         self.my_tickets = QPushButton("☐ My tickets")
         self.my_tickets.setObjectName("myTicketsToggle")
         self.my_tickets.setCheckable(True)
         self.my_tickets.toggled.connect(self.my_tickets_toggled)
-        filters.addWidget(self.my_tickets)
+        secondary_filters.addWidget(self.my_tickets)
         # Preserve the existing visible state for archived-ticket inclusion.
         self.show_archived = QPushButton("☐ Include archived tickets")
         self.show_archived.setObjectName("archivedToggle")
         self.show_archived.setCheckable(True)
         self.show_archived.setChecked(False)
         self.show_archived.toggled.connect(self.archived_filter_toggled)
-        filters.addWidget(self.show_archived)
+        secondary_filters.addWidget(self.show_archived)
         refresh = QPushButton("Refresh tickets")
         refresh.setIcon(_folder_icon("inbox"))
         refresh.setIconSize(QSize(18, 18))
         refresh.clicked.connect(self.load_tickets)
-        filters.addWidget(refresh)
+        secondary_filters.addWidget(refresh)
         self.ticket_clear_filters = QPushButton("Clear filters")
         self.ticket_clear_filters.setObjectName("enkyronTicketClearFilters")
         self.ticket_clear_filters.setToolTip(
             "Reset search, status, assignment and archived filters."
         )
         self.ticket_clear_filters.clicked.connect(self.clear_ticket_filters)
-        filters.addWidget(self.ticket_clear_filters)
+        secondary_filters.addWidget(self.ticket_clear_filters)
+        secondary_filters.addStretch(1)
         index_l.addLayout(filters)
+        index_l.addLayout(secondary_filters)
 
         self.new_ticket_dialog = None
         self.new_ticket_company_context = None
@@ -1028,7 +1031,6 @@ class EnkyronWindow(QMainWindow):
         self.list_notice = QLabel("Loading tickets…")
         self.list_notice.setWordWrap(True)
         index_l.addWidget(self.list_notice)
-        index_l.addWidget(QLabel("Select a ticket to open its full-width record."))
         self.ticket_views.addWidget(ticket_index)
 
         right = QWidget()
