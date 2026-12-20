@@ -1114,6 +1114,7 @@ class EnkyronWindow(QMainWindow):
         triage_row.addWidget(self.ticket_triage_button)
         overview_l.addLayout(triage_row)
         self.ticket_triage_latest_id = None
+        self.ticket_triage_current = {}
         self.ticket_triage_dialog = None
         self.crm_ticket_company_label = QLabel("CRM company: Not loaded")
         self.crm_ticket_company_label.setWordWrap(True)
@@ -23934,12 +23935,21 @@ class EnkyronWindow(QMainWindow):
         form.addRow("Priority (human judgment) *", self.triage_priority)
         layout.addLayout(form)
         self.triage_note = QPlainTextEdit()
-        self.triage_note.setMaximumHeight(100)
+        self.triage_note.setMinimumHeight(90)
+        self.triage_note.setMaximumHeight(165)
         self.triage_note.setPlaceholderText(
             "Optional for routine internal requests; otherwise at least "
             "30 characters (maximum 2000). No testing authorisation is implied."
         )
         layout.addWidget(self.triage_note)
+        self.triage_character_count = QLabel("0 / 2000 characters")
+        self.triage_character_count.setObjectName("subtle")
+        layout.addWidget(self.triage_character_count, alignment=Qt.AlignmentFlag.AlignRight)
+        self.triage_note.textChanged.connect(
+            lambda: self.triage_character_count.setText(
+                "{} / 2000 characters".format(len(self.triage_note.toPlainText()))
+            )
+        )
         self.triage_confirm = QCheckBox(
             "I reviewed this request and confirm my internal classification."
         )
@@ -23952,6 +23962,38 @@ class EnkyronWindow(QMainWindow):
         layout.addWidget(cancel)
         self.ticket_triage_dialog = dialog
         expected_latest_id = self.ticket_triage_latest_id
+        current_review = getattr(self, "ticket_triage_current", {}) or {}
+        for widget, key in (
+            (self.triage_type, "request_type"),
+            (self.triage_impact, "impact"),
+            (self.triage_urgency, "urgency"),
+            (self.triage_priority, "priority"),
+        ):
+            index = widget.findData(current_review.get(key))
+            if index > 0:
+                widget.setCurrentIndex(index)
+        if current_review.get("review_note"):
+            self.triage_note.setPlainText(str(current_review["review_note"]))
+
+        def suggest_routine_defaults(*_):
+            if self.triage_type.currentData() not in (
+                "internal_training", "internal_project", "research_development",
+                "internal_administration",
+            ):
+                return
+            # Suggestions only; never overwrite a human's current choice.
+            for widget, default in (
+                (self.triage_impact, "low"),
+                (self.triage_urgency, "low"),
+                (self.triage_priority, "normal"),
+            ):
+                if widget.currentData() is None:
+                    index = widget.findData(default)
+                    if index >= 0:
+                        widget.setCurrentIndex(index)
+
+        self.triage_type.currentIndexChanged.connect(suggest_routine_defaults)
+        suggest_routine_defaults()
 
         def submit():
             if ticket_id != self.current_id or not dialog.isVisible():
@@ -24615,6 +24657,7 @@ class EnkyronWindow(QMainWindow):
         self.current_status_label.setText("Current: loading…")
         self.ticket_triage_label.setText("Business triage: Loading…")
         self.ticket_triage_latest_id = None
+        self.ticket_triage_current = {}
         self.ticket_triage_button.setEnabled(False)
         self.ticket_actions_empty_notice.setText("Loading internal actions…")
         self._set_ticket_actions_height()
@@ -24726,6 +24769,7 @@ class EnkyronWindow(QMainWindow):
             review = triage.get("current") or {}
             self._apply_ticket_visual_context(ticket, review, linked_assessment)
             self.ticket_triage_latest_id = review.get("id")
+            self.ticket_triage_current = dict(review)
             if not triage.get("available"):
                 self.ticket_triage_label.setText(
                     "Business triage unavailable: migration 093 not installed."
