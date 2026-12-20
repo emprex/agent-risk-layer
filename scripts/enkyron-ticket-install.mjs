@@ -203,10 +203,16 @@ async function backupLiveDatabase(operator) {
 async function rehearseWorker(){
   if(process.env.ENK_TICKET_REHEARSAL!=='1'||
      process.env.PGPORT!==String(REHEARSAL_PORT)||
-     !/^\d+\/regress$/.test(process.env.PGCLUSTER||''))
-    fail('restore rehearsal must run inside pinned pg_virtualenv');
+     process.env.PGVERSION!=='17')
+    fail('restore rehearsal must run inside pinned PostgreSQL 17 pg_virtualenv');
   const host=process.env.PGHOST,port=Number(process.env.PGPORT);
   const user=process.env.PGUSER,backup=process.env.ENK_TICKET_ARCHIVE;
+  const confRoot=process.env.PG_CLUSTER_CONF_ROOT;
+  if(host!=='localhost' || user!==os.userInfo().username||
+     !confRoot || !path.isAbsolute(confRoot) ||
+     !confRoot.includes('pg_virtualenv.') ||
+     !fs.existsSync(path.join(confRoot,'17','regress','.by_pg_virtualenv')))
+    fail('restore worker missing PostgreSQL temporary-cluster marker');
   const expectedSha=process.env.ENK_TICKET_ARCHIVE_SHA;
   if(!host||!user||!backup||!path.isAbsolute(backup)||
      !/^[0-9a-f]{64}$/.test(expectedSha||'')||
@@ -220,9 +226,12 @@ async function rehearseWorker(){
       "SELECT current_setting('data_directory') AS data_dir, "+
       "current_setting('port') AS port, current_database() AS database"
     )).rows[0];
-    if(!state?.data_dir?.includes('pg_virtualenv')||
+    const expectedData=fs.realpathSync(
+      path.join(path.dirname(confRoot),'data','17','regress')
+    );
+    if(!state?.data_dir || fs.realpathSync(state.data_dir)!==expectedData ||
        state.port!==String(REHEARSAL_PORT)||state.database!=='postgres')
-      fail('restore target is not demonstrably a throw-away PostgreSQL cluster');
+      fail('restore target is not the marked throw-away PostgreSQL cluster');
     const existing=(await admin.query(
       'SELECT 1 FROM pg_database WHERE datname=$1',[REHEARSAL_DB]
     )).rows;
