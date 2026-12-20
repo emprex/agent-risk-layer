@@ -26912,10 +26912,13 @@ class EnkyronWindow(QMainWindow):
         if not text:
             return
         existing = self.note_editor.toPlainText()
-        self.note_editor.setPlainText(
-            existing + ("\n\n" if existing and not existing.endswith("\n") else "")
-            + text
-        )
+        # Prevent a repeated selection from appending an identical template.
+        # Do not clear a recovered PostgreSQL draft or alter other note text.
+        if not existing.rstrip().endswith(text):
+            self.note_editor.setPlainText(
+                existing + ("\n\n" if existing and not existing.endswith("\n") else "")
+                + text
+            )
         self.note_editor.setFocus()
         self.note_template.blockSignals(True)
         self.note_template.setCurrentIndex(0)
