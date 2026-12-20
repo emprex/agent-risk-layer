@@ -957,7 +957,40 @@ class EnkyronWindow(QMainWindow):
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search tickets, clients or references…")
         self.search.setMaxLength(100)
+        self.search.setToolTip(
+            "Live ticket search. Ctrl+F focuses this field; Enter runs it immediately."
+        )
         filters.addWidget(self.search, 1)
+        self.ticket_search_timer = QTimer(self)
+        self.ticket_search_timer.setSingleShot(True)
+        self.ticket_search_timer.setInterval(320)
+        self.ticket_search_timer.timeout.connect(self.load_tickets)
+        self.search.textChanged.connect(self.schedule_ticket_search)
+        self.search.returnPressed.connect(self.flush_ticket_search)
+        self.ticket_search_shortcut = QShortcut(
+            QKeySequence("Ctrl+F"), ticket_index
+        )
+        self.ticket_search_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self.ticket_search_shortcut.activated.connect(self.search.setFocus)
+        filters.addWidget(QLabel("Status"))
+        self.ticket_status_filter = QComboBox()
+        self.ticket_status_filter.setObjectName("enkyronTicketQueueStatusFilter")
+        self.ticket_status_filter.setToolTip(
+            "Filter all matching tickets in PostgreSQL, not just the visible page."
+        )
+        for title, value in (
+            ("All statuses", None), ("New", "new"),
+            ("Scoping", "scoping"), ("In Progress", "in_progress"),
+            ("Waiting", "waiting"), ("Pending Review", "pending_review"),
+            ("Resolved", "resolved"), ("Closed", "closed"),
+        ):
+            self.ticket_status_filter.addItem(title, value)
+        self.ticket_status_filter.currentIndexChanged.connect(
+            lambda _index: self.load_tickets()
+        )
+        filters.addWidget(self.ticket_status_filter)
         self.my_tickets = QPushButton("☐ My tickets")
         self.my_tickets.setObjectName("myTicketsToggle")
         self.my_tickets.setCheckable(True)
@@ -971,8 +1004,17 @@ class EnkyronWindow(QMainWindow):
         self.show_archived.toggled.connect(self.archived_filter_toggled)
         filters.addWidget(self.show_archived)
         refresh = QPushButton("Refresh tickets")
+        refresh.setIcon(_folder_icon("inbox"))
+        refresh.setIconSize(QSize(18, 18))
         refresh.clicked.connect(self.load_tickets)
         filters.addWidget(refresh)
+        self.ticket_clear_filters = QPushButton("Clear filters")
+        self.ticket_clear_filters.setObjectName("enkyronTicketClearFilters")
+        self.ticket_clear_filters.setToolTip(
+            "Reset search, status, assignment and archived filters."
+        )
+        self.ticket_clear_filters.clicked.connect(self.clear_ticket_filters)
+        filters.addWidget(self.ticket_clear_filters)
         index_l.addLayout(filters)
 
         self.new_ticket_dialog = None
@@ -23617,6 +23659,39 @@ class EnkyronWindow(QMainWindow):
         else:
             self.bridge.call("create-ticket", payload=data, callback=completed)
 
+    def schedule_ticket_search(self, _text=None):
+        """Debounce operator searches without showing stale queue responses."""
+        self.list_seq += 1
+        self.ticket_search_timer.start()
+
+    def flush_ticket_search(self):
+        """Enter or explicit refresh runs one immediate queue request."""
+        self.ticket_search_timer.stop()
+        self.load_tickets()
+
+    def clear_ticket_filters(self):
+        """Reset the Ticket-only view in one request without touching records."""
+        self.ticket_search_timer.stop()
+        for widget in (
+            self.search, self.ticket_status_filter,
+            self.my_tickets, self.show_archived
+        ):
+            widget.blockSignals(True)
+        try:
+            self.search.clear()
+            self.ticket_status_filter.setCurrentIndex(0)
+            self.my_tickets.setChecked(False)
+            self.my_tickets.setText("☐ My tickets")
+            self.show_archived.setChecked(False)
+            self.show_archived.setText("☐ Include archived tickets")
+        finally:
+            for widget in (
+                self.search, self.ticket_status_filter,
+                self.my_tickets, self.show_archived
+            ):
+                widget.blockSignals(False)
+        self.load_tickets()
+
     def my_tickets_toggled(self, checked):
         self.my_tickets.setText(
             "☑ My tickets" if checked else "☐ My tickets"
@@ -24645,6 +24720,7 @@ class EnkyronWindow(QMainWindow):
         )
 
     def load_tickets(self):
+        self.ticket_search_timer.stop()
         self.list_seq += 1
         sequence = self.list_seq
         pending = getattr(self, "pending_ticket_id", None)
@@ -24702,8 +24778,8 @@ class EnkyronWindow(QMainWindow):
             total = len(data.get("items", []))
             suffix = " (first 100; refine search)" if data.get("more") else ""
             if total == 0:
-                if self.search.text().strip():
-                    notice = "No matching tickets. Clear search or change the queue filter."
+                if self.search.text().strip() or self.ticket_status_filter.currentData():
+                    notice = "No tickets match these filters. Try a different status or clear filters."
                 elif self.my_tickets.isChecked():
                     notice = (
                         "No tickets assigned to you. Switch off My tickets, "
@@ -24725,7 +24801,20 @@ class EnkyronWindow(QMainWindow):
             "tickets-mine" if self.my_tickets.isChecked() else
             "tickets-archived" if self.show_archived.isChecked() else "tickets"
         )
-        self.bridge.call(command, self.search.text(), callback=received)
+        requested_status = self.ticket_status_filter.currentData()
+        if requested_status:
+            self.bridge.call(
+                "ticket-list",
+                payload={
+                    "search": self.search.text(),
+                    "status": requested_status,
+                    "mine_only": self.my_tickets.isChecked(),
+                    "include_archived": self.show_archived.isChecked(),
+                },
+                callback=received,
+            )
+        else:
+            self.bridge.call(command, self.search.text(), callback=received)
 
     def ticket_changed(self, item, _previous):
         if not item:
