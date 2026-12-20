@@ -152,9 +152,13 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         """No security workflow may inherit a quick-close recommendation."""
         self.w.current_ticket["status"] = "new"
         self.w.ticket_workflow_profile = "routine_internal"
+        self.w.ticket_continue_button.setEnabled(True)
         self.w.ticket_close_button.setEnabled(False)
         self.w.update_ticket_workflow_guidance()
         self.assertIn("Start Work", self.w.ticket_quick_step.text())
+        self.w.ticket_continue_button.setEnabled(False)
+        self.w.update_ticket_workflow_guidance()
+        self.assertIn("unavailable", self.w.ticket_quick_step.text())
         self.assertFalse(self.w.ticket_quick_step.isHidden())
         self.assertTrue(self.w.ticket_escalate_button.isHidden())
 
@@ -165,6 +169,10 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.w.update_ticket_workflow_guidance()
         self.assertIn("saved Work Note", self.w.ticket_quick_step.text())
 
+        self.w.current_ticket["assigned_to"] = "someone-else"
+        self.w.update_ticket_workflow_guidance()
+        self.assertIn("assigned local operator", self.w.ticket_quick_step.text())
+        self.w.current_ticket["assigned_to"] = "emprex"
         self.w.current_ticket["status"] = "closed"
         self.w.update_ticket_workflow_guidance()
         self.assertIn("Archive", self.w.ticket_quick_step.text())
