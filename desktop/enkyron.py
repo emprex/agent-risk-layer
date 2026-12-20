@@ -1285,6 +1285,28 @@ class EnkyronWindow(QMainWindow):
         self.ticket_actions = []
         self.ticket_actions_available = False
         self.ticket_action_dialog = None
+        # Documentary duplicate links are independent from security verdicts.
+        notes_l.addWidget(section_title("RELATED TICKETS · EVIDENCE-REVIEWED DUPLICATES"))
+        self.ticket_duplicate_notice = QLabel(
+            "No duplicate relationship loaded. Linking never closes a ticket.")
+        self.ticket_duplicate_notice.setObjectName("ticketDuplicateNotice")
+        self.ticket_duplicate_notice.setWordWrap(True)
+        notes_l.addWidget(self.ticket_duplicate_notice)
+        duplicate_row = QHBoxLayout()
+        self.ticket_duplicate_link_button = QPushButton("Link as duplicate…")
+        self.ticket_duplicate_link_button.setObjectName("ticketDuplicateLink")
+        self.ticket_duplicate_link_button.setEnabled(False)
+        self.ticket_duplicate_link_button.clicked.connect(self.open_ticket_duplicate_link)
+        duplicate_row.addWidget(self.ticket_duplicate_link_button)
+        self.ticket_duplicate_close_button = QPushButton("Close linked duplicate…")
+        self.ticket_duplicate_close_button.setObjectName("ticketDuplicateClose")
+        self.ticket_duplicate_close_button.setEnabled(False)
+        self.ticket_duplicate_close_button.clicked.connect(self.close_ticket_duplicate)
+        duplicate_row.addWidget(self.ticket_duplicate_close_button)
+        notes_l.addLayout(duplicate_row)
+        self.ticket_duplicate_links = []
+        self.ticket_duplicate_available = False
+        self.ticket_duplicate_dialog = None
         notes_l.addWidget(section_title("NEW WORK NOTE"))
         note_templates = QHBoxLayout()
         note_templates.addWidget(QLabel("Template"))
@@ -23945,6 +23967,230 @@ class EnkyronWindow(QMainWindow):
 
         self.bridge.call("ticket-actions", ticket_id, callback=received)
 
+    def load_ticket_duplicate_links(self, ticket_id):
+        """Read documented relationships; fail closed when migration is absent."""
+        if ticket_id != self.current_id:
+            return
+        self.ticket_duplicate_links = []
+        self.ticket_duplicate_available = False
+        self.ticket_duplicate_link_button.setEnabled(False)
+        self.ticket_duplicate_close_button.setEnabled(False)
+        self.ticket_duplicate_notice.setText("Loading duplicate links…")
+
+        def received(data, error):
+            if ticket_id != self.current_id:
+                return
+            if error or not isinstance(data, dict):
+                self.ticket_duplicate_notice.setText(
+                    "Duplicate links unavailable: " + str(error or "Read failed"))
+                return
+            if not data.get("available"):
+                self.ticket_duplicate_notice.setText(
+                    data.get("notice") or "Migration 129 required; no change made.")
+                return
+            self.ticket_duplicate_available = True
+            self.ticket_duplicate_links = [
+                item for item in (data.get("items") or []) if isinstance(item, dict)]
+            incoming = next((x for x in self.ticket_duplicate_links
+                if x.get("duplicate_ticket_id") == ticket_id), None)
+            outgoing = [x for x in self.ticket_duplicate_links
+                if x.get("primary_ticket_id") == ticket_id]
+            if incoming:
+                self.ticket_duplicate_notice.setText(
+                    "Linked duplicate of {} · Record {}. Evidence is operator-attested."
+                    .format(incoming.get("primary_ticket_id"), incoming.get("id")))
+            elif outgoing:
+                self.ticket_duplicate_notice.setText(
+                    "{} documented duplicate(s): {}"
+                    .format(len(outgoing), ", ".join(
+                        str(x.get("duplicate_ticket_id")) for x in outgoing[:5])))
+            else:
+                self.ticket_duplicate_notice.setText(
+                    "No documented duplicate link. Links require matching source, owner and scope.")
+            t = self.current_ticket or {}
+            active = not t.get("archived_at") and t.get("status") != "closed"
+            # No chain: neither a primary for other tickets nor an existing duplicate.
+            self.ticket_duplicate_link_button.setEnabled(
+                active and not incoming and not outgoing
+                and bool(t.get("assigned_to")) and
+                t.get("assigned_to") == self.ticket_local_operator)
+            self.ticket_duplicate_close_button.setEnabled(
+                bool(incoming) and active and t.get("status") == "resolved"
+                and t.get("assigned_to") == self.ticket_local_operator)
+
+        self.bridge.call("ticket-duplicate-links", ticket_id, callback=received)
+
+    def open_ticket_duplicate_link(self):
+        """Manually compare two ticket-specific evidence records before linking."""
+        ticket_id = self.current_id
+        ticket = self.current_ticket or {}
+        if (not ticket_id or not self.ticket_duplicate_link_button.isEnabled()
+                or not self.ticket_duplicate_available):
+            return
+        if self.ticket_duplicate_dialog and self.ticket_duplicate_dialog.isVisible():
+            self.ticket_duplicate_dialog.raise_()
+            return
+        dialog = QDialog(self)
+        self.ticket_duplicate_dialog = dialog
+        dialog.setWindowTitle("ENKYRON · Document duplicate evidence")
+        dialog.setMinimumWidth(640)
+        layout = QVBoxLayout(dialog)
+        notice = QLabel(
+            "The current ticket is the potential DUPLICATE. Choose the PRIMARY "
+            "ticket from the visible queue. Independently compare event, verified "
+            "owner and scope in both source records. This does not close a ticket.")
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        form = QFormLayout()
+        primary = QComboBox()
+        primary.addItem("Choose primary ticket…", None)
+        for idx in range(self.ticket_list.count()):
+            item = self.ticket_list.item(idx)
+            candidate = item.data(Qt.ItemDataRole.UserRole)
+            if candidate and candidate != ticket_id:
+                primary.addItem(item.text().split("\n", 1)[0][:150], candidate)
+        form.addRow("Primary ticket", primary)
+        evidence_fields = {}
+        for key, label in (
+            ("source_event_id", "Source event ID"),
+            ("verified_owner_id", "Verified owner ID"),
+            ("scope_digest", "SHA-256 scope digest"),
+            ("source_reference", "Immutable source reference")
+        ):
+            p = QLineEdit()
+            d = QLineEdit()
+            if key == "scope_digest":
+                p.setMaxLength(64)
+                d.setMaxLength(64)
+            else:
+                p.setMaxLength(500 if key == "source_reference" else 120)
+                d.setMaxLength(500 if key == "source_reference" else 120)
+            form.addRow("Primary · " + label, p)
+            form.addRow("Duplicate · " + label, d)
+            evidence_fields[key] = (p, d)
+        layout.addLayout(form)
+        rationale = QPlainTextEdit()
+        rationale.setPlaceholderText("Human comparison rationale (30–1000 characters)")
+        rationale.setMaximumHeight(90)
+        layout.addWidget(rationale)
+        confirmed = QCheckBox(
+            "I independently checked both evidence sources and understand this is not automatic verification.")
+        layout.addWidget(confirmed)
+        save = QPushButton("Record duplicate link")
+        save.setObjectName("primary")
+        layout.addWidget(save)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(dialog.reject)
+        layout.addWidget(cancel)
+
+        def submit():
+            if ticket_id != self.current_id or not dialog.isVisible():
+                return
+            primary_id = primary.currentData()
+            a = {k: pair[0].text().strip() for k, pair in evidence_fields.items()}
+            b = {k: pair[1].text().strip() for k, pair in evidence_fields.items()}
+            note = rationale.toPlainText().strip()
+            if (not primary_id or not confirmed.isChecked() or
+                    not 30 <= len(note) <= 1000 or
+                    any(not a[k] or not b[k] for k in a)):
+                QMessageBox.warning(dialog, "Evidence incomplete",
+                                    "Select a primary, fill both sources, add rationale and confirm.")
+                return
+            if QMessageBox.question(
+                dialog, "Confirm duplicate relationship",
+                "Record a documentary link only? Neither ticket will be closed.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No
+            ) != QMessageBox.StandardButton.Yes:
+                return
+            save.setEnabled(False)
+
+            def primary_loaded(data, error):
+                if ticket_id != self.current_id or not dialog.isVisible():
+                    return
+                selected = data.get("ticket") if isinstance(data, dict) else None
+                if error or not isinstance(selected, dict) or selected.get("id") != primary_id:
+                    save.setEnabled(True)
+                    QMessageBox.warning(dialog, "Primary unavailable",
+                                        str(error or "Read exact primary ticket again."))
+                    return
+                if selected.get("archived_at") or selected.get("status") in ("closed", None):
+                    save.setEnabled(True)
+                    QMessageBox.warning(dialog, "Primary not open",
+                                        "An open primary ticket is required.")
+                    return
+                payload = {
+                    "primary_ticket_id": primary_id,
+                    "duplicate_ticket_id": ticket_id,
+                    "primary_evidence": a, "duplicate_evidence": b,
+                    "expected_primary_status": selected["status"],
+                    "expected_duplicate_status": ticket.get("status"),
+                    "rationale": note, "confirmed": True,
+                }
+
+                def saved(result, save_error):
+                    if ticket_id != self.current_id or not dialog.isVisible():
+                        return
+                    if save_error or not isinstance(result, dict) or not result.get("saved"):
+                        save.setEnabled(True)
+                        QMessageBox.warning(dialog, "Link not saved",
+                                            str(save_error or "Refresh and retry review."))
+                        return
+                    dialog.accept()
+                    self.status.setText("Duplicate relationship recorded; neither ticket was closed.")
+                    self.load_ticket_duplicate_links(ticket_id)
+
+                self.bridge.call("ticket-duplicate-link-save", payload=payload, callback=saved)
+
+            self.bridge.call("ticket", primary_id, callback=primary_loaded)
+
+        save.clicked.connect(submit)
+        dialog.open()
+
+    def close_ticket_duplicate(self):
+        """Separate deliberate closure of an already resolved, linked duplicate."""
+        ticket_id = self.current_id
+        ticket = self.current_ticket or {}
+        link = next((item for item in self.ticket_duplicate_links
+            if item.get("duplicate_ticket_id") == ticket_id), None)
+        if (not self.ticket_duplicate_close_button.isEnabled() or
+                not link or ticket.get("status") != "resolved"):
+            return
+        rationale, ok = QInputDialog.getMultiLineText(
+            self, "Close resolved linked duplicate",
+            "Human closure review (30–500 characters):")
+        if not ok or not 30 <= len(rationale.strip()) <= 500:
+            return
+        if QMessageBox.question(
+            self, "Confirm duplicate-only closure",
+            "Close ONLY this resolved duplicate? The primary stays open.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.ticket_duplicate_close_button.setEnabled(False)
+        payload = {
+            "primary_ticket_id": link["primary_ticket_id"],
+            "duplicate_ticket_id": ticket_id,
+            "expected_duplicate_status": "resolved",
+            "review_note": rationale.strip(),
+            "confirmed": True,
+        }
+
+        def recorded(data, error):
+            if ticket_id != self.current_id:
+                return
+            if error or not isinstance(data, dict) or data.get("status") != "closed":
+                self.ticket_duplicate_close_button.setEnabled(True)
+                QMessageBox.warning(self, "Duplicate not closed",
+                                    str(error or "Refresh and review ticket status."))
+                return
+            self.status.setText("Linked duplicate closed; primary ticket remains open.")
+            self.pending_ticket_id = ticket_id
+            self.load_tickets()
+
+        self.bridge.call("ticket-duplicate-close", payload=payload, callback=recorded)
+
     def open_ticket_action(self):
         ticket_id = self.current_id
         if (not ticket_id or not self.current_ticket or
@@ -25261,6 +25507,7 @@ class EnkyronWindow(QMainWindow):
                     active and ticket["status"] != "closed"
                 )
             self.load_ticket_actions(ticket_id)
+            self.load_ticket_duplicate_links(ticket_id)
             self._refresh_ticket_identity_labels()
             self.engine_button.setEnabled(
                 ticket["target_kind"] == "git"
