@@ -7,7 +7,7 @@ import {recordTicketTriage} from '../desktop/enkyron-ticket-triage.mjs';
 import {recordTicketAction} from '../desktop/enkyron-ticket-actions.mjs';
 import {
   createDeskTicket, assignDeskTicket, listDeskTickets, updateDeskTicketStatus,
-  archiveDeskTicket
+  archiveDeskTicket, restoreDeskTicket
 } from '../desktop/enkyron-ticket-intake.mjs';
 
 const url=process.env.ARL_CI_POSTGRES_URL || '';
@@ -159,5 +159,27 @@ test('real temporary PostgreSQL round-trip: phone intake, assignment, closure, a
       [intake.id]
     )).rows[0].n;
     assert.equal(retained,13);
+    // ENK-TICKET-09: archival is reversible only by the original operator.
+    await assert.rejects(
+      ()=>restoreDeskTicket(pool,{ticket_id:intake.id},'different-operator'),
+      /Only the local operator/
+    );
+    assert.ok((await fetch()).archived_at);
+    const restored=await restoreDeskTicket(pool,
+      {ticket_id:intake.id},'ci-operator');
+    assert.equal(restored.restored,true);
+    assert.equal((await fetch()).archived_at,null);
+    const archivedAgain=await archiveDeskTicket(
+      pool,{ticket_id:intake.id},'ci-operator');
+    assert.equal(archivedAgain.archive_reason,
+      'Archived after recorded ticket closure');
+    assert.ok((await fetch()).archived_at);
+    const complete=(await pool.query(
+      'SELECT event_type FROM arl_workbench_ticket_events WHERE ticket_id=$1',
+      [intake.id]
+    )).rows.map(row=>row.event_type);
+    assert.equal(complete.filter(x=>x==='archived').length,2);
+    assert.equal(complete.filter(x=>x==='restored').length,1);
+    assert.equal(complete.length,15);
   }finally{await pool.end();}
 });
