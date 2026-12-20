@@ -478,10 +478,19 @@ jobs:
           window.open_new_ticket()
           assert window.new_ticket_dialog is not None
           assert window.new_ticket_dialog.isVisible()
+          assert window.new_ticket_dialog.windowTitle() == "ENKYRON · New ticket"
+          assert window.intake_source.currentData() == "manual"
+          assert window.intake_contact_panel.isHidden()
           assert window.intake_client.placeholderText().startswith(
-              "Organisation or client name")
-          assert any("Enter the organisation/client name separately" in label.text()
+              "Organisation, client or internal team")
+          assert any("Record the request here." in label.text()
                      for label in window.new_ticket_dialog.findChildren(QLabel))
+          assert window.intake_description.maximumHeight() == 165
+          # A telephone call deliberately reveals optional caller contacts.
+          window.intake_source.setCurrentIndex(
+              window.intake_source.findData("phone"))
+          assert not window.intake_contact_panel.isHidden()
+          assert window.intake_client_label.text() == "Organisation / client *"
           window.intake_client.setText("Synthetic Customer")
           window.intake_contact.setText("Caller")
           window.intake_phone.setText("+44 0000 000000")
