@@ -1074,6 +1074,7 @@ class EnkyronWindow(QMainWindow):
         self.ticket_notes_shortcut.setIcon(_folder_icon("drafts"))
         self.ticket_notes_shortcut.setIconSize(QSize(18, 18))
         self.ticket_notes_shortcut.setToolTip("Open the ticket work notes workspace")
+        self.ticket_notes_shortcut.setEnabled(False)
         self.ticket_notes_shortcut.clicked.connect(
             lambda: self.tabs.setCurrentIndex(2)
         )
@@ -23546,6 +23547,60 @@ class EnkyronWindow(QMainWindow):
         )
         self.load_tickets()
 
+    def _apply_ticket_visual_context(self, ticket, review, linked_assessment):
+        """Mail-aligned visual cues; never grant backend permissions."""
+        status = str(ticket.get("status") or "new")
+        status_tones = {
+            "new": ("#e5eef4", "#315267"),
+            "scoping": ("#e5eef4", "#315267"),
+            "in_progress": ("#dceff5", "#115a70"),
+            "waiting": ("#fff0d5", "#815a16"),
+            "pending_review": ("#fff0d5", "#815a16"),
+            "resolved": ("#e0f2e8", "#176d48"),
+            "closed": ("#e6ebef", "#506476"),
+        }
+        background, foreground = status_tones.get(status, ("#e6ebef", "#506476"))
+        self.current_status_label.setStyleSheet(
+            "background:{}; color:{}; border-radius:5px; "
+            "padding:7px 11px; font-weight:600;".format(background, foreground)
+        )
+        priority = str(review.get("priority") or "").lower()
+        priority_tones = {
+            "low": ("#e7eef4", "#4d6679"),
+            "normal": ("#dceff5", "#115a70"),
+            "high": ("#fff0d5", "#815a16"),
+            "critical": ("#fbe4e6", "#a13c4a"),
+        }
+        background, foreground = priority_tones.get(priority, ("#edf2f6", "#526c7f"))
+        self.ticket_priority_badge.setText(
+            "Priority: " + (priority.title() if priority else "Not set")
+        )
+        self.ticket_priority_badge.setStyleSheet(
+            "background:{}; color:{}; border-radius:5px; "
+            "padding:7px 11px; font-weight:600;".format(background, foreground)
+        )
+        request_type = str(review.get("request_type") or "")
+        routine_internal = request_type in (
+            "internal_training", "internal_project", "research_development",
+            "internal_administration",
+        )
+        git_applicable = (
+            linked_assessment
+            or ticket.get("target_kind") == "git"
+            or request_type == "assessment_request"
+        )
+        self.assessment_heading.setText(
+            "ARL ASSESSMENT" if linked_assessment
+            else "ARL ASSESSMENT · NOT LINKED"
+        )
+        self.assessment_heading.setVisible(git_applicable)
+        self.assessment_link_button.setVisible(git_applicable)
+        self.scope_review_button.setVisible(linked_assessment)
+        self.binding.setVisible(linked_assessment)
+        self.assessment_guide.setVisible(linked_assessment)
+        self.ticket_escalation_notice.setVisible(not routine_internal)
+        self.ticket_notes_shortcut.setEnabled(True)
+
     def refresh_status_action(self, *_args):
         ticket = self.current_ticket
         can_change = bool(
@@ -24487,6 +24542,8 @@ class EnkyronWindow(QMainWindow):
         self.ticket_documents_button.setText("Documents…")
         self.current_ticket = None
         self.assessment_guide.reset()
+        self.assessment_guide.setVisible(False)
+        self.ticket_notes_shortcut.setEnabled(False)
         self.ticket_related_mail.setEnabled(True)
         # Restore the control for this ticket, never the previous client's.
         self.record_control.blockSignals(True)
@@ -24588,12 +24645,6 @@ class EnkyronWindow(QMainWindow):
                 self.tabs.setCurrentIndex(0)
             for tab_index in (1, 4, 5, 6):
                 self.tabs.setTabVisible(tab_index, linked_assessment)
-            self.assessment_heading.setText(
-                "ARL ASSESSMENT" if linked_assessment
-                else "ARL ASSESSMENT · NOT LINKED"
-            )
-            self.binding.setVisible(linked_assessment)
-            self.scope_review_button.setVisible(linked_assessment)
             self.title.setText("{}   |   {}".format(ticket["ticket_number"], ticket["title"]))
             self._refresh_ticket_identity_labels()
             self.scope.setPlainText(
@@ -24673,6 +24724,7 @@ class EnkyronWindow(QMainWindow):
             self.archive_button.setEnabled(active and ticket["status"] == "closed")
             triage = data.get("triage") or {}
             review = triage.get("current") or {}
+            self._apply_ticket_visual_context(ticket, review, linked_assessment)
             self.ticket_triage_latest_id = review.get("id")
             if not triage.get("available"):
                 self.ticket_triage_label.setText(
