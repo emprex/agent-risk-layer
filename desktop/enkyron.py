@@ -24160,7 +24160,9 @@ class EnkyronWindow(QMainWindow):
             self.bridge.call("ticket", primary_id, callback=primary_loaded)
 
         save.clicked.connect(submit)
-        # QDialog.open() changes modality to WindowModal; a standalone work\n        # window must remain nonmodal and leave the main desk interactive.\n        dialog.show()
+        # QDialog.open() changes modality to WindowModal; a standalone work
+        # window must remain nonmodal and leave the main desk interactive.
+        dialog.show()
 
     def close_ticket_duplicate(self):
         """Separate deliberate closure of an already resolved, linked duplicate."""
