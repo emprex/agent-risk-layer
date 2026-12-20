@@ -1266,6 +1266,7 @@ class EnkyronWindow(QMainWindow):
         self.note_draft_saved_text = ""
         self.note_draft_dirty = False
         self.note_draft_inflight = False
+        self.note_commit_inflight = False
         self.note_draft_suppress = False
         self.note_editor.textChanged.connect(self.schedule_work_note_autosave)
         self.note_draft_notice = QLabel("Draft: select a ticket")
@@ -24746,8 +24747,10 @@ class EnkyronWindow(QMainWindow):
         self.note_draft_saved_text = ""
         self.note_draft_dirty = False
         self.note_draft_inflight = False
+        self.note_commit_inflight = False
         self.note_draft_suppress = True
         self.note_editor.clear()
+        self.note_editor.setEnabled(False)
         self.note_draft_suppress = False
         self.note_draft_notice.setText("Draft: loading…")
         # A detached panel must not remain visible with another client's data.
@@ -26710,6 +26713,148 @@ class EnkyronWindow(QMainWindow):
             "Shorten the draft before saving; entered text is preserved."
             if count > 12000 else "Manual Work Note capacity"
         )
+
+    def restore_work_note_draft(self, payload, ticket):
+        """Load the current local operator's draft from canonical PostgreSQL."""
+        active = ticket.get("status") != "closed" and not ticket.get("archived_at")
+        self.note_editor.setEnabled(bool(active))
+        self.note_draft_available = bool(
+            isinstance(payload, dict) and payload.get("available") is True
+            and active
+        )
+        self.note_draft_migration_missing = bool(
+            active and not self.note_draft_available
+        )
+        saved = payload.get("draft") if isinstance(payload, dict) else None
+        self.note_draft_revision = None
+        self.note_draft_saved_text = ""
+        self.note_draft_dirty = False
+        if not active:
+            self.note_draft_notice.setText("Work Notes: read-only ticket.")
+            return
+        if not self.note_draft_available:
+            self.note_draft_notice.setText(
+                "Draft autosave unavailable (PostgreSQL migration 128 required). "
+                "Save a Work Note explicitly before leaving."
+            )
+            return
+        if isinstance(saved, dict):
+            revision = saved.get("revision")
+            body = saved.get("body")
+            if (not isinstance(revision, int) or revision < 1
+                    or not isinstance(body, str) or len(body) > 12000):
+                self.note_draft_available = False
+                self.note_draft_migration_missing = True
+                self.note_draft_notice.setText(
+                    "Draft record invalid; no automatic overwrite permitted."
+                )
+                return
+            self.note_draft_revision = revision
+            self.note_draft_saved_text = body
+            self.note_draft_suppress = True
+            self.note_editor.setPlainText(body)
+            self.note_draft_suppress = False
+            self.note_draft_notice.setText(
+                "Recovered unsent Work Note draft · revision {}".format(revision)
+            )
+        else:
+            self.note_draft_notice.setText(
+                "Draft autosave ready · PostgreSQL · current operator"
+            )
+
+    def schedule_work_note_autosave(self):
+        """Debounce draft writes without creating audit or evidence events."""
+        if (self.note_draft_suppress or not self.note_draft_available
+                or not self.current_ticket or self.current_ticket.get("archived_at")
+                or self.current_ticket.get("status") == "closed"):
+            return
+        self.note_draft_dirty = (
+            self.note_editor.toPlainText() != self.note_draft_saved_text
+        )
+        if self.note_draft_dirty:
+            self.note_draft_timer.start()
+
+    def persist_work_note_draft(self):
+        if (not self.note_draft_available or self.note_draft_inflight
+                or self.note_commit_inflight or not self.note_draft_dirty
+                or not self.current_id or not self.current_ticket):
+            return
+        content = self.note_editor.toPlainText()
+        if len(content) > 12000:
+            self.note_draft_notice.setText(
+                "Draft exceeds 12000 characters; text retained, not saved."
+            )
+            return
+        ticket_id = self.current_id
+        previous_revision = self.note_draft_revision
+        self.note_draft_timer.stop()
+        self.note_draft_inflight = True
+        self.note_draft_notice.setText("Saving Work Note draft to PostgreSQL…")
+
+        def saved(data, error):
+            if ticket_id != self.current_id:
+                return
+            self.note_draft_inflight = False
+            if (error or not isinstance(data, dict) or
+                    data.get("saved") is not True or
+                    data.get("ticket_id") != ticket_id or
+                    not isinstance(data.get("revision"), int)):
+                self.note_draft_available = False
+                self.note_draft_migration_missing = True
+                self.note_draft_notice.setText(
+                    "Draft not saved: {}. Your text is still in the editor."
+                    .format(str(error or "unverified database response"))
+                )
+                return
+            self.note_draft_revision = data["revision"]
+            self.note_draft_saved_text = content
+            self.note_draft_dirty = (
+                self.note_editor.toPlainText() != content
+            )
+            self.note_draft_notice.setText(
+                "Draft saved · revision {}".format(data["revision"])
+            )
+            if self.note_draft_dirty:
+                self.note_draft_timer.start()
+
+        self.bridge.call(
+            "ticket-note-draft-save",
+            payload={
+                "ticket_id": ticket_id,
+                "body": content,
+                "expected_revision": previous_revision,
+            },
+            callback=saved,
+        )
+
+    def may_leave_work_note(self):
+        """Never silently discard an unsent draft during navigation or exit."""
+        if not self.current_id:
+            return True
+        if self.note_commit_inflight:
+            self.status.setText("Work Note save pending; inspect the result first.")
+            return False
+        if self.note_draft_available and (
+                self.note_draft_dirty or self.note_draft_inflight):
+            self.persist_work_note_draft()
+            self.status.setText(
+                "Saving your Work Note draft. Navigate once the save is confirmed."
+            )
+            return False
+        if (self.note_draft_migration_missing
+                and self.note_editor.toPlainText().strip()
+                and self.current_ticket
+                and self.current_ticket.get("status") != "closed"):
+            answer = QMessageBox.question(
+                self, "Unsaved Work Note draft",
+                "Draft autosave is unavailable. Save the Work Note first, "
+                "or explicitly discard the unsaved text?",
+                QMessageBox.StandardButton.Yes |
+                QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            return answer == QMessageBox.StandardButton.Yes
+        return True
 
     def save_note(self):
         if not self.current_ticket or self.current_ticket["status"] == "closed":
