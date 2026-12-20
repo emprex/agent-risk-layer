@@ -230,6 +230,56 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.assertIn("verified", self.w.status.text())
         self.assertFalse(self.w.ticket_escalate_button.isEnabled())
 
+    def test_archive_is_one_action_without_duplicating_closure_rationale(self):
+        self.w.current_ticket["status"] = "closed"
+        self.w.archive_button.setEnabled(True)
+        with patch.object(QInputDialog, "getText") as reason, patch.object(
+                QMessageBox, "question") as confirm:
+            self.w.archive_current_ticket()
+        reason.assert_not_called()
+        confirm.assert_not_called()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][0], "ticket-archive")
+        self.assertEqual(self.calls[0][2], {"ticket_id": TICKET})
+        with patch.object(self.w, "show_ticket_index"), patch.object(
+                self.w, "load_tickets"):
+            self.calls[0][3]({"ticket_id": TICKET, "archived": True}, None)
+        self.assertIn("archived", self.w.status.text())
+
+    def test_restore_dispatches_only_for_the_original_archiving_operator(self):
+        self.w.current_ticket["status"] = "closed"
+        self.w.current_ticket["archived_at"] = "2026-11-05T12:00:00Z"
+        self.w.current_ticket["archived_by"] = "other-operator"
+        with patch.object(QMessageBox, "warning") as warning:
+            self.w.restore_archived_ticket()
+        self.assertTrue(warning.called)
+        self.assertEqual(self.calls, [])
+        self.w.current_ticket["archived_by"] = "emprex"
+        self.w.restore_archived_ticket()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][0], "ticket-restore")
+        self.assertEqual(self.calls[0][2], {"ticket_id": TICKET})
+        with patch.object(self.w, "show_ticket_index"), patch.object(
+                self.w, "load_tickets"):
+            self.calls[0][3]({"ticket_id": TICKET, "restored": True}, None)
+        self.assertIn("restored", self.w.status.text())
+        self.assertEqual(len(self.calls), 1)
+
+    def test_work_note_templates_append_without_overwriting_existing_draft(self):
+        self.w.note_editor.setPlainText("Existing technical observation")
+        select = self.w.note_template.findData("training")
+        self.assertGreater(select, 0)
+        self.w.note_template.setCurrentIndex(select)
+        draft = self.w.note_editor.toPlainText()
+        self.assertTrue(draft.startswith("Existing technical observation"))
+        self.assertIn("Training objective:\\nActivities completed:", draft)
+        self.assertEqual(self.w.note_template.currentData(), None)
+        self.assertEqual(
+            self.w.note_character_count.text(),
+            "{} / 12000 characters".format(len(draft.strip()))
+        )
+        self.assertEqual(self.calls, [])
+
     def test_cancel_and_missing_rationale_never_dispatch_status(self):
         with patch.object(QInputDialog,"getMultiLineText",return_value=("",False)):
             self.w.change_ticket_status()
