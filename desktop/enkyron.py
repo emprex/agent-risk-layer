@@ -26985,8 +26985,8 @@ class EnkyronWindow(QMainWindow):
             self.note_editor.setPlainText(body)
             self.note_draft_suppress = False
             self.note_draft_notice.setText(
-                "Recovered unsent Work Note draft · revision {} · "
-                "template not selected".format(revision)
+                ("Recovered unsent Work Note draft · revision {} · "
+                 "template not selected").format(revision)
             )
         else:
             self.note_draft_notice.setText(
