@@ -271,7 +271,8 @@ test('ENK-TICKET-02 internal start self-assigns atomically without touching asse
   const writes=db.calls.filter(x=>/^UPDATE |^INSERT /.test(x.sql));
   assert.equal(writes.length,4);
   assert.match(writes[0].sql,/assigned_to/);
-  assert.equal(writes[1].params[2],'assigned');
+  assert.match(writes[1].sql,/assigned/);
+  assert.equal(writes[1].params[2],'Self-assigned for routine internal work');
   assert.deepEqual(writes[1].params.slice(0,2),[ids[0],ticketId]);
   assert.equal(writes[3].params[2], 'new -> in_progress');
   assert.equal(db.calls.at(-2).sql,'COMMIT');
