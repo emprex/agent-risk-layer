@@ -23598,7 +23598,9 @@ class EnkyronWindow(QMainWindow):
         self.assessment_link_button.setVisible(git_applicable)
         self.scope_review_button.setVisible(linked_assessment)
         self.binding.setVisible(linked_assessment)
-        self.assessment_guide.setVisible(linked_assessment)
+        # Keep the guided assessment intake available before any Git target
+        # is linked; hide it only for ordinary non-assessment tickets.
+        self.assessment_guide.setVisible(git_applicable)
         self.ticket_escalation_notice.setVisible(not routine_internal)
         self.ticket_notes_shortcut.setEnabled(True)
 
