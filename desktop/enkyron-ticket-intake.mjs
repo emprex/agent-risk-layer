@@ -23,6 +23,45 @@ const SENSITIVE_TYPES = new Set([
 ]);
 const TICKET_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
+// Read-only gate for the Section 02 "One Alert Twice" case.
+// The caller must supply verified, immutable source-event / owner / scope
+// references for BOTH tickets. Similar titles or dashboard counts are not proof.
+// A positive preview NEVER closes, links or changes either ticket.
+export function reviewDeskDuplicateEvidence(input) {
+  if(!input || typeof input!=='object' || Array.isArray(input) ||
+      !input.primary || !input.duplicate) throw new Error('Invalid duplicate review');
+  const validate = (ticket, name) => {
+    if(!ticket || typeof ticket!=='object' || Array.isArray(ticket) ||
+        typeof ticket.id!=='string' || !TICKET_ID.test(ticket.id) ||
+        typeof ticket.source_event_id!=='string' ||
+        !/^[A-Za-z0-9_.:-]{1,120}$/.test(ticket.source_event_id) ||
+        typeof ticket.verified_owner_id!=='string' ||
+        !/^[A-Za-z0-9_.:-]{1,120}$/.test(ticket.verified_owner_id) ||
+        typeof ticket.scope_digest!=='string' ||
+        !/^[a-f0-9]{64}$/.test(ticket.scope_digest) ||
+        typeof ticket.status!=='string' ||
+        !Object.hasOwn(TICKET_TRANSITIONS,ticket.status) ||
+        typeof ticket.archived!=='boolean')
+      throw new Error('Invalid '+name+' evidence');
+    return ticket;
+  };
+  const primary=validate(input.primary,'primary ticket');
+  const duplicate=validate(input.duplicate,'duplicate ticket');
+  if(primary.id===duplicate.id) throw new Error('A ticket cannot duplicate itself');
+  const sameSource=primary.source_event_id===duplicate.source_event_id;
+  const sameOwner=primary.verified_owner_id===duplicate.verified_owner_id;
+  const sameScope=primary.scope_digest===duplicate.scope_digest;
+  const primaryOpen=!primary.archived && primary.status!=='closed';
+  const secondaryOpen=!duplicate.archived && duplicate.status!=='closed';
+  return {
+    eligible_for_human_review:sameSource && sameOwner && sameScope && primaryOpen && secondaryOpen,
+    evidence_checks:{same_source_event:sameSource,same_verified_owner:sameOwner,
+      same_scope:sameScope,primary_open:primaryOpen,secondary_open:secondaryOpen},
+    action:'REVIEW_ONLY',
+    warning:'No tickets were linked or closed; the primary ticket must remain open.'
+  };
+}
+
 export function ticketWorkflowProfile(ticket, requestTypes, note=null) {
   const base=TICKET_TRANSITIONS[ticket.status] || [];
   const direct= !ticket.archived_at &&
