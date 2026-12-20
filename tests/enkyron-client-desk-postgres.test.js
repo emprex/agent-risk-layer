@@ -9,6 +9,8 @@ import {
   createDeskTicket, assignDeskTicket, listDeskTickets, updateDeskTicketStatus,
   archiveDeskTicket, restoreDeskTicket
 } from '../desktop/enkyron-ticket-intake.mjs';
+import {readWorkNoteDraft,saveWorkNoteDraft}
+  from '../desktop/enkyron-ticket-note-drafts.mjs';
 
 const url=process.env.ARL_CI_POSTGRES_URL || '';
 function ephemeral() {
@@ -182,4 +184,50 @@ test('real temporary PostgreSQL round-trip: phone intake, assignment, closure, a
     assert.equal(complete.filter(x=>x==='restored').length,1);
     assert.equal(complete.length,15);
   }finally{await pool.end();}
+});
+
+test('ENK-TICKET-06 disposable PostgreSQL: recoverable drafts are not journal events', {
+  skip:!url && 'Only disposable GitHub Actions Postgres may be tested',
+  timeout:45_000
+},async()=>{
+  const pool=new pg.Pool({connectionString:ephemeral(),max:2});
+  try {
+    const created=await createDeskTicket(pool,{
+      source:'manual',client_name:'Internal Synthetic Training',
+      title:'Synthetic note draft recovery',
+      request_text:'CI draft lifecycle without customer or security action.'
+    },'ci-operator');
+    const first=await readWorkNoteDraft(pool,created.id,'ci-operator');
+    assert.equal(first.draft,null);
+    const saved=await saveWorkNoteDraft(pool,{
+      ticket_id:created.id,body:'Training notes, before saving as an official note',
+      expected_revision:null
+    },'ci-operator');
+    assert.equal(saved.revision,1);
+    const recovered=await readWorkNoteDraft(pool,created.id,'ci-operator');
+    assert.match(recovered.draft.body,/Training notes/);
+    const other=await readWorkNoteDraft(pool,created.id,'other-operator');
+    assert.equal(other.draft,null);
+    await assert.rejects(()=>saveWorkNoteDraft(pool,{
+      ticket_id:created.id,body:'Stale window should not overwrite',
+      expected_revision:null
+    },'ci-operator'),/changed/);
+    const second=await saveWorkNoteDraft(pool,{
+      ticket_id:created.id,body:'Continued investigation and next actions',
+      expected_revision:saved.revision
+    },'ci-operator');
+    assert.equal(second.revision,2);
+    const count=(await pool.query(
+      'SELECT COUNT(*)::int AS n FROM arl_workbench_notes WHERE ticket_id=$1',
+      [created.id]
+    )).rows[0].n;
+    assert.equal(count,0);
+    const events=(await pool.query(
+      'SELECT event_type FROM arl_workbench_ticket_events WHERE ticket_id=$1',
+      [created.id]
+    )).rows.map(row=>row.event_type);
+    assert.deepEqual(events,['created']);
+  }finally {
+    await pool.end();
+  }
 });
