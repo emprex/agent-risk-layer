@@ -24249,10 +24249,18 @@ class EnkyronWindow(QMainWindow):
         if ticket.get("archived_at"):
             step = "Archived · history preserved. Restore if you are the archiving operator."
         elif ticket.get("status") == "new":
-            step = "Next: Start Work. ENKYRON assigns this routine ticket to you."
+            step = (
+                "Next: Start Work. ENKYRON assigns this routine ticket to you."
+                if self.ticket_continue_button.isEnabled()
+                else "Start Work unavailable · review assignment and allowed transitions."
+            )
         elif ticket.get("status") == "in_progress":
-            if self.ticket_close_button.isEnabled():
+            if ticket.get("assigned_to") != self.ticket_local_operator:
+                step = "Closure requires the assigned local operator. Check assignment."
+            elif self.ticket_close_button.isEnabled():
                 step = "Ready to close · saved Work Note available. Choose Close Ticket."
+            elif self.ticket_closure_note_id:
+                step = "A Work Note is saved, but closure is not currently authorised."
             else:
                 step = "Next: record a Work Note, save it, then choose Close Ticket."
         elif ticket.get("status") == "closed":
