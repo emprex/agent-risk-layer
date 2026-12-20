@@ -530,6 +530,55 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.assertEqual(self.calls[-1][1], "pending review")
         self.assertEqual(len(self.calls), 1)
 
+    def test_queue_toolbar_has_separate_search_and_secondary_action_rows(self):
+        """Keep every existing filter accessible without one overloaded toolbar."""
+        ticket_index = self.w.ticket_views.widget(0)
+        layout = ticket_index.layout()
+        primary = layout.itemAt(1).layout()
+        secondary = layout.itemAt(2).layout()
+        self.assertIsNotNone(primary)
+        self.assertIsNotNone(secondary)
+        primary_controls = [
+            primary.itemAt(i).widget() for i in range(primary.count())
+        ]
+        secondary_controls = [
+            secondary.itemAt(i).widget() for i in range(secondary.count())
+        ]
+        self.assertIn(self.w.search, primary_controls)
+        self.assertIn(self.w.ticket_status_filter, primary_controls)
+        self.assertNotIn(self.w.my_tickets, primary_controls)
+        self.assertIn(self.w.my_tickets, secondary_controls)
+        self.assertIn(self.w.show_archived, secondary_controls)
+        self.assertIn(self.w.ticket_clear_filters, secondary_controls)
+        self.assertTrue(any(
+            isinstance(widget, QPushButton) and widget.text() == "Refresh tickets"
+            for widget in secondary_controls
+        ))
+        self.assertEqual(self.calls, [])
+
+    def test_routine_request_is_plain_but_assessment_context_is_preserved(self):
+        """The UI may hide technical clutter; it must not rewrite ticket data."""
+        ticket = {
+            "scope_text": "Prepare internal training materials",
+            "system_owner": "Synthetic assessment owner",
+            "target_reference": "git://synthetic.example/project",
+            "target_kind": "git",
+        }
+        original = dict(ticket)
+        routine = self.w._ticket_request_display(ticket, "routine_internal")
+        self.assertEqual(routine, ticket["scope_text"])
+        self.assertNotIn("Target:", routine)
+        reviewed = self.w._ticket_request_display(ticket, "reviewed")
+        self.assertIn("System owner (historical intake)", reviewed)
+        self.assertIn("git://synthetic.example/project", reviewed)
+        self.assertIn(ticket["scope_text"], reviewed)
+        self.assertEqual(
+            self.w._ticket_request_display(ticket, None), reviewed,
+            "Unknown profiles must retain full technical context",
+        )
+        self.assertEqual(ticket, original)
+        self.assertEqual(self.calls, [])
+
     def test_compact_manual_ticket_intake_hides_optional_contact_until_needed(self):
         self.w.open_new_ticket()
         try:
