@@ -5,7 +5,16 @@ import {requireTicketId} from './enkyron-contract.mjs';
 
 export const REQUEST_TYPES=Object.freeze([
   'commercial_question','assessment_request','security_incident',
-  'support_request','change_request','consultation'
+  'support_request','change_request','consultation',
+  'internal_training','internal_project','research_development',
+  'security_investigation','false_positive_investigation',
+  'internal_administration','other'
+]);
+// Existing assessment_request remains the canonical key for Security Assessment.
+// These categories are administrative metadata, never security verdicts.
+export const ROUTINE_INTERNAL_TYPES=Object.freeze([
+  'internal_training','internal_project','research_development',
+  'internal_administration'
 ]);
 export const TRIAGE_LEVELS=Object.freeze(['low','medium','high']);
 export const TICKET_PRIORITIES=Object.freeze(['low','normal','high','critical']);
@@ -32,9 +41,12 @@ export function validateTicketTriage(input){
     throw new Error('Missing or invalid expected triage revision');
   if(input.confirmed!==true)throw new Error('Human confirmation required');
   const note=input.review_note;
+  const minimum=ROUTINE_INTERNAL_TYPES.includes(input.request_type)?0:30;
   if(typeof note!=='string'||CONTROL.test(note)||
-    note.trim().length<30||note.trim().length>500)
-    throw new Error('Triage rationale must contain 30-500 characters');
+    note.trim().length<minimum||note.trim().length>2000)
+    throw new Error(minimum
+      ? 'Triage rationale must contain 30-2000 characters'
+      : 'Internal triage rationale must not exceed 2000 characters');
   return {ticket_id,request_type:input.request_type,impact:input.impact,
     urgency:input.urgency,priority:input.priority,
     review_note:note.trim(),expected_latest_id:previous};
