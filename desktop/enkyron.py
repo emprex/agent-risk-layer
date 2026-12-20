@@ -23801,11 +23801,18 @@ class EnkyronWindow(QMainWindow):
         self.triage_type = QComboBox()
         for label, code in (
             ("Commercial question", "commercial_question"),
-            ("Assessment request", "assessment_request"),
+            ("Security Assessment", "assessment_request"),
             ("Security incident", "security_incident"),
+            ("Security Investigation", "security_investigation"),
+            ("False Positive Investigation", "false_positive_investigation"),
             ("Support request", "support_request"),
             ("Change request", "change_request"),
             ("Consultation", "consultation"),
+            ("Internal Training", "internal_training"),
+            ("Internal Project", "internal_project"),
+            ("Research and Development", "research_development"),
+            ("Internal Administration", "internal_administration"),
+            ("Other", "other"),
         ):
             self.triage_type.addItem(label, code)
         self.triage_type.insertItem(0, "Select request type…", None)
@@ -23832,8 +23839,8 @@ class EnkyronWindow(QMainWindow):
         self.triage_note = QPlainTextEdit()
         self.triage_note.setMaximumHeight(100)
         self.triage_note.setPlaceholderText(
-            "Record your reasons (30–500 characters). No implicit client "
-            "approval, testing authorisation or invoice."
+            "Optional for routine internal requests; otherwise at least "
+            "30 characters (maximum 2000). No testing authorisation is implied."
         )
         layout.addWidget(self.triage_note)
         self.triage_confirm = QCheckBox(
@@ -23862,20 +23869,23 @@ class EnkyronWindow(QMainWindow):
                     "Select request type, impact, urgency and priority."
                 )
                 return
-            if not 30 <= len(note) <= 500 or not self.triage_confirm.isChecked():
+            routine_internal = self.triage_type.currentData() in (
+                "internal_training", "internal_project", "research_development",
+                "internal_administration",
+            )
+            if len(note) > 2000 or (not routine_internal and len(note) < 30):
                 QMessageBox.warning(
                     dialog, "Review required",
-                    "Enter a 30–500 character rationale and confirm the review."
+                    "For non-routine requests, provide at least 30 characters. "
+                    "The maximum is 2000 characters."
                 )
                 return
-            if QMessageBox.question(
-                dialog, "Confirm business triage",
-                "Record this classification without creating an assessment, "
-                "contract, customer message or invoice?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No
-            ) != QMessageBox.StandardButton.Yes:
+            if not self.triage_confirm.isChecked():
+                QMessageBox.warning(dialog, "Review required",
+                    "Confirm the business classification before saving.")
                 return
+            # The explicit review checkbox is the operator's confirmation.
+            # Do not require a second modal confirmation for metadata-only triage.
             payload = {
                 "ticket_id": ticket_id,
                 "request_type": self.triage_type.currentData(),
