@@ -54,6 +54,59 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         finally:
             DesktopBridge.call=self.original
 
+    def test_duplicate_links_missing_schema_are_not_offered_as_available(self):
+        self.w.load_ticket_duplicate_links(TICKET)
+        self.assertEqual(self.calls[-1][0], "ticket-duplicate-links")
+        self.calls[-1][3]({
+            "available": False, "items": [],
+            "notice": "Duplicate-link migration 129 not installed."
+        }, None)
+        self.assertFalse(self.w.ticket_duplicate_link_button.isEnabled())
+        self.assertFalse(self.w.ticket_duplicate_close_button.isEnabled())
+        self.assertIn("129", self.w.ticket_duplicate_notice.text())
+
+    def test_duplicate_links_never_close_primary_by_display(self):
+        self.w.current_ticket.update({
+            "status": "resolved", "assigned_to": "emprex", "archived_at": None
+        })
+        self.w.ticket_local_operator = "emprex"
+        self.w.load_ticket_duplicate_links(TICKET)
+        self.calls[-1][3]({"available": True, "items": [{
+            "id": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+            "primary_ticket_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            "duplicate_ticket_id": TICKET,
+        }]}, None)
+        self.assertFalse(self.w.ticket_duplicate_link_button.isEnabled())
+        self.assertTrue(self.w.ticket_duplicate_close_button.isEnabled())
+        self.assertIn("Linked duplicate", self.w.ticket_duplicate_notice.text())
+        self.assertFalse(any(action == "ticket-duplicate-close" for action, _, _, _ in self.calls))
+
+    def test_duplicate_close_confirmation_requests_exact_duplicate_only(self):
+        self.w.current_ticket.update({
+            "status": "resolved", "assigned_to": "emprex", "archived_at": None
+        })
+        self.w.ticket_local_operator = "emprex"
+        primary = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        self.w.load_ticket_duplicate_links(TICKET)
+        self.calls[-1][3]({"available": True, "items": [{
+            "id": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+            "primary_ticket_id": primary,
+            "duplicate_ticket_id": TICKET
+        }]}, None)
+        rationale = ("The duplicate is resolved, evidence was reviewed, and "
+                     "the primary investigation remains in progress.")
+        with patch.object(QInputDialog, "getMultiLineText",
+                          return_value=(rationale, True)), patch.object(
+                QMessageBox, "question",
+                return_value=QMessageBox.StandardButton.Yes):
+            self.w.close_ticket_duplicate()
+        self.assertEqual(self.calls[-1][0], "ticket-duplicate-close")
+        payload = self.calls[-1][2]
+        self.assertEqual(payload["primary_ticket_id"], primary)
+        self.assertEqual(payload["duplicate_ticket_id"], TICKET)
+        self.assertEqual(payload["expected_duplicate_status"], "resolved")
+        self.assertTrue(payload["confirmed"])
+
     def test_work_notes_are_readable_and_empty_actions_collapse(self):
         """Existing widget test: no data writes, schema changes or new dossier."""
         self.assertGreaterEqual(self.w.notes_view.minimumHeight(), 340)
