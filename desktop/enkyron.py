@@ -23548,6 +23548,9 @@ class EnkyronWindow(QMainWindow):
         self.intake_contact_toggle.setChecked(
             self.intake_source.currentData() == "phone"
         )
+        self.toggle_ticket_contact_details(
+            self.intake_contact_toggle.isChecked()
+        )
         self.update_ticket_intake_source()
         self.intake_title = QLineEdit()
         self.intake_title.setMaxLength(160)
