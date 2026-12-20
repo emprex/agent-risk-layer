@@ -71,6 +71,11 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.w.open_ticket_duplicate_link()
         dialog = self.w.ticket_duplicate_dialog
         self.assertTrue(dialog.isVisible())
+        from PySide6.QtWidgets import QComboBox
+        primary_choice = dialog.findChildren(QComboBox)
+        self.assertEqual(len(primary_choice), 1)
+        self.assertGreater(primary_choice[0].count(), 1)
+        primary_choice[0].setCurrentIndex(1)
         edits = dialog.findChildren(QLineEdit)
         self.assertEqual(len(edits), 5)
         values = [
