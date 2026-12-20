@@ -24232,11 +24232,9 @@ class EnkyronWindow(QMainWindow):
             return
         self.tabs.setCurrentIndex(2)
         self.note_editor.setFocus()
-        QTimer.singleShot(
-            0, lambda: self.ticket_notes_scroll.ensureWidgetVisible(
-                self.note_editor, 16, 24
-            )
-        )
+        # Move the scroll position immediately. A delayed lambda can run
+        # after the owning Qt window has been destroyed during navigation.
+        self.ticket_notes_scroll.ensureWidgetVisible(self.note_editor, 16, 24)
 
     def update_ticket_workflow_guidance(self):
         """Describe only server-authorised routine actions, never invent access."""
