@@ -103,7 +103,7 @@ import {
   createDeskTicket, updateDeskTicketStatus, validateIntake, validateStatusChange,
   listDeskTickets,
   assignDeskTicket, archiveDeskTicket, validateAssignment, validateArchive,
-  TICKET_TRANSITIONS
+  readTicketWorkflow
 } from './enkyron-ticket-intake.mjs';
 
 // PSA planning uses the same Debian peer-authenticated operator as the CRM.
@@ -205,9 +205,12 @@ async function ticketDetails(pool, id) {
      ORDER BY created_at DESC,id DESC LIMIT 100`, [ticketId]
   )).rows;
   const triage=await readTicketTriage(pool,ticketId);
-  return { ticket, notes, events, triage,
-    local_operator: os.userInfo().username,
-    allowed_statuses: ticket.archived_at ? [] : TICKET_TRANSITIONS[ticket.status] || [] };
+  const workflow=await readTicketWorkflow(pool,ticket);
+  return {ticket,notes,events,triage,
+    local_operator:os.userInfo().username,
+    allowed_statuses:workflow.allowed_statuses,
+    workflow_profile:workflow.profile,
+    closure_note_id:workflow.closure_note_id};
 }
 
 async function masterDetails(pool, ticketId) {
