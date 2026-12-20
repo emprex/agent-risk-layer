@@ -287,13 +287,18 @@ async function saveNote(pool, payload) {
     // Drafts are not historical notes. Clear only this operator's draft,
     // within the same transaction as the official Work Note and its event.
     // Older deployments without migration 128 retain normal note saving.
+    await client.query('SAVEPOINT work_note_draft_cleanup');
     try {
       await client.query(
         'DELETE FROM enkyron_ticket_note_drafts WHERE ticket_id=$1 AND operator=$2',
         [ticketId,operator]
       );
+      await client.query('RELEASE SAVEPOINT work_note_draft_cleanup');
     } catch(error) {
       if(error?.code!=='42P01')throw error;
+      // A missing draft migration must not abort the manual Work Note transaction.
+      await client.query('ROLLBACK TO SAVEPOINT work_note_draft_cleanup');
+      await client.query('RELEASE SAVEPOINT work_note_draft_cleanup');
     }
     await client.query('COMMIT');
     return { saved: true, id };
