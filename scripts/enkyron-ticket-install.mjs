@@ -147,6 +147,20 @@ function run(cmd,args,options={}){
   return x.stdout||'';
 }
 
+function requireRestoreTools() {
+  // Fail before making a possibly large recovery archive if Debian's
+  // throw-away cluster utility or pg_restore is unavailable.
+  const virtual=spawnSync('pg_virtualenv',['-h'],{
+    encoding:'utf8',timeout:5000,stdio:['ignore','pipe','pipe']
+  });
+  if(virtual.error)fail('pg_virtualenv is not installed; no backup created');
+  const restore=spawnSync('pg_restore',['--version'],{
+    encoding:'utf8',timeout:5000,stdio:['ignore','pipe','pipe']
+  });
+  if(restore.error||restore.status!==0)
+    fail('pg_restore unavailable; no backup created');
+}
+
 async function backupLiveDatabase(operator) {
   const dir=path.join(os.homedir(),'.local','share','enkyron','backups');
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
@@ -276,6 +290,7 @@ async function rehearseOnly(){
   if(!review.plan_ready_for_review)
     fail('read-only preflight not ready; no backup made');
   reviewedSources();
+  requireRestoreTools();
   const backup=await backupLiveDatabase(os.userInfo().username);
   await rehearseBackup(backup);
   console.log('ENK-TICKET rehearsal passed on a throw-away PostgreSQL 17 cluster. '+
@@ -302,6 +317,7 @@ async function applyLive(){
   }finally{rl.close();}
   if(answer!=='INSTALL ENK-TICKET 126-128')
     fail('operator did not confirm');
+  requireRestoreTools();
   const backup=await backupLiveDatabase(os.userInfo().username);
   console.log('Private PostgreSQL backup created and archive listing verified. '+
     'It is not encrypted; protect the file with operating-system permissions.');
