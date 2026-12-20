@@ -447,6 +447,45 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.assertIn("No tickets assigned to you",self.w.list_notice.text())
         self.assertFalse(any(c[0].endswith("-save") or c[0]=="ticket-status" for c in self.calls))
 
+    def test_ticket_search_debounce_and_database_status_filter(self):
+        self.assertIsNone(self.w.ticket_status_filter.currentData())
+        self.w.search.setText("Critical training")
+        self.assertTrue(self.w.ticket_search_timer.isActive())
+        self.assertEqual(self.calls, [], "Typing does not send every keystroke")
+        self.w.ticket_search_timer.stop()
+        status = self.w.ticket_status_filter.findData("in_progress")
+        self.assertGreater(status, 0)
+        self.w.ticket_status_filter.setCurrentIndex(status)
+        self.assertEqual(self.calls[-1][0], "ticket-list")
+        self.assertEqual(self.calls[-1][2], {
+            "search": "Critical training",
+            "status": "in_progress",
+            "mine_only": False,
+            "include_archived": False,
+        })
+        self.w.my_tickets.setChecked(True)
+        self.w.show_archived.setChecked(True)
+        self.assertEqual(self.calls[-1][0], "ticket-list")
+        self.assertTrue(self.calls[-1][2]["mine_only"])
+        self.assertTrue(self.calls[-1][2]["include_archived"])
+        self.w.ticket_clear_filters.click()
+        self.assertEqual(self.w.search.text(), "")
+        self.assertIsNone(self.w.ticket_status_filter.currentData())
+        self.assertFalse(self.w.my_tickets.isChecked())
+        self.assertFalse(self.w.show_archived.isChecked())
+        self.assertEqual(self.calls[-1][0], "tickets")
+        self.assertFalse(self.w.ticket_search_timer.isActive())
+        self.assertFalse(any(c[0] == "ticket-status" for c in self.calls))
+
+    def test_ticket_search_enter_flushes_debounce_once(self):
+        self.w.search.setText("pending review")
+        self.assertTrue(self.w.ticket_search_timer.isActive())
+        self.w.search.returnPressed.emit()
+        self.assertFalse(self.w.ticket_search_timer.isActive())
+        self.assertEqual(self.calls[-1][0], "tickets")
+        self.assertEqual(self.calls[-1][1], "pending review")
+        self.assertEqual(len(self.calls), 1)
+
     def test_new_ticket_from_company_prefills_exact_identity_but_never_auto_links(self):
         company_id="33333333-4444-4555-8666-777777777777"
         self.w.crm_company_id=company_id
