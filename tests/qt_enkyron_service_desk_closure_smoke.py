@@ -350,6 +350,22 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         )
         self.assertEqual(self.calls, [])
 
+    def test_security_evidence_template_is_optional_and_preserves_draft(self):
+        self.w.note_editor.setPlainText("Existing L1 observation")
+        idx = self.w.note_template.findData("security_evidence")
+        self.assertGreater(idx, 0)
+        self.w.note_template.setCurrentIndex(idx)
+        first = self.w.note_editor.toPlainText()
+        self.assertTrue(first.startswith("Existing L1 observation"))
+        self.assertIn("Source system / source event ID:", first)
+        self.assertIn("Approved scope (if applicable):", first)
+        self.assertIn("Acknowledgement / verification evidence:", first)
+        self.assertIn("Evidence gaps and uncertainty:", first)
+        self.assertEqual(self.w.note_template.currentData(), None)
+        self.w.note_template.setCurrentIndex(idx)
+        self.assertEqual(self.w.note_editor.toPlainText(), first)
+        self.assertEqual(self.calls, [])
+
     def test_reselecting_same_template_does_not_duplicate_it(self):
         self.w.note_editor.clear()
         idx = self.w.note_template.findData("training")
