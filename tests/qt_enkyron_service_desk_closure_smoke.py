@@ -353,6 +353,13 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.assertEqual(self.w.note_editor.toPlainText(), first)
         self.assertEqual(self.w.note_template.currentData(), None)
 
+    def test_history_shows_multiline_review_without_changing_saved_data(self):
+        source = r"in_progress -> closed\nHuman completion review: Verified"
+        display = self.w.ticket_history_detail_display(source)
+        self.assertIn("\n    Human completion review", display)
+        self.assertEqual(source, r"in_progress -> closed\nHuman completion review: Verified")
+        self.assertEqual(self.calls, [])
+
     def test_no_saved_draft_starts_with_no_selected_template(self):
         self.w.note_editor.clear()
         self.w.note_template.setCurrentIndex(0)
