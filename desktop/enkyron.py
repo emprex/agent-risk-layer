@@ -24534,24 +24534,10 @@ class EnkyronWindow(QMainWindow):
         if not ticket or not self.current_id or ticket.get("status") != "closed":
             return
         if ticket.get("archived_at"):
+            self.restore_archived_ticket()
             return
-        reason, accepted = QInputDialog.getText(
-            self, "Archive closed ticket", "Reason for archival (min. 10 characters):"
-        )
-        if not accepted:
-            return
-        if len(reason.strip()) < 10:
-            QMessageBox.warning(self, "Archive blocked", "Explain the reason in at least 10 characters.")
-            return
-        answer = QMessageBox.question(
-            self, "Confirm archival",
-            "Archive ticket {}? The ticket, notes and history will be preserved. "
-            "This action is recorded.".format(ticket["ticket_number"]),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
+        # The explicit Archive button is the operator's decision. PostgreSQL
+        # supplies the closure-derived default reason; no second form/dialog.
         ticket_id = self.current_id
         self.archive_button.setEnabled(False)
 
@@ -24572,7 +24558,40 @@ class EnkyronWindow(QMainWindow):
 
         self.bridge.call(
             "ticket-archive",
-            payload={"ticket_id": ticket_id, "reason": reason}, callback=completed,
+            payload={"ticket_id": ticket_id}, callback=completed,
+        )
+
+    def restore_archived_ticket(self):
+        """Restore without altering history; backend restricts to archiver."""
+        ticket = self.current_ticket
+        if not ticket or not self.current_id or not ticket.get("archived_at"):
+            return
+        if ticket.get("archived_by") != self.ticket_local_operator:
+            QMessageBox.warning(
+                self, "Restore unavailable",
+                "Only the operator who archived this ticket can restore it."
+            )
+            return
+        ticket_id = self.current_id
+        self.archive_button.setEnabled(False)
+
+        def completed(data, error):
+            if ticket_id != self.current_id:
+                return
+            if error or not isinstance(data, dict) or data.get("restored") is not True:
+                self.show_error(error or "Restore was refused")
+                self.archive_button.setEnabled(True)
+                return
+            self.status.setText(
+                "Ticket restored from archive. Historical records are preserved."
+            )
+            self.current_ticket = None
+            self.current_id = None
+            self.show_ticket_index()
+            self.load_tickets()
+
+        self.bridge.call(
+            "ticket-restore", payload={"ticket_id": ticket_id}, callback=completed
         )
 
     def load_tickets(self):
@@ -24892,7 +24911,24 @@ class EnkyronWindow(QMainWindow):
             self.assign_button.setEnabled(
                 active and ticket["status"] != "closed" and is_local_owner
             )
-            self.archive_button.setEnabled(active and ticket["status"] == "closed")
+            is_archived = bool(ticket.get("archived_at"))
+            can_restore = (
+                is_archived and ticket.get("archived_by") == self.ticket_local_operator
+                and ticket["status"] == "closed"
+            )
+            self.archive_button.setText(
+                "Restore ticket" if is_archived else "Archive closed ticket"
+            )
+            self.archive_button.setToolTip(
+                "Restore the closed ticket and retain every archived event."
+                if can_restore else
+                "Only the original archiving operator can restore this ticket."
+                if is_archived else
+                "Archive this closed ticket in one action; full history is retained."
+            )
+            self.archive_button.setEnabled(
+                (active and ticket["status"] == "closed") or can_restore
+            )
             triage = data.get("triage") or {}
             review = triage.get("current") or {}
             self._apply_ticket_visual_context(ticket, review, linked_assessment)
