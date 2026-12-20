@@ -26621,29 +26621,29 @@ class EnkyronWindow(QMainWindow):
         template = self.note_template.currentData()
         blocks = {
             "training": (
-                "Training objective:\\n"
-                "Activities completed:\\n"
-                "Skills practised:\\n"
-                "References / evidence:\\n"
-                "Outcome:\\n"
+                "Training objective:\n"
+                "Activities completed:\n"
+                "Skills practised:\n"
+                "References / evidence:\n"
+                "Outcome:\n"
                 "Next actions:"
             ),
             "investigation": (
-                "Investigation scope:\\n"
-                "Evidence references:\\n"
-                "Technical findings:\\n"
-                "Analyst conclusion:\\n"
+                "Investigation scope:\n"
+                "Evidence references:\n"
+                "Technical findings:\n"
+                "Analyst conclusion:\n"
                 "Next actions:"
             ),
             "next_action": (
-                "Action taken:\\n"
-                "Observed result:\\n"
-                "Next action:\\n"
+                "Action taken:\n"
+                "Observed result:\n"
+                "Next action:\n"
                 "Owner / follow-up:"
             ),
             "update": (
-                "Work completed:\\n"
-                "Observations:\\n"
+                "Work completed:\n"
+                "Observations:\n"
                 "Outstanding items:"
             ),
         }
@@ -26652,7 +26652,7 @@ class EnkyronWindow(QMainWindow):
             return
         existing = self.note_editor.toPlainText()
         self.note_editor.setPlainText(
-            existing + ("\\n\\n" if existing and not existing.endswith("\\n") else "")
+            existing + ("\n\n" if existing and not existing.endswith("\n") else "")
             + text
         )
         self.note_editor.setFocus()
