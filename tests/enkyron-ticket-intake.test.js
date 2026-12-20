@@ -485,11 +485,11 @@ test('ENK-TICKET-10 filters server-side before the 100-ticket bound, no writes',
   assert.equal(response.items.length,0);
   assert.equal(queries.length,1);
   const q=queries[0];
-  assert.match(q.sql,/t.status=\\$6::text/);
+  assert.match(q.sql,/t.status=\$6::text/);
   assert.match(q.sql,/LIMIT 101/);
-  assert.match(q.sql,/t.assigned_to=\\$5/);
+  assert.match(q.sql,/t.assigned_to=\$5/);
   assert.deepEqual(q.args,['incident','%incident%',true,true,'localoperator','waiting']);
-  assert.ok(queries.every(q=>/^\\s*SELECT/.test(q.sql)));
+  assert.ok(queries.every(q=>/^\s*SELECT/.test(q.sql)));
   await assert.rejects(
     ()=>listDeskTickets(pool,'','localoperator',{status:'waiting;--'}),
     /Invalid ticket queue status/
