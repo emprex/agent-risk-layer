@@ -394,16 +394,20 @@ export async function assignDeskTicket(pool, data, actor, options={}) {
 
 export function validateArchive(data) {
   if (!data || typeof data!=='object' || Array.isArray(data)
+      || Object.keys(data).some(key=>!['ticket_id','reason'].includes(key))
       || typeof data.ticket_id !== 'string' || !TICKET_ID.test(data.ticket_id)) {
     throw new Error('Invalid ticket archive request');
   }
-  const reason=field(data.reason,'archive reason',500,true);
-  if (reason.length<10) throw new Error('Archive reason must contain at least 10 characters');
+  // Routine archival reuses the existing CLOSED decision. A manual reason
+  // remains possible for exceptional historical cases.
+  const reason=field(data.reason??'','archive reason',500);
+  if (reason && reason.length<10)
+    throw new Error('Archive reason must contain at least 10 characters');
   return {ticketId:data.ticket_id,reason};
 }
 
-// Archive is NOT deletion. Only a CLOSED ticket can be archived, its notes
-// and events stay in PostgreSQL; restoring is a future RBAC-governed action.
+// Archiving is a reversible state, never a deletion. All historical evidence,
+// Work Notes, attachments and audit events remain in PostgreSQL.
 export async function archiveDeskTicket(pool, data, actor, options={}) {
   const {ticketId,reason}=validateArchive(data);
   const operator=field(actor,'local operator',120,true);
@@ -416,17 +420,56 @@ export async function archiveDeskTicket(pool, data, actor, options={}) {
     if (!existing) throw new Error('Ticket not found');
     if (existing.archived_at) throw new Error('Ticket already archived');
     if (existing.status!=='closed') throw new Error('Close ticket before archiving');
+    const archiveReason=reason || 'Archived after recorded ticket closure';
     await client.query(
       'UPDATE arl_workbench_tickets '+
       'SET archived_at=NOW(),archived_by=$1,archive_reason=$2,updated_at=NOW() '+
       'WHERE id=$3',
-      [operator,reason,ticketId]
+      [operator,archiveReason,ticketId]
     );
     await client.query(
       'INSERT INTO arl_workbench_ticket_events '+
       "(id,ticket_id,event_type,detail,actor) VALUES ($1,$2,'archived',$3,$4)",
-      [uuid(),ticketId,'Archive reason: '+reason,operator]
+      [uuid(),ticketId,'Archive reason: '+archiveReason,operator]
     );
-    return {ticket_id:ticketId,archived:true,archived_by:operator};
+    return {ticket_id:ticketId,archived:true,archived_by:operator,
+      archive_reason:archiveReason};
+  });
+}
+
+export function validateRestore(data) {
+  if (!data || typeof data!=='object' || Array.isArray(data)
+      || Object.keys(data).some(key=>key!=='ticket_id')
+      || typeof data.ticket_id!=='string' || !TICKET_ID.test(data.ticket_id))
+    throw new Error('Invalid ticket restore request');
+  return {ticketId:data.ticket_id};
+}
+
+// Until multi-user RBAC exists, only the same local operator who archived
+// the ticket can restore it. Archive/restore events remain append-only.
+export async function restoreDeskTicket(pool, data, actor, options={}) {
+  const {ticketId}=validateRestore(data);
+  const operator=field(actor,'local operator',120,true);
+  const uuid=options.uuid??randomUUID;
+  return transaction(pool,async client=>{
+    const row=(await client.query(
+      'SELECT status,archived_at,archived_by FROM arl_workbench_tickets '+
+      'WHERE id=$1 FOR UPDATE',[ticketId]
+    )).rows[0];
+    if(!row)throw new Error('Ticket not found');
+    if(!row.archived_at)throw new Error('Ticket is not archived');
+    if(row.status!=='closed')throw new Error('Only a closed archived ticket can be restored');
+    if(row.archived_by!==operator)
+      throw new Error('Only the local operator who archived this ticket can restore it');
+    await client.query(
+      'UPDATE arl_workbench_tickets SET archived_at=NULL,archived_by=NULL,'+
+      'archive_reason=NULL,updated_at=NOW() WHERE id=$1',[ticketId]
+    );
+    await client.query(
+      'INSERT INTO arl_workbench_ticket_events '+
+      "(id,ticket_id,event_type,detail,actor) VALUES ($1,$2,'restored',$3,$4)",
+      [uuid(),ticketId,'Restored closed ticket from archive',operator]
+    );
+    return {ticket_id:ticketId,restored:true,status:'closed'};
   });
 }
