@@ -112,6 +112,13 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
                 self.app.processEvents()
         self.assertNotIn("SYNTHETIC UAT-04", self.w.windowTitle())
 
+    def test_handover_notice_never_calls_assignment_an_acknowledgement(self):
+        message = self.w.ticket_escalation_notice.text()
+        self.assertIn("NOT a human handover acknowledgement", message)
+        self.assertIn("authenticated multi-user roles", message)
+        self.assertFalse(self.w.ticket_escalate_button.isEnabled())
+        self.assertEqual(self.calls, [])
+
     def test_ticket_visual_design_uses_mail_outline_icons_and_context(self):
         self.assertFalse(self.w.archive_button.icon().isNull())
         self.assertFalse(self.w.ticket_notes_shortcut.icon().isNull())
