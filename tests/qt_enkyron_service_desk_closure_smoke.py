@@ -126,6 +126,16 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.assertTrue(self.w.ticket_notes_shortcut.isEnabled())
         self.w.ticket_notes_shortcut.click()
         self.assertEqual(self.w.tabs.currentIndex(), 2)
+        # A new assessment request must retain its guided intake even
+        # before a repository target is linked.
+        unlinked = {"status": "new", "target_kind": "other"}
+        self.w._apply_ticket_visual_context(
+            unlinked, {"request_type": "assessment_request", "priority": "normal"},
+            False,
+        )
+        self.assertFalse(self.w.assessment_guide.isHidden())
+        self.assertFalse(self.w.assessment_link_button.isHidden())
+        self.assertTrue(self.w.scope_review_button.isHidden())
         assessment = {"status": "in_progress", "target_kind": "git"}
         self.w._apply_ticket_visual_context(
             assessment, {"request_type": "assessment_request", "priority": "high"},
