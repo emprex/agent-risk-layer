@@ -138,7 +138,7 @@ QFrame#topbar { background: #10263b; border: 0; }
 QFrame#topbar QLabel { color: #f8fbff; }
 QFrame#sidebar { background: #172e44; border: 0; }
 QListWidget#ticketList { background: white; color: #20354a; border: 1px solid #d8e2ea; border-radius: 6px; outline: 0; }
-QListWidget#ticketList::item { padding: 14px 18px; border-bottom: 1px solid #e1e8ed; }
+QListWidget#ticketList::item { padding: 8px 12px; border-bottom: 1px solid #e1e8ed; }
 QListWidget#ticketList::item:selected { background: #d7edf1; color: #17364c; }
 QFrame#sidebar QLabel { color: #ecf5fa; }
 QFrame#navigation { background: #10263b; border: 0; }
@@ -1069,7 +1069,7 @@ class EnkyronWindow(QMainWindow):
         detail_nav.addWidget(self.ticket_documents_button)
         detail_nav.addStretch()
         body.addLayout(detail_nav)
-        self.title = QLabel("Select a customer ticket")
+        self.title = QLabel("Select a ticket")
         self.title.setObjectName("heading")
         self.title.setWordWrap(True)
         body.addWidget(self.title)
@@ -24832,6 +24832,16 @@ class EnkyronWindow(QMainWindow):
             "ticket-restore", payload={"ticket_id": ticket_id}, callback=completed
         )
 
+    @staticmethod
+    def _ticket_request_display(ticket, workflow_profile):
+        """Compact routine request display; never modify the canonical ticket."""
+        if workflow_profile == "routine_internal":
+            return ticket.get("scope_text") or ""
+        return "System owner (historical intake): {}\nTarget: {} ({})\n\n{}".format(
+            ticket["system_owner"], ticket["target_reference"],
+            ticket["target_kind"], ticket["scope_text"]
+        )
+
     def load_tickets(self):
         self.ticket_search_timer.stop()
         self.list_seq += 1
@@ -25078,10 +25088,7 @@ class EnkyronWindow(QMainWindow):
             self.title.setText("{}   |   {}".format(ticket["ticket_number"], ticket["title"]))
             self._refresh_ticket_identity_labels()
             self.scope.setPlainText(
-                "System owner (historical intake): {}\nTarget: {} ({})\n\n{}".format(
-                    ticket["system_owner"], ticket["target_reference"],
-                    ticket["target_kind"], ticket["scope_text"]
-                )
+                self._ticket_request_display(ticket, data.get("workflow_profile"))
             )
             self.binding.setPlainText(
                 "Project: {}\nAssessment: {}\nIntake permission reference (not verified): {}".format(
