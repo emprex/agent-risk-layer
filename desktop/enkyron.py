@@ -1229,12 +1229,40 @@ class EnkyronWindow(QMainWindow):
         self.ticket_actions = []
         self.ticket_actions_available = False
         self.ticket_action_dialog = None
-        notes_l.addWidget(section_title("NEW MANUAL OBSERVATION (NOT VERIFIED EVIDENCE)"))
+        notes_l.addWidget(section_title("NEW WORK NOTE"))
+        note_templates = QHBoxLayout()
+        note_templates.addWidget(QLabel("Template"))
+        self.note_template = QComboBox()
+        self.note_template.setObjectName("enkyronWorkNoteTemplate")
+        self.note_template.addItem("Choose a template…", None)
+        self.note_template.addItem("Training report", "training")
+        self.note_template.addItem("Investigation findings", "investigation")
+        self.note_template.addItem("Next action", "next_action")
+        self.note_template.addItem("General work update", "update")
+        self.note_template.currentIndexChanged.connect(self.insert_work_note_template)
+        note_templates.addWidget(self.note_template, 1)
+        notes_l.addLayout(note_templates)
         self.note_editor = make_text_area(False)
-        self.note_editor.setPlaceholderText("Enter factual observations or next actions…")
+        self.note_editor.setPlaceholderText(
+            "Record work performed, evidence references and next actions. "
+            "Manual notes are not automatically verified evidence."
+        )
         self.note_editor.setMinimumHeight(142)
         self.note_editor.setMaximumHeight(240)
         notes_l.addWidget(self.note_editor)
+        self.note_character_count = QLabel("0 / 12000 characters")
+        self.note_character_count.setObjectName("subtle")
+        notes_l.addWidget(
+            self.note_character_count, alignment=Qt.AlignmentFlag.AlignRight
+        )
+        self.note_editor.textChanged.connect(self.update_note_character_count)
+        self.note_save_shortcut = QShortcut(
+            QKeySequence("Ctrl+Return"), self.note_editor
+        )
+        self.note_save_shortcut.setContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self.note_save_shortcut.activated.connect(self.save_note)
         self.save_button = QPushButton("Save note to ticket")
         self.save_button.setObjectName("primary")
         self.save_button.setIcon(_folder_icon("drafts"))
@@ -26587,6 +26615,59 @@ class EnkyronWindow(QMainWindow):
             "A recorded test 'passed' is NOT a control PASS or deployment GO.",
         ]
         self.record_details.setPlainText("\n".join(details))
+
+    def insert_work_note_template(self, _index=None):
+        """Append a structured draft; never replace the operator's text."""
+        template = self.note_template.currentData()
+        blocks = {
+            "training": (
+                "Training objective:\\n"
+                "Activities completed:\\n"
+                "Skills practised:\\n"
+                "References / evidence:\\n"
+                "Outcome:\\n"
+                "Next actions:"
+            ),
+            "investigation": (
+                "Investigation scope:\\n"
+                "Evidence references:\\n"
+                "Technical findings:\\n"
+                "Analyst conclusion:\\n"
+                "Next actions:"
+            ),
+            "next_action": (
+                "Action taken:\\n"
+                "Observed result:\\n"
+                "Next action:\\n"
+                "Owner / follow-up:"
+            ),
+            "update": (
+                "Work completed:\\n"
+                "Observations:\\n"
+                "Outstanding items:"
+            ),
+        }
+        text = blocks.get(template)
+        if not text:
+            return
+        existing = self.note_editor.toPlainText()
+        self.note_editor.setPlainText(
+            existing + ("\\n\\n" if existing and not existing.endswith("\\n") else "")
+            + text
+        )
+        self.note_editor.setFocus()
+        self.note_template.blockSignals(True)
+        self.note_template.setCurrentIndex(0)
+        self.note_template.blockSignals(False)
+
+    def update_note_character_count(self):
+        """Show capacity without truncating or losing unsaved note text."""
+        count = len(self.note_editor.toPlainText().strip())
+        self.note_character_count.setText("{} / 12000 characters".format(count))
+        self.note_character_count.setToolTip(
+            "Shorten the draft before saving; entered text is preserved."
+            if count > 12000 else "Manual Work Note capacity"
+        )
 
     def save_note(self):
         if not self.current_ticket or self.current_ticket["status"] == "closed":
