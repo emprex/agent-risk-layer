@@ -787,6 +787,27 @@ async function main() {
 
 main().catch(error => {
   const message = String(error?.message || '');
+  // Duplicate workflow: expose only a bounded SQLSTATE and a safe, actionable
+  // explanation. Never echo SQL, operands, credentials or DB detail.
+  const duplicateOperation=['ticket-duplicate-link-save','ticket-duplicate-close']
+    .includes(process.argv[2]);
+  const duplicateSqlState=typeof error?.code==='string' &&
+    /^[0-9A-Z]{5}$/.test(error.code)?error.code:'';
+  const duplicateDbRefusals={
+    '23505':'This duplicate is already linked. Refresh the ticket.',
+    '23503':'The referenced ticket no longer exists. Refresh both tickets.',
+    '23514':'The duplicate link violates a database validation rule. Review evidence fields.',
+    '42501':'PostgreSQL operator permissions do not allow recording duplicate links.',
+    '42P01':'Duplicate link schema 129 is unavailable. Verify the migration.',
+    '42703':'Duplicate link schema differs from the expected migration. Review database schema.',
+    '22P02':'A duplicate link identifier was rejected by PostgreSQL.',
+    '40P01':'Concurrent update detected. Refresh the tickets and retry.',
+    '40001':'A concurrent ticket change was detected. Refresh before linking.'
+  };
+  const duplicateSafeError=duplicateOperation && duplicateSqlState ?
+    (duplicateDbRefusals[duplicateSqlState] ||
+     'Duplicate operation could not be saved (SQLSTATE '+duplicateSqlState+
+     '). Review the local database log without changing existing tickets.') : null;
   const expected =
     /^(Invalid |Search |Note |Request |Malformed |Ticket not found|Reopen closed|Unsupported |Local assessment|Control review|Master |No recorded|Verified assessment|Status transition|Reviewed ticket|Ticket completion|Ticket changed|Assign this ticket|title is|required|client is|request description is|Archived |Close ticket|Archive reason|Ticket already|Ticket is not archived|Only the local operator|Work Note draft|Closed or archived tickets|Ticket assignment|Ticket action|Duplicate link|Duplicate closure|Closed or archived|Only the assigned|Technical scope review|Static evidence review|Batch source replay|Batch metadata evidence|Pilot lab handoff|T05 source qualification|PSA |CRM |Calendar )/.test(message);
   const operation=process.argv[2];
@@ -796,6 +817,7 @@ main().catch(error => {
     ? explainLocalError(error)
     : mailOperation ? explainMailOperationError(error)
     : expected ? message.slice(0, 250)
-    : 'Local PostgreSQL operation failed. Check database, permissions and migrations.' });
+    : duplicateSafeError ||
+      'Local PostgreSQL operation failed. Check database, permissions and migrations.' });
   process.exitCode = 1;
 });
