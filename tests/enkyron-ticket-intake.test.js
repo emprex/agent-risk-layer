@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   validateIntake, validateStatusChange, createDeskTicket,
   updateDeskTicketStatus, TICKET_TRANSITIONS, listDeskTickets,
-  validateAssignment, assignDeskTicket, validateArchive, archiveDeskTicket
+  validateAssignment, assignDeskTicket, validateArchive, archiveDeskTicket,
+  ticketWorkflowProfile, readTicketWorkflow
 } from '../desktop/enkyron-ticket-intake.mjs';
 
 const ticketId = '1111111a-2222-4333-8444-555555555555';
@@ -12,15 +13,26 @@ const call = {
   contact_phone:'+44 200 000 0000', contact_email:'help@example.invalid',
   title:'Request a consultation', request_text:'Customer called to discuss a security review.'
 };
-function fakePool({previous='new', sequence='42', assignee=null, archivedAt=null}={}) {
+function fakePool({
+  previous='new',sequence='42',assignee=null,archivedAt=null,types=[],
+  note=null,targetKind='other',linkedProject=null,linkedAssessment=null
+}={}) {
   const calls=[];
   const db={
     query:async (sql,params)=>{
       calls.push({sql,params});
       if (sql.includes('nextval(')) return {rows:[{n:sequence}]};
       if (sql.includes('FOR UPDATE')) return {
-        rows:previous===null?[]:[{status:previous,assessor_name:'localoperator', assigned_to:assignee, archived_at:archivedAt}]
+        rows:previous===null?[]:[{
+          id:ticketId,status:previous,assessor_name:'localoperator',
+          assigned_to:assignee,archived_at:archivedAt,target_kind:targetKind,
+          linked_project_id:linkedProject,linked_assessment_id:linkedAssessment
+        }]
       };
+      if(sql.includes('FROM enkyron_ticket_triage_reviews'))
+        return {rows:types.map(request_type=>({request_type}))};
+      if(sql.includes('FROM arl_workbench_notes'))
+        return {rows:note?[note]:[]};
       return {rows:[]};
     },
     release:()=>calls.push({sql:'RELEASE'})
@@ -90,11 +102,11 @@ test('status change locks ticket and creates chronological event',async()=>{
   assert.deepEqual(result,{ticket_id:ticketId,from:'new',status:'scoping'});
   assert.equal(db.calls[0].sql,'BEGIN');
   assert.match(db.calls[1].sql,/FOR UPDATE/);
-  assert.match(db.calls[2].sql,/UPDATE arl_workbench_tickets/);
-  assert.deepEqual(db.calls[2].params,['scoping',ticketId]);
-  assert.match(db.calls[3].sql,/status_changed/);
-  assert.equal(db.calls[3].params[3],'localoperator');
-  assert.equal(db.calls[4].sql,'COMMIT');
+  assert.match(db.calls[3].sql,/UPDATE arl_workbench_tickets/);
+  assert.deepEqual(db.calls[3].params,['scoping',ticketId]);
+  assert.match(db.calls[4].sql,/status_changed/);
+  assert.equal(db.calls[4].params[3],'localoperator');
+  assert.equal(db.calls[5].sql,'COMMIT');
 });
 
 test('unauthorised status jump and unknown ticket never update records',async()=>{
@@ -108,10 +120,11 @@ test('unauthorised status jump and unknown ticket never update records',async()=
       },'localoperator'),
       previous===null?/Ticket not found/:/Status transition not allowed/
     );
-    assert.deepEqual(db.calls.map(x=>x.sql),[
-      'BEGIN','SELECT status,assessor_name,assigned_to,archived_at FROM arl_workbench_tickets WHERE id=$1 FOR UPDATE',
-      'ROLLBACK','RELEASE'
-    ]);
+    assert.equal(db.calls[0].sql,'BEGIN');
+    assert.match(db.calls[1].sql,/FOR UPDATE/);
+    assert.equal(db.calls.at(-2).sql,'ROLLBACK');
+    assert.equal(db.calls.at(-1).sql,'RELEASE');
+    assert.ok(!db.calls.some(x=>/UPDATE arl_workbench_tickets/.test(x.sql)));
   }
 });
 
@@ -154,13 +167,13 @@ test('ENK-05 reviewed resolve/close appends immutable event under local operator
       ticket_id:ticketId,from:previous,status,event_id:eventId
     });
     assert.equal(db.calls[0].sql,'BEGIN');
-    assert.equal(db.calls[4].sql,'COMMIT');
-    assert.equal(db.calls[5].sql,'RELEASE');
-    assert.match(db.calls[2].sql,/UPDATE arl_workbench_tickets/);
-    assert.match(db.calls[3].sql,/status_changed/);
-    assert.deepEqual(db.calls[3].params.slice(0,2),[eventId,ticketId]);
-    assert.ok(db.calls[3].params[2].includes(review));
-    assert.equal(db.calls[3].params[3],'localoperator');
+    assert.equal(db.calls[5].sql,'COMMIT');
+    assert.equal(db.calls[6].sql,'RELEASE');
+    assert.match(db.calls[3].sql,/UPDATE arl_workbench_tickets/);
+    assert.match(db.calls[4].sql,/status_changed/);
+    assert.deepEqual(db.calls[4].params.slice(0,2),[eventId,ticketId]);
+    assert.ok(db.calls[4].params[2].includes(review));
+    assert.equal(db.calls[4].params[3],'localoperator');
     assert.ok(!db.calls.some(x=>/INSERT INTO assessments|\bDELETE FROM\b/i.test(x.sql)));
   }
 });
@@ -219,8 +232,93 @@ test('ENK-05 reopening a closed ticket requires current state, assignee and huma
   const eventId='00000000-0000-4000-8000-000000000090';
   const result=await updateDeskTicketStatus(db,reviewed,'localoperator',{uuid:()=>eventId});
   assert.deepEqual(result,{ticket_id:ticketId,from:'closed',status:'in_progress',event_id:eventId});
-  assert.match(db.calls[3].params[2],/Human reopen review/);
-  assert.equal(db.calls[3].params[3],'localoperator');
+  assert.match(db.calls[4].params[2],/Human reopen review/);
+  assert.equal(db.calls[4].params[3],'localoperator');
+});
+
+
+test('ENK-TICKET-02 direct internal workflow requires explicit safe classification',()=>{
+  const original={id:ticketId,status:'new',target_kind:'other',archived_at:null};
+  assert.deepEqual(ticketWorkflowProfile(original,[]).allowed_statuses,
+    TICKET_TRANSITIONS.new);
+  const internal=ticketWorkflowProfile(original,['internal_training']);
+  assert.equal(internal.profile,'routine_internal');
+  assert.ok(internal.allowed_statuses.includes('in_progress'));
+  for(const item of [
+    {...original,target_kind:'git'},
+    {...original,linked_project_id:'prj_existing'},
+    {...original,linked_assessment_id:'asm_existing'}
+  ])assert.equal(ticketWorkflowProfile(item,['internal_training']).profile,'reviewed');
+  assert.equal(ticketWorkflowProfile(original,
+    ['internal_training','security_incident']).profile,'reviewed');
+  assert.equal(ticketWorkflowProfile(original,
+    ['internal_administration','assessment_request']).profile,'reviewed');
+  assert.equal(ticketWorkflowProfile(original,['internal_project']).profile,'reviewed');
+});
+
+test('ENK-TICKET-02 internal start self-assigns atomically without touching assessment',async()=>{
+  const db=fakePool({previous:'new',types:['internal_training']});
+  let i=0;
+  const ids=[
+    '00000000-0000-4000-8000-000000000021',
+    '00000000-0000-4000-8000-000000000022'
+  ];
+  const result=await updateDeskTicketStatus(db,{
+    ticket_id:ticketId,status:'in_progress',expected_status:'new',confirmed:true
+  },'localoperator',{uuid:()=>ids[i++]});
+  assert.equal(result.status,'in_progress');
+  assert.equal(result.event_id,ids[1]);
+  const writes=db.calls.filter(x=>/^UPDATE |^INSERT /.test(x.sql));
+  assert.equal(writes.length,4);
+  assert.match(writes[0].sql,/assigned_to/);
+  assert.equal(writes[1].params[2],'assigned');
+  assert.deepEqual(writes[1].params.slice(0,2),[ids[0],ticketId]);
+  assert.equal(writes[3].params[2], 'new -> in_progress');
+  assert.equal(db.calls.at(-2).sql,'COMMIT');
+  assert.ok(db.calls.every(x=>!/INSERT INTO assessments/.test(x.sql)));
+});
+
+test('ENK-TICKET-02 direct internal closure reuses a saved manual Work Note',async()=>{
+  const noteId='44444444-5555-4666-8777-888888888888';
+  const db=fakePool({
+    previous:'in_progress',assignee:'localoperator',
+    types:['internal_training'],note:{id:noteId,body:'Training completed.'}
+  });
+  const result=await updateDeskTicketStatus(db,{
+    ticket_id:ticketId,status:'closed',expected_status:'in_progress',
+    review_note:'',confirmed:true
+  },'localoperator',{uuid:()=> '00000000-0000-4000-8000-000000000023'});
+  assert.equal(result.status,'closed');
+  assert.equal(result.closure_note_id,noteId);
+  const event=db.calls.find(x=>/INSERT INTO arl_workbench_ticket_events/.test(x.sql));
+  assert.match(event.params[2],/Human completion review/);
+  assert.ok(event.params[2].includes(noteId));
+  assert.equal(event.params[3],'localoperator');
+  assert.equal(db.calls.at(-2).sql,'COMMIT');
+});
+
+test('ENK-TICKET-02 refuses shortcuts for sensitive, untriaged and undocumented tickets',async()=>{
+  const start={ticket_id:ticketId,status:'in_progress',
+    expected_status:'new',confirmed:true};
+  const close={ticket_id:ticketId,status:'closed',
+    expected_status:'in_progress',confirmed:true,review_note:''};
+  const blocked=[
+    {sample:{previous:'new',types:[]},payload:start},
+    {sample:{previous:'new',types:['internal_training','assessment_request']},payload:start},
+    {sample:{previous:'new',types:['internal_training'],targetKind:'git'},payload:start},
+    {sample:{previous:'new',types:['internal_training'],assignee:'foreign'},payload:start},
+    {sample:{previous:'in_progress',types:['internal_training'],assignee:'localoperator'},payload:close},
+    {sample:{previous:'in_progress',types:['internal_training','security_investigation'],
+      assignee:'localoperator',note:{id:'x',body:'x'}},payload:close}
+  ];
+  for(const {sample,payload} of blocked){
+    const db=fakePool(sample);
+    await assert.rejects(()=>updateDeskTicketStatus(db,payload,'localoperator'));
+    assert.ok(!db.calls.some(x=>/^UPDATE |^INSERT /.test(x.sql)));
+    assert.equal(db.calls.at(-2).sql,'ROLLBACK');
+  }
+  assert.throws(()=>validateStatusChange({...start,confirmed:false}),
+    /operator confirmation/);
 });
 
 test('self-assignment is atomic and records a separate owner, not an assessor rewrite', async()=>{
