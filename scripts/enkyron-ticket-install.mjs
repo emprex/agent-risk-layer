@@ -100,10 +100,10 @@ async function verifyReadyInsideLock(client,files){
   return reviewTicketInstallerLedger(applied,source,managed,files);
 }
 
-async function applyThreeInTransaction(client,files,recordReceipt=true) {
+async function applyThreeInTransaction(client,files) {
   for(const file of files) {
     await client.query(file.content);
-    if(recordReceipt)await client.query(
+    await client.query(
       'INSERT INTO schema_migrations(version,checksum) VALUES($1,$2)',
       [file.name,file.sha256]
     );
@@ -193,7 +193,11 @@ async function rehearseWorker(){
     fail('restore rehearsal must run inside pinned pg_virtualenv');
   const host=process.env.PGHOST,port=Number(process.env.PGPORT);
   const user=process.env.PGUSER,backup=process.env.ENK_TICKET_ARCHIVE;
-  if(!host||!user||!backup||!path.isAbsolute(backup))fail('missing throw-away cluster context');
+  const expectedSha=process.env.ENK_TICKET_ARCHIVE_SHA;
+  if(!host||!user||!backup||!path.isAbsolute(backup)||
+     !/^[0-9a-f]{64}$/.test(expectedSha||'')||
+     await fileSha256(backup)!==expectedSha)
+    fail('missing or changed throw-away cluster backup context');
   const admin=new pg.Client({host,port,user,database:'postgres',
     connectionTimeoutMillis:5000});
   await admin.connect();
@@ -256,7 +260,8 @@ async function rehearseBackup(backup) {
   if(actual!==backup.archive_sha256)fail('backup checksum changed');
   // Force non-production port: pg_virtualenv otherwise might use 5432.
   const env={...process.env,PGPORT:String(REHEARSAL_PORT),
-    ENK_TICKET_REHEARSAL:'1',ENK_TICKET_ARCHIVE:backup.file};
+    ENK_TICKET_REHEARSAL:'1',ENK_TICKET_ARCHIVE:backup.file,
+    ENK_TICKET_ARCHIVE_SHA:backup.archive_sha256};
   run('pg_virtualenv',['-v','17',process.execPath,THIS,'--rehearsal-worker'],
     {env,timeout:240000});
 }
