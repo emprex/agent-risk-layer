@@ -63,6 +63,11 @@ test('ENK-TICKET installer cannot run without one explicit operator confirmation
   assert.match(body,/pg_restore/);
   assert.match(body,/--single-transaction/);
   assert.match(body,/await rehearseBackup\(backup\)/);
+  assert.match(body,/mode==='--rehearse'/);
+  assert.match(body,/async function rehearseOnly\(\)/);
+  assert.match(body,/async function fileSha256\(file\)/);
+  assert.match(body,/createReadStream\(file/);
+  assert.match(body,/No production migration executed/);
   assert.match(body,/await preflightTicketMigrations\(\)/);
   assert.match(body,/pg_advisory_xact_lock/);
   assert.match(body,/await client\.query\('ROLLBACK'\)/);
