@@ -144,7 +144,8 @@ export function validateStatusChange(data) {
     throw new Error('Ticket completion rationale must contain at least 30 characters');
   }
   return {ticketId:data.ticket_id,status:data.status,
-    expectedStatus:data.expected_status,reviewNote,directClose};
+    expectedStatus:data.expected_status,reviewNote,
+    ...(directClose?{directClose:true}:{})};
 }
 
 // Read-only, bounded Service Desk queue; a local assignment filter is an
@@ -283,6 +284,9 @@ export async function updateDeskTicketStatus(pool, data, actor=null, options={})
     if (!current) throw new Error('Ticket not found');
     if (current.archived_at) throw new Error('Archived ticket is read-only');
     const workflow=await readTicketWorkflow(client,current);
+    if(directClose && workflow.profile==='routine_internal' &&
+        !workflow.closure_note_id)
+      throw new Error('Save a manual Work Note before closing this internal ticket');
     if (!workflow.allowed_statuses.includes(status)) {
       throw new Error('Status transition not allowed for this ticket type and history');
     }
@@ -293,8 +297,6 @@ export async function updateDeskTicketStatus(pool, data, actor=null, options={})
       throw new Error('Ticket changed; refresh before starting work');
     if(directStart && current.assigned_to && current.assigned_to!==principal)
       throw new Error('Ticket assigned to another operator');
-    if(directClose && !workflow.closure_note_id)
-      throw new Error('Save a manual Work Note before closing this internal ticket');
     const reopening=current.status==='closed' && status==='in_progress';
     if (reopening && (!proposedReopen || data.confirmed!==true || !reviewNote)) {
       throw new Error('Reviewed ticket reopening requires expected closed status and human confirmation');
