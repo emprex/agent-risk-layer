@@ -208,11 +208,21 @@ async function ticketDetails(pool, id) {
   )).rows;
   const triage=await readTicketTriage(pool,ticketId);
   const workflow=await readTicketWorkflow(pool,ticket);
+  let noteDraft={available:false,draft:null};
+  try {
+    const saved=await readWorkNoteDraft(pool,ticketId,os.userInfo().username);
+    noteDraft={available:true,draft:saved.draft};
+  } catch(error) {
+    if(error?.code!=='42P01')throw error;
+    // Deployment has not yet applied migration 128. Existing note reads
+    // still work; the operator is explicitly told autosave is unavailable.
+  }
   return {ticket,notes,events,triage,
     local_operator:os.userInfo().username,
     allowed_statuses:workflow.allowed_statuses,
     workflow_profile:workflow.profile,
-    closure_note_id:workflow.closure_note_id};
+    closure_note_id:workflow.closure_note_id,
+    note_draft:noteDraft};
 }
 
 async function masterDetails(pool, ticketId) {
