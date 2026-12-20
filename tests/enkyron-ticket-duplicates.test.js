@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateDuplicateLinkRequest,recordDeskDuplicateLink,readDeskDuplicateLink}
+import {validateDuplicateLinkRequest,recordDeskDuplicateLink,readDeskDuplicateLink,
+  validateDuplicateClosureRequest,closeDeskLinkedDuplicate}
   from '../desktop/enkyron-ticket-duplicates.mjs';
 
 const primary='11111111-2222-4333-8444-555555555555';
@@ -110,4 +111,62 @@ test('missing optional schema is reported, not interpreted as no duplicates',asy
   const pool={query:async()=>{const e=Error('missing');e.code='42P01';throw e;}};
   assert.deepEqual((await readDeskDuplicateLink(pool,primary)).items,[]);
   assert.equal((await readDeskDuplicateLink(pool,primary)).available,false);
+});
+
+const closure={primary_ticket_id:primary,duplicate_ticket_id:duplicate,
+  expected_duplicate_status:'resolved',
+  review_note:'Operator reviewed matching immutable link; the primary incident remains open.',
+  confirmed:true};
+function closeDb({primaryStatus='in_progress',duplicateStatus='resolved',
+  assignee='analyst',linkId='bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
+  archived=false}={}){
+  const statements=[];
+  const client={query:async(sql,args)=>{
+    statements.push({sql,args});
+    if(sql.includes('FROM arl_workbench_tickets')&&sql.includes('ORDER BY id FOR UPDATE'))
+      return {rows:[
+        {id:primary,status:primaryStatus,assigned_to:'another',archived_at:null},
+        {id:duplicate,status:duplicateStatus,assigned_to:assignee,
+          archived_at:archived?'2026-12-20T00:00:00Z':null}
+      ]};
+    if(sql.includes('SELECT id FROM enkyron_ticket_duplicate_links'))
+      return {rows:linkId?[{id:linkId}]:[]};
+    return {rows:[]};
+  },release:()=>statements.push({sql:'RELEASE'})};
+  return {pool:{connect:async()=>client},statements};
+}
+test('duplicate closure accepts only resolved ticket and human review',()=>{
+  assert.equal(validateDuplicateClosureRequest(closure).duplicateId,duplicate);
+  for(const bad of [
+    {...closure,confirmed:false},{...closure,expected_duplicate_status:'in_progress'},
+    {...closure,review_note:'short'}, {...closure,primary_ticket_id:duplicate},
+    {...closure,bypass:true}
+  ])assert.throws(()=>validateDuplicateClosureRequest(bad),/Duplicate closure/);
+});
+test('close linked duplicate updates exactly one duplicate and logs immutable event',async()=>{
+  const d=closeDb();
+  const result=await closeDeskLinkedDuplicate(d.pool,closure,'analyst',{
+    uuid:()=> 'cccccccc-dddd-4eee-8fff-111111111111'
+  });
+  assert.equal(result.status,'closed');
+  assert.equal(result.primary_status,'in_progress');
+  const updates=d.statements.filter(x=>x.sql.startsWith('UPDATE'));
+  assert.equal(updates.length,1);
+  assert.deepEqual(updates[0].args,[duplicate]);
+  const events=d.statements.filter(x=>x.sql.includes('INSERT INTO arl_workbench_ticket_events'));
+  assert.equal(events.length,1);
+  assert.equal(events[0].args[1],duplicate);
+  assert.match(events[0].args[2],/Primary ticket:/);
+  assert.equal(d.statements.some(x=>x.sql==='COMMIT'),true);
+});
+test('blocked primary, stale duplicate, wrong assignee or absent link never close',async()=>{
+  for(const setup of [
+    {primaryStatus:'closed'},{duplicateStatus:'in_progress'},
+    {assignee:'other'},{linkId:null},{archived:true}
+  ]){
+    const d=closeDb(setup);
+    await assert.rejects(closeDeskLinkedDuplicate(d.pool,closure,'analyst'));
+    assert.equal(d.statements.some(x=>x.sql.startsWith('UPDATE')),false);
+    assert.equal(d.statements.some(x=>x.sql==='ROLLBACK'),true);
+  }
 });
