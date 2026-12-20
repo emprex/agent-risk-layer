@@ -280,6 +280,49 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         )
         self.assertEqual(self.calls, [])
 
+    def test_draft_recovers_exact_note_and_autosaves_with_revision(self):
+        ticket = self.w.current_ticket
+        self.w.restore_work_note_draft({
+            "available": True,
+            "draft": {"body": "Existing unsent analyst notes", "revision": 4}
+        }, ticket)
+        self.assertEqual(
+            self.w.note_editor.toPlainText(), "Existing unsent analyst notes")
+        self.assertEqual(self.w.note_draft_revision, 4)
+        self.w.note_editor.setPlainText("Further work and supporting references")
+        self.w.note_draft_timer.stop()
+        self.w.persist_work_note_draft()
+        self.assertEqual(len(self.calls), 1)
+        action, arg, payload, callback = self.calls[0]
+        self.assertEqual(action, "ticket-note-draft-save")
+        self.assertEqual(payload, {
+            "ticket_id": TICKET,
+            "body": "Further work and supporting references",
+            "expected_revision": 4,
+        })
+        callback({
+            "ticket_id": TICKET, "saved": True, "revision": 5
+        }, None)
+        self.assertFalse(self.w.note_draft_dirty)
+        self.assertEqual(self.w.note_draft_revision, 5)
+        self.assertTrue(self.w.may_leave_work_note())
+        self.assertEqual(len(self.calls), 1)
+
+    def test_draft_revision_conflict_preserves_entered_text(self):
+        self.w.restore_work_note_draft({
+            "available": True, "draft": None
+        }, self.w.current_ticket)
+        self.w.note_editor.setPlainText("Keep this analysis after a conflict")
+        self.w.note_draft_timer.stop()
+        self.w.persist_work_note_draft()
+        self.assertEqual(self.calls[-1][0], "ticket-note-draft-save")
+        self.calls[-1][3](None, "Work Note draft changed; refresh")
+        self.assertEqual(
+            self.w.note_editor.toPlainText(),
+            "Keep this analysis after a conflict")
+        self.assertIn("not saved", self.w.note_draft_notice.text())
+        self.assertFalse(self.w.note_draft_available)
+
     def test_cancel_and_missing_rationale_never_dispatch_status(self):
         with patch.object(QInputDialog,"getMultiLineText",return_value=("",False)):
             self.w.change_ticket_status()
