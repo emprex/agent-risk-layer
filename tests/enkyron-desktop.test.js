@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import {
-  boundedSearch, noteInput, requireTicketId, verifiedMaster
+  boundedSearch, noteInput, requireTicketId, verifiedMaster, localWorkNoteOperator
 } from '../desktop/enkyron-contract.mjs';
 
 const id = '1111111a-2222-4333-8444-555555555555';
@@ -25,6 +25,16 @@ test('ENKYRON search and notes reject oversized or malformed input', () => {
   for (const body of ['', ' \n ', 'x'.repeat(12001)]) {
     assert.throws(() => noteInput({ ticket_id: id, body }), /Note must/);
   }
+});
+
+test('ENK-TICKET-06 Work Notes use a validated local actor, not arbitrary authors', () => {
+  assert.equal(localWorkNoteOperator('current-operator'), 'current-operator');
+  for(const bad of ['',' another','other user','a'.repeat(121),'user\\u0000name']) {
+    assert.throws(()=>localWorkNoteOperator(bad), /Invalid local Work Note operator/);
+  }
+  const bridge=readFileSync('desktop/enkyron-bridge.mjs','utf8');
+  assert.match(bridge,/localWorkNoteOperator\\(os\\.userInfo\\(\\)\\.username\\)/);
+  assert.doesNotMatch(bridge,/\\[id, ticketId, body, ticket\\.assessor_name\\]/);
 });
 
 test('ENKYRON rejects master tampering and cross-snapshot linkage', () => {
