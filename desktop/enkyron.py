@@ -46,7 +46,7 @@ if __package__:
     from .enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from .enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from .enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from .enkyron_mail_workspace import AttachmentDropZone, MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date
+    from .enkyron_mail_workspace import AttachmentDropZone, MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date, _folder_icon
     from .enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from .enkyron_mission_board import MissionBoardView
     from .enkyron_pilot_lab import PilotLabPanel
@@ -62,7 +62,7 @@ else:
     from enkyron_invoice_lifecycle_pdf import export_lifecycle_test_pdf
     from enkyron_crm_csv import write_company_csv, csv_export_bytes, csv_file_receipt
     from enkyron_crm_csv_import import preview_company_csv, CsvPreflightError
-    from enkyron_mail_workspace import AttachmentDropZone, MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date
+    from enkyron_mail_workspace import AttachmentDropZone, MailInboxView, format_mail_messages, RecipientPicker, SignatureButton, MailComposer, MailSignatures, _display_date, _folder_icon
     from enkyron_calendar_view import MailCalendarView, CalendarReminders, MailDayPanel, mail_entry_prefill, parse_task_mail_source
     from enkyron_mission_board import MissionBoardView
     from enkyron_pilot_lab import PilotLabPanel
@@ -942,17 +942,20 @@ class EnkyronWindow(QMainWindow):
         index_l.setContentsMargins(25, 22, 25, 20)
         index_l.setSpacing(12)
         heading = QHBoxLayout()
-        heading.addWidget(section_title("CLIENT DESK · TICKETS"))
+        heading.addWidget(section_title("Tickets"))
         heading.addStretch()
-        create = QPushButton("+ New ticket · call / manual")
+        create = QPushButton("New ticket")
         create.setObjectName("primary")
+        create.setIcon(_folder_icon("drafts"))
+        create.setIconSize(QSize(18, 18))
+        create.setToolTip("Create a ticket from a manual request or phone call")
         create.clicked.connect(self.open_new_ticket)
         heading.addWidget(create)
         index_l.addLayout(heading)
 
         filters = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search ticket, client, target…")
+        self.search.setPlaceholderText("Search tickets, clients or references…")
         self.search.setMaxLength(100)
         filters.addWidget(self.search, 1)
         self.my_tickets = QPushButton("☐ My tickets")
@@ -991,21 +994,29 @@ class EnkyronWindow(QMainWindow):
         body.setContentsMargins(24, 20, 24, 16)
         body.setSpacing(12)
         detail_nav = QHBoxLayout()
-        self.back_to_tickets = QPushButton("← Back to tickets")
+        self.back_to_tickets = QPushButton("Back to tickets")
+        self.back_to_tickets.setIcon(_folder_icon("inbox"))
+        self.back_to_tickets.setIconSize(QSize(18, 18))
         self.back_to_tickets.clicked.connect(self.show_ticket_index)
         detail_nav.addWidget(self.back_to_tickets)
         self.ticket_related_mail = QPushButton("Linked Mail…")
         self.ticket_related_mail.setObjectName("enkyronTicketLinkedMail")
+        self.ticket_related_mail.setIcon(_folder_icon("unread"))
+        self.ticket_related_mail.setIconSize(QSize(18, 18))
         self.ticket_related_mail.setEnabled(False)
         self.ticket_related_mail.clicked.connect(self.open_ticket_related_mail)
         detail_nav.addWidget(self.ticket_related_mail)
         attach_button = QPushButton("Attach files…")
+        attach_button.setIcon(_folder_icon("drafts"))
+        attach_button.setIconSize(QSize(18, 18))
         attach_button.clicked.connect(lambda: ticket_files.attach(self, self.current_ticket, self))
         detail_nav.addWidget(attach_button)
         self.ticket_documents_button = QPushButton("Documents…")
         self.ticket_documents_button.setObjectName(
             "enkyronTicketLinkedDocuments"
         )
+        self.ticket_documents_button.setIcon(_folder_icon("folder"))
+        self.ticket_documents_button.setIconSize(QSize(18, 18))
         self.ticket_documents_button.clicked.connect(
             lambda: self.open_dossier_linked_documents(
                 "ticket", self.current_id
@@ -1029,11 +1040,23 @@ class EnkyronWindow(QMainWindow):
         body.addWidget(self.tabs, 1)
         overview = QWidget()
         overview_l = QVBoxLayout(overview)
-        overview_l.addWidget(section_title("CUSTOMER REQUEST / TECHNICAL SCOPE"))
+        overview_l.addWidget(section_title("Ticket overview"))
         status_bar = QHBoxLayout()
         self.current_status_label = QLabel("Current: —")
-        self.current_status_label.setStyleSheet("font-weight: bold;")
+        self.current_status_label.setObjectName("ticketStatusBadge")
+        self.current_status_label.setStyleSheet(
+            "background:#e7eef4; color:#29445b; border-radius:5px; "
+            "padding:7px 11px; font-weight:600;"
+        )
         status_bar.addWidget(self.current_status_label)
+        self.ticket_priority_badge = QLabel("Priority: Not set")
+        self.ticket_priority_badge.setObjectName("ticketPriorityBadge")
+        self.ticket_priority_badge.setStyleSheet(
+            "background:#edf2f6; color:#526c7f; border-radius:5px; "
+            "padding:7px 11px; font-weight:600;"
+        )
+        status_bar.addSpacing(6)
+        status_bar.addWidget(self.ticket_priority_badge)
         status_bar.addSpacing(12)
         status_bar.addWidget(QLabel("Move to:"))
         self.ticket_status = QComboBox()
@@ -1046,6 +1069,15 @@ class EnkyronWindow(QMainWindow):
         self.ticket_status.currentIndexChanged.connect(self.refresh_status_action)
         status_bar.addWidget(self.update_status_button)
         status_bar.addStretch()
+        self.ticket_notes_shortcut = QPushButton("Work Notes")
+        self.ticket_notes_shortcut.setObjectName("enkyronTicketWorkNotesShortcut")
+        self.ticket_notes_shortcut.setIcon(_folder_icon("drafts"))
+        self.ticket_notes_shortcut.setIconSize(QSize(18, 18))
+        self.ticket_notes_shortcut.setToolTip("Open the ticket work notes workspace")
+        self.ticket_notes_shortcut.clicked.connect(
+            lambda: self.tabs.setCurrentIndex(2)
+        )
+        status_bar.addWidget(self.ticket_notes_shortcut)
         overview_l.addLayout(status_bar)
         assignment = QHBoxLayout()
         self.owner_label = QLabel("Assigned to: Unassigned")
@@ -1055,6 +1087,8 @@ class EnkyronWindow(QMainWindow):
         self.assign_button.clicked.connect(self.change_ticket_assignment)
         assignment.addWidget(self.assign_button)
         self.archive_button = QPushButton("Archive closed ticket")
+        self.archive_button.setIcon(_folder_icon("archive"))
+        self.archive_button.setIconSize(QSize(18, 18))
         self.archive_button.setEnabled(False)
         self.archive_button.clicked.connect(self.archive_current_ticket)
         assignment.addWidget(self.archive_button)
@@ -1072,6 +1106,8 @@ class EnkyronWindow(QMainWindow):
         self.ticket_triage_label.setWordWrap(True)
         triage_row.addWidget(self.ticket_triage_label, 1)
         self.ticket_triage_button = QPushButton("Qualify request…")
+        self.ticket_triage_button.setIcon(_folder_icon("categories"))
+        self.ticket_triage_button.setIconSize(QSize(18, 18))
         self.ticket_triage_button.setEnabled(False)
         self.ticket_triage_button.clicked.connect(self.open_ticket_triage)
         triage_row.addWidget(self.ticket_triage_button)
@@ -1082,7 +1118,10 @@ class EnkyronWindow(QMainWindow):
         self.crm_ticket_company_label.setWordWrap(True)
         overview_l.addWidget(self.crm_ticket_company_label)
         self.scope = make_text_area()
-        overview_l.addWidget(self.scope, 1)
+        # Keep historical intake available, without dominating active work.
+        self.scope.setMinimumHeight(120)
+        self.scope.setMaximumHeight(215)
+        overview_l.addWidget(self.scope)
         assessment_row = QHBoxLayout()
         self.assessment_heading = section_title("ARL ASSESSMENT")
         assessment_row.addWidget(self.assessment_heading)
@@ -1160,10 +1199,13 @@ class EnkyronWindow(QMainWindow):
         notes_l.addWidget(section_title("NEW MANUAL OBSERVATION (NOT VERIFIED EVIDENCE)"))
         self.note_editor = make_text_area(False)
         self.note_editor.setPlaceholderText("Enter factual observations or next actions…")
-        self.note_editor.setMaximumHeight(108)
+        self.note_editor.setMinimumHeight(142)
+        self.note_editor.setMaximumHeight(240)
         notes_l.addWidget(self.note_editor)
         self.save_button = QPushButton("Save note to ticket")
         self.save_button.setObjectName("primary")
+        self.save_button.setIcon(_folder_icon("drafts"))
+        self.save_button.setIconSize(QSize(18, 18))
         self.save_button.setEnabled(False)
         self.save_button.clicked.connect(self.save_note)
         notes_l.addWidget(self.save_button, alignment=Qt.AlignmentFlag.AlignRight)
@@ -24381,6 +24423,11 @@ class EnkyronWindow(QMainWindow):
                     priority, assignee, due_text
                 )
                 widget = QListWidgetItem(label)
+                widget.setIcon(_folder_icon(
+                    "star" if item.get("priority") in ("high", "critical")
+                    else "folder"
+                ))
+                widget.setToolTip(label)
                 widget.setData(Qt.ItemDataRole.UserRole, item["id"])
                 self.ticket_list.addItem(widget)
                 if item["id"] == old_id:
