@@ -148,6 +148,27 @@ export function validateStatusChange(data) {
     ...(directClose?{directClose:true}:{})};
 }
 
+// The queue filter is strictly read-only; no input becomes SQL syntax.
+// Keep legacy tickets*, tickets-mine* commands for existing integrations.
+export function validateDeskQueueFilter(data) {
+  if(!data || typeof data!=='object' || Array.isArray(data) ||
+     Object.keys(data).some(key=>![
+       'search','status','mine_only','include_archived'
+     ].includes(key)))throw new Error('Invalid ticket queue filter');
+  const search=boundedSearch(data.search??'');
+  const status=data.status??'all';
+  if(status!=='all' && !Object.hasOwn(TICKET_TRANSITIONS,status))
+    throw new Error('Invalid ticket queue status');
+  if(data.mine_only!==undefined && typeof data.mine_only!=='boolean')
+    throw new Error('Invalid ticket queue owner filter');
+  if(data.include_archived!==undefined &&
+     typeof data.include_archived!=='boolean')
+    throw new Error('Invalid ticket queue archive filter');
+  return {search, status,
+    mineOnly:data.mine_only===true,
+    includeArchived:data.include_archived===true};
+}
+
 // Read-only, bounded Service Desk queue; a local assignment filter is an
 // operator convenience, not multi-user RBAC or a substitute for backend checks.
 export async function listDeskTickets(pool, search, actor, options={}) {
@@ -155,6 +176,9 @@ export async function listDeskTickets(pool, search, actor, options={}) {
   const operator=field(actor,'local operator',120,true);
   const includeArchived=options.includeArchived===true;
   const mineOnly=options.mineOnly===true;
+  const status=options.status??'all';
+  if(status!=='all' && !Object.hasOwn(TICKET_TRANSITIONS,status))
+    throw new Error('Invalid ticket queue status');
   const tickets=(await pool.query(
     `SELECT t.id,t.ticket_number,t.title,t.client_name,t.status,
             t.archived_at,t.updated_at,t.assigned_to
@@ -165,10 +189,11 @@ export async function listDeskTickets(pool, search, actor, options={}) {
          WHERE c.old_source_ticket_id=t.id
        ))
        AND (NOT $4::boolean OR t.assigned_to=$5)
+       AND ($6::text='all' OR t.status=$6::text)
        AND ($1='' OR t.ticket_number ILIKE $2 OR t.title ILIKE $2
             OR t.client_name ILIKE $2 OR t.target_reference ILIKE $2)
      ORDER BY t.updated_at DESC,t.id LIMIT 101`,
-    [query,'%'+query+'%',includeArchived,mineOnly,operator]
+    [query,'%'+query+'%',includeArchived,mineOnly,operator,status]
   )).rows;
   const items=tickets.slice(0,100).map(row=>({
     ...row,priority:null,next_due_on:null,next_action_title:null
@@ -214,7 +239,8 @@ export async function listDeskTickets(pool, search, actor, options={}) {
     }
   }
   return {items,more:tickets.length>100,priority_available:priorityAvailable,
-    actions_available:actionsAvailable,mine_only:mineOnly};
+    actions_available:actionsAvailable,mine_only:mineOnly,
+    status_filter:status,include_archived:includeArchived};
 }
 
 async function transaction(pool, work) {
