@@ -179,8 +179,9 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.w.ticket_notes_shortcut.setEnabled(True)
         self.w.ticket_notes_shortcut.click()
         self.assertEqual(self.w.tabs.currentIndex(), 2)
-        self.assertIs(self.w.ticket_notes_scroll.widget().parent(),
-                      self.w.ticket_notes_scroll.widget())
+        self.assertTrue(
+            self.w.ticket_notes_scroll.widget().isAncestorOf(self.w.note_editor)
+        )
         self.assertEqual(self.calls, [])
 
     def test_routine_triage_defaults_are_editable_and_reason_has_live_counter(self):
