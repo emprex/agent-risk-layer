@@ -272,7 +272,7 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.w.note_template.setCurrentIndex(select)
         draft = self.w.note_editor.toPlainText()
         self.assertTrue(draft.startswith("Existing technical observation"))
-        self.assertIn("Training objective:\\nActivities completed:", draft)
+        self.assertIn("Training objective:\nActivities completed:", draft)
         self.assertEqual(self.w.note_template.currentData(), None)
         self.assertEqual(
             self.w.note_character_count.text(),
