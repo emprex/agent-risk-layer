@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   validateIntake, validateStatusChange, createDeskTicket,
   updateDeskTicketStatus, TICKET_TRANSITIONS, listDeskTickets,
+  validateDeskQueueFilter,
   validateAssignment, assignDeskTicket, validateArchive, archiveDeskTicket,
   validateRestore, restoreDeskTicket, ticketWorkflowProfile, readTicketWorkflow
 } from '../desktop/enkyron-ticket-intake.mjs';
@@ -451,6 +452,50 @@ test('open/already archived tickets cannot be archived or modified',async()=>{
   );
 });
 
+
+test('ENK-TICKET-10 search/status filters accept only validated read-only values',()=>{
+  assert.deepEqual(validateDeskQueueFilter({search:'  Training  ',status:'in_progress',
+    mine_only:true,include_archived:false}),{
+    search:'Training',status:'in_progress',mineOnly:true,includeArchived:false
+  });
+  assert.deepEqual(validateDeskQueueFilter({}),{
+    search:'',status:'all',mineOnly:false,includeArchived:false
+  });
+  for(const invalid of [
+    null,[],{status:'in_progress;DROP TABLE tickets'},
+    {search:'x'.repeat(101)},{status:'unknown'},
+    {mine_only:'true'},{include_archived:1},
+    {search:'notes',actor:'spoofed'},{search:123},
+  ])assert.throws(()=>validateDeskQueueFilter(invalid));
+});
+
+test('ENK-TICKET-10 filters server-side before the 100-ticket bound, no writes',async()=>{
+  const queries=[];
+  const pool={query:async(sql,args)=>{
+    queries.push({sql,args});
+    return {rows:[]};
+  }};
+  const filters=validateDeskQueueFilter({
+    search:'incident',status:'waiting',mine_only:true,include_archived:true
+  });
+  const response=await listDeskTickets(pool,filters.search,'localoperator',filters);
+  assert.equal(response.status_filter,'waiting');
+  assert.equal(response.include_archived,true);
+  assert.equal(response.mine_only,true);
+  assert.equal(response.items.length,0);
+  assert.equal(queries.length,1);
+  const q=queries[0];
+  assert.match(q.sql,/t.status=\\$6::text/);
+  assert.match(q.sql,/LIMIT 101/);
+  assert.match(q.sql,/t.assigned_to=\\$5/);
+  assert.deepEqual(q.args,['incident','%incident%',true,true,'localoperator','waiting']);
+  assert.ok(queries.every(q=>/^\\s*SELECT/.test(q.sql)));
+  await assert.rejects(
+    ()=>listDeskTickets(pool,'','localoperator',{status:'waiting;--'}),
+    /Invalid ticket queue status/
+  );
+  assert.equal(queries.length,1,'invalid filter cannot reach PostgreSQL');
+});
 
 test('My tickets queue uses local assignment and latest recorded priority/due action, read-only',async()=>{
   const queries=[];
