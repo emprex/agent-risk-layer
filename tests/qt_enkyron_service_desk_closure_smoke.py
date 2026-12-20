@@ -54,6 +54,66 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         finally:
             DesktopBridge.call=self.original
 
+    def test_compact_duplicate_dialog_uses_shared_evidence_without_retyping(self):
+        from PySide6.QtWidgets import QListWidgetItem, QLineEdit, QPlainTextEdit, QCheckBox
+        import hashlib
+        self.w.current_ticket.update({
+            "status": "in_progress", "assigned_to": "emprex", "archived_at": None
+        })
+        self.w.ticket_local_operator = "emprex"
+        primary_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        primary_item = QListWidgetItem("ARL-2026-000018 - Primary training ticket")
+        primary_item.setData(Qt.ItemDataRole.UserRole, primary_id)
+        self.w.ticket_list.addItem(primary_item)
+        self.w.load_ticket_duplicate_links(TICKET)
+        self.calls[-1][3]({"available": True, "items": []}, None)
+        self.assertTrue(self.w.ticket_duplicate_link_button.isEnabled())
+        self.w.open_ticket_duplicate_link()
+        dialog = self.w.ticket_duplicate_dialog
+        self.assertTrue(dialog.isVisible())
+        edits = dialog.findChildren(QLineEdit)
+        self.assertEqual(len(edits), 5)
+        values = [
+            "ENK-UAT-129-SYNTH-EVENT-001",
+            "ARL-SCHOOL-TEST-OWNER",
+            "ENK-UAT-129|SCHOOL|synthetic|no-production-impact",
+            "SCHOOL-UAT-129-PRIMARY-000018",
+            "SCHOOL-UAT-129-DUPLICATE-000019"
+        ]
+        for edit, value in zip(edits, values):
+            edit.setText(value)
+        notes = dialog.findChildren(QPlainTextEdit)
+        self.assertEqual(len(notes), 1)
+        notes[0].setPlainText(
+            "Both internal synthetic tickets refer to the same demonstration "
+            "event and the chosen evidence references are training-only."
+        )
+        boxes = dialog.findChildren(QCheckBox)
+        self.assertEqual(len(boxes), 1)
+        boxes[0].setChecked(True)
+        with patch.object(QMessageBox, "question",
+                          return_value=QMessageBox.StandardButton.Yes):
+            for button in dialog.findChildren(QPushButton):
+                if button.text() == "Record duplicate link":
+                    button.click()
+                    break
+        self.assertEqual(self.calls[-1][0], "ticket")
+        self.assertEqual(self.calls[-1][1], primary_id)
+        self.calls[-1][3]({"ticket": {
+            "id": primary_id, "status": "in_progress", "archived_at": None
+        }}, None)
+        self.assertEqual(self.calls[-1][0], "ticket-duplicate-link-save")
+        payload = self.calls[-1][2]
+        self.assertEqual(payload["primary_evidence"]["source_event_id"], values[0])
+        self.assertEqual(payload["duplicate_evidence"]["verified_owner_id"], values[1])
+        self.assertEqual(payload["primary_evidence"]["scope_digest"],
+            hashlib.sha256(values[2].encode("utf-8")).hexdigest())
+        self.assertEqual(payload["duplicate_evidence"]["scope_digest"],
+                         payload["primary_evidence"]["scope_digest"])
+        self.assertNotEqual(payload["primary_evidence"]["source_reference"],
+                            payload["duplicate_evidence"]["source_reference"])
+        dialog.reject()
+
     def test_duplicate_links_missing_schema_are_not_offered_as_available(self):
         self.w.load_ticket_duplicate_links(TICKET)
         self.assertEqual(self.calls[-1][0], "ticket-duplicate-links")
