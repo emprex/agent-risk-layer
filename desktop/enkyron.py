@@ -1288,7 +1288,7 @@ class EnkyronWindow(QMainWindow):
         note_templates.addWidget(QLabel("Template"))
         self.note_template = QComboBox()
         self.note_template.setObjectName("enkyronWorkNoteTemplate")
-        self.note_template.addItem("Choose a template…", None)
+        self.note_template.addItem("Choose a template… (optional)", None)
         self.note_template.addItem("Training report", "training")
         self.note_template.addItem("Investigation findings", "investigation")
         self.note_template.addItem("Next action", "next_action")
@@ -26985,11 +26985,13 @@ class EnkyronWindow(QMainWindow):
             self.note_editor.setPlainText(body)
             self.note_draft_suppress = False
             self.note_draft_notice.setText(
-                "Recovered unsent Work Note draft · revision {}".format(revision)
+                "Recovered unsent Work Note draft · revision {} · "
+                "template not selected".format(revision)
             )
         else:
             self.note_draft_notice.setText(
-                "Draft autosave ready · PostgreSQL · current operator"
+                "Empty Work Note · no template selected · "
+                "autosave ready for current operator"
             )
 
     def schedule_work_note_autosave(self):
