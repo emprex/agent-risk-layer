@@ -24554,6 +24554,16 @@ class EnkyronWindow(QMainWindow):
             return "Unassigned"
         return self.crm_operator_display(technical)
 
+    def ticket_history_actor_display(self, actor):
+        """Display the local profile alongside the immutable audit actor ID."""
+        technical = str(actor or "").strip()
+        if not technical:
+            return "Unknown operator"
+        friendly = self.ticket_operator_display(technical)
+        if friendly != technical and friendly != "Current operator (profile unavailable)":
+            return "{} [{}]".format(friendly, technical)
+        return technical
+
     def _refresh_ticket_identity_labels(self):
         ticket = self.current_ticket
         if not ticket:
@@ -25101,7 +25111,8 @@ class EnkyronWindow(QMainWindow):
             self.restore_work_note_draft(data.get("note_draft"), ticket)
             self.events_view.setPlainText(
                 "\n".join("{}  |  {}  |  {}  |  {}".format(
-                    display_date(e["created_at"]), e["event_type"], e["actor"], e["detail"]
+                    display_date(e["created_at"]), e["event_type"],
+                    self.ticket_history_actor_display(e.get("actor")), e["detail"]
                 ) for e in data.get("events", [])) or "No activity recorded."
             )
             self.current_status_label.setText(
