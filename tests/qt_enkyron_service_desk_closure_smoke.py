@@ -71,6 +71,13 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.w.open_ticket_duplicate_link()
         dialog = self.w.ticket_duplicate_dialog
         self.assertTrue(dialog.isVisible())
+        self.assertIsNone(dialog.parent())
+        self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
+        self.assertFalse(dialog.isModal())
+        self.assertTrue(bool(dialog.windowFlags() & Qt.WindowType.Window))
+        self.assertTrue(bool(dialog.windowFlags() & Qt.WindowType.WindowMinMaxButtonsHint))
+        self.assertTrue(self.w.isEnabled())
+        self.assertIsNot(dialog.window(), self.w.window())
         from PySide6.QtWidgets import QComboBox
         primary_choice = dialog.findChildren(QComboBox)
         self.assertEqual(len(primary_choice), 1)
@@ -118,6 +125,26 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.assertNotEqual(payload["primary_evidence"]["source_reference"],
                             payload["duplicate_evidence"]["source_reference"])
         dialog.reject()
+
+    def test_duplicate_standalone_window_closes_with_main_workspace(self):
+        from PySide6.QtWidgets import QListWidgetItem
+        self.w.current_ticket.update({
+            "status": "in_progress", "assigned_to": "emprex", "archived_at": None
+        })
+        self.w.ticket_local_operator = "emprex"
+        primary = QListWidgetItem("ARL-2026-000018 - Primary test")
+        primary.setData(Qt.ItemDataRole.UserRole,
+                        "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+        self.w.ticket_list.addItem(primary)
+        self.w.load_ticket_duplicate_links(TICKET)
+        self.calls[-1][3]({"available": True, "items": []}, None)
+        self.w.open_ticket_duplicate_link()
+        dialog = self.w.ticket_duplicate_dialog
+        self.assertTrue(dialog.isVisible())
+        self.assertIsNone(dialog.parent())
+        self.w.close()
+        self.assertFalse(dialog.isVisible())
+        self.assertIsNone(self.w.ticket_duplicate_dialog)
 
     def test_duplicate_links_missing_schema_are_not_offered_as_available(self):
         self.w.load_ticket_duplicate_links(TICKET)
