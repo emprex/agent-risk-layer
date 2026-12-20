@@ -34,6 +34,12 @@ const TABLE_COUNTS=Object.freeze([
 ]);
 const fail=message=>{throw new Error('ENK-TICKET INSTALL STOP: '+message);};
 const sha256=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+async function fileSha256(file) {
+  const hash=crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file,{highWaterMark:1024*1024}))
+    hash.update(chunk);
+  return hash.digest('hex');
+}
 
 export function reviewTicketInstallerLedger(applied,source,managed,files) {
   if(!Array.isArray(applied)||!Array.isArray(source)||
@@ -171,7 +177,7 @@ async function backupLiveDatabase(operator) {
     const toc=run('pg_restore',['--list',file],{timeout:30000});
     if(toc.split('\n').filter(x=>x&&!x.startsWith(';')).length<10)
       fail('PostgreSQL archive listing is incomplete');
-    const digest=sha256(fs.readFileSync(file));
+    const digest=await fileSha256(file);
     complete=true;
     return {file,archive_sha256:digest,bytes:ready.size};
   } finally {
@@ -246,13 +252,30 @@ async function rehearseWorker(){
 }
 
 async function rehearseBackup(backup) {
-  const actual=sha256(fs.readFileSync(backup.file));
+  const actual=await fileSha256(backup.file);
   if(actual!==backup.archive_sha256)fail('backup checksum changed');
   // Force non-production port: pg_virtualenv otherwise might use 5432.
   const env={...process.env,PGPORT:String(REHEARSAL_PORT),
     ENK_TICKET_REHEARSAL:'1',ENK_TICKET_ARCHIVE:backup.file};
   run('pg_virtualenv',['-v','17',process.execPath,THIS,'--rehearsal-worker'],
     {env,timeout:240000});
+}
+
+// A non-deploying, independently observable rehearsal for the Debian operator.
+// Creates only a private full recovery archive plus a temporary PostgreSQL 17
+// restore. It performs no writes to arl_local or schema_migrations.
+async function rehearseOnly(){
+  if(process.getuid?.()===0 || process.env.CI==='true')
+    fail('Debian operator only; never root or CI');
+  const review=await preflightTicketMigrations();
+  if(!review.plan_ready_for_review)
+    fail('read-only preflight not ready; no backup made');
+  reviewedSources();
+  const backup=await backupLiveDatabase(os.userInfo().username);
+  await rehearseBackup(backup);
+  console.log('ENK-TICKET rehearsal passed on a throw-away PostgreSQL 17 cluster. '+
+    'No production migration executed. Private recovery archive retained: '+
+    path.basename(backup.file));
 }
 
 async function applyLive(){
@@ -309,8 +332,8 @@ async function applyLive(){
 
 async function main(){
   const mode=process.argv[2];
-  if(process.argv.length!==3 || !['--check','--apply','--rehearsal-worker'].includes(mode))
-    fail('usage: node scripts/enkyron-ticket-install.mjs --check | --apply');
+  if(process.argv.length!==3 || !['--check','--rehearse','--apply','--rehearsal-worker'].includes(mode))
+    fail('usage: node scripts/enkyron-ticket-install.mjs --check | --rehearse | --apply');
   if(mode==='--rehearsal-worker'){
     await rehearseWorker();
   }else if(mode==='--check'){
@@ -322,6 +345,8 @@ async function main(){
       backup_created:false,restoration_tested:false,migrations_applied:false
     },null,2));
     if(!r.plan_ready_for_review)process.exitCode=2;
+  }else if(mode==='--rehearse'){
+    await rehearseOnly();
   }else await applyLive();
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===THIS){
