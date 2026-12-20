@@ -24554,6 +24554,11 @@ class EnkyronWindow(QMainWindow):
             return "Unassigned"
         return self.crm_operator_display(technical)
 
+    @staticmethod
+    def ticket_history_detail_display(detail):
+        """Show literal escaped line breaks legibly; never alter saved audit data."""
+        return str(detail or "").replace("\\n", "\n    ")
+
     def ticket_history_actor_display(self, actor):
         """Display the local profile alongside the immutable audit actor ID."""
         technical = str(actor or "").strip()
@@ -25112,7 +25117,8 @@ class EnkyronWindow(QMainWindow):
             self.events_view.setPlainText(
                 "\n".join("{}  |  {}  |  {}  |  {}".format(
                     display_date(e["created_at"]), e["event_type"],
-                    self.ticket_history_actor_display(e.get("actor")), e["detail"]
+                    self.ticket_history_actor_display(e.get("actor")),
+                    self.ticket_history_detail_display(e.get("detail"))
                 ) for e in data.get("events", [])) or "No activity recorded."
             )
             self.current_status_label.setText(
