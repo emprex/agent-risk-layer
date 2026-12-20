@@ -23480,14 +23480,13 @@ class EnkyronWindow(QMainWindow):
             self.new_ticket_dialog.activateWindow()
             return
         dialog = self.independent_work_window(
-            "ENKYRON · Open customer ticket", (740, 630), (620, 470))
+            "ENKYRON · New ticket", (750, 520), (600, 420))
         layout = QVBoxLayout(dialog)
-        layout.addWidget(section_title("NEW CUSTOMER REQUEST"))
+        layout.setSpacing(10)
+        layout.addWidget(section_title("NEW TICKET"))
         hint = QLabel(
-            "Enter the organisation/client name separately from the contact "
-            "person. This records a ticket only: it does NOT automatically "
-            "associate the ticket with a CRM company or launch an assessment. "
-            "Review the association later in CRM → Companies → Tickets."
+            "Record the request here. Qualify its type and priority after "
+            "creation. No CRM link or security assessment starts automatically."
         )
         company_context = self.new_ticket_company_context
         if company_context:
@@ -23501,35 +23500,65 @@ class EnkyronWindow(QMainWindow):
         layout.addWidget(hint)
         form = QFormLayout()
         self.intake_source = QComboBox()
+        self.intake_source.setObjectName("enkyronTicketIntakeSource")
+        self.intake_source.addItem("Manual / internal request", "manual")
         self.intake_source.addItem("Telephone call", "phone")
-        self.intake_source.addItem("Manual entry", "manual")
+        if company_context:
+            self.intake_source.setCurrentIndex(
+                self.intake_source.findData("phone")
+            )
         form.addRow("Received via", self.intake_source)
         self.intake_client = QLineEdit()
         self.intake_client.setMaxLength(160)
-        self.intake_client.setPlaceholderText("Organisation or client name, not contact person")
-        form.addRow("Organisation / client *", self.intake_client)
+        self.intake_client.setPlaceholderText(
+            "Organisation, client or internal team name"
+        )
+        self.intake_client_label = QLabel("Organisation / team *")
+        form.addRow(self.intake_client_label, self.intake_client)
         if company_context:
             self.intake_client.setText(company_context["name"])
             self.intake_client.setReadOnly(True)
+        self.intake_contact_toggle = QToolButton()
+        self.intake_contact_toggle.setObjectName(
+            "enkyronTicketOptionalContactToggle"
+        )
+        self.intake_contact_toggle.setCheckable(True)
+        self.intake_contact_toggle.setText("▸ Contact details (optional)")
+        form.addRow("", self.intake_contact_toggle)
+        self.intake_contact_panel = QWidget()
+        contact_form = QFormLayout(self.intake_contact_panel)
+        contact_form.setContentsMargins(0, 0, 0, 0)
         self.intake_contact = QLineEdit()
         self.intake_contact.setMaxLength(160)
-        self.intake_contact.setPlaceholderText("Person who contacted us (optional)")
-        form.addRow("Contact person", self.intake_contact)
+        self.intake_contact.setPlaceholderText("Person who contacted us")
+        contact_form.addRow("Contact person", self.intake_contact)
         self.intake_phone = QLineEdit()
         self.intake_phone.setMaxLength(80)
-        form.addRow("Phone", self.intake_phone)
+        contact_form.addRow("Phone", self.intake_phone)
         self.intake_email = QLineEdit()
         self.intake_email.setMaxLength(254)
-        form.addRow("Email", self.intake_email)
+        contact_form.addRow("Email", self.intake_email)
+        form.addRow("", self.intake_contact_panel)
+        self.intake_contact_toggle.toggled.connect(
+            self.toggle_ticket_contact_details
+        )
+        self.intake_source.currentIndexChanged.connect(
+            self.update_ticket_intake_source
+        )
+        self.intake_contact_toggle.setChecked(
+            self.intake_source.currentData() == "phone"
+        )
+        self.update_ticket_intake_source()
         self.intake_title = QLineEdit()
         self.intake_title.setMaxLength(160)
         self.intake_title.setPlaceholderText("Short summary of the request")
         form.addRow("Subject *", self.intake_title)
         self.intake_description = QPlainTextEdit()
         self.intake_description.setPlaceholderText(
-            "What did the client request? What are the next actions?"
+            "Describe the request and what needs to be done."
         )
-        self.intake_description.setMinimumHeight(120)
+        self.intake_description.setMinimumHeight(105)
+        self.intake_description.setMaximumHeight(165)
         form.addRow("Request *", self.intake_description)
         ticket_files.intake_files(dialog, form)
         layout.addLayout(form)
@@ -23548,6 +23577,30 @@ class EnkyronWindow(QMainWindow):
             lambda _result: setattr(self, "new_ticket_company_context", None)
         )
         dialog.show()
+
+    def toggle_ticket_contact_details(self, visible):
+        """Reflow optional intake fields without clearing entered contact data."""
+        self.intake_contact_panel.setVisible(bool(visible))
+        self.intake_contact_toggle.setText(
+            "▾ Contact details (optional)" if visible
+            else "▸ Contact details (optional)"
+        )
+
+    def update_ticket_intake_source(self, _index=None):
+        """Differentiate a manual request from an actual phone call in the UI."""
+        phone = self.intake_source.currentData() == "phone"
+        self.intake_client_label.setText(
+            "Organisation / client *" if phone else "Organisation / team *"
+        )
+        if phone and not self.intake_contact_toggle.isChecked():
+            self.intake_contact_toggle.setChecked(True)
+        elif not phone and self.intake_contact_toggle.isChecked():
+            # Never hide values already typed by the operator.
+            fields = (
+                self.intake_contact, self.intake_phone, self.intake_email
+            )
+            if not any(field.text().strip() for field in fields):
+                self.intake_contact_toggle.setChecked(False)
 
     def create_ticket(self):
         dialog = self.new_ticket_dialog
@@ -23615,7 +23668,12 @@ class EnkyronWindow(QMainWindow):
             dialog_was_open = dialog.isVisible()
             if dialog_was_open:
                 dialog.accept()
+            # A newly created ticket is NEW and unassigned; an old status
+            # filter must not hide the ticket after exact readback.
             self.search.clear()
+            self.ticket_status_filter.blockSignals(True)
+            self.ticket_status_filter.setCurrentIndex(0)
+            self.ticket_status_filter.blockSignals(False)
             self.current_id = None
             self.current_ticket = None
             # New tickets are unassigned. The My Tickets filter must not
