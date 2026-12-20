@@ -24030,10 +24030,16 @@ class EnkyronWindow(QMainWindow):
         if self.ticket_duplicate_dialog and self.ticket_duplicate_dialog.isVisible():
             self.ticket_duplicate_dialog.raise_()
             return
-        dialog = QDialog(self)
+        # Follow the ENKYRON standalone-work-window contract: no QWidget
+        # parent, no transient ownership and no modal lock on the main desk.
+        # The existing registry retains the window and closes it on app exit.
+        dialog = self.independent_work_window(
+            "ENKYRON · Document duplicate evidence",
+            (780, 670), (640, 480))
         self.ticket_duplicate_dialog = dialog
-        dialog.setWindowTitle("ENKYRON · Document duplicate evidence")
-        dialog.setMinimumWidth(640)
+        dialog.finished.connect(
+            lambda _result: setattr(self, "ticket_duplicate_dialog", None)
+            if self.ticket_duplicate_dialog is dialog else None)
         layout = QVBoxLayout(dialog)
         notice = QLabel(
             "Link this duplicate to an existing primary ticket. Review both "
