@@ -1080,6 +1080,37 @@ class EnkyronWindow(QMainWindow):
         )
         status_bar.addWidget(self.ticket_notes_shortcut)
         overview_l.addLayout(status_bar)
+        # Contextual actions use the same outlined icon vocabulary as Mail.
+        # The backend decides which transitions are actually permitted.
+        work_actions = QHBoxLayout()
+        self.ticket_continue_button = QPushButton("Continue Investigation")
+        self.ticket_continue_button.setObjectName("enkyronTicketContinue")
+        self.ticket_continue_button.setIcon(_folder_icon("read"))
+        self.ticket_continue_button.setIconSize(QSize(18, 18))
+        self.ticket_continue_button.setEnabled(False)
+        self.ticket_continue_button.clicked.connect(self.continue_ticket_work)
+        work_actions.addWidget(self.ticket_continue_button)
+        self.ticket_escalate_button = QPushButton("Escalate Investigation")
+        self.ticket_escalate_button.setObjectName("enkyronTicketEscalate")
+        self.ticket_escalate_button.setIcon(_folder_icon("sent"))
+        self.ticket_escalate_button.setIconSize(QSize(18, 18))
+        self.ticket_escalate_button.setEnabled(False)
+        self.ticket_escalate_button.setToolTip(
+            "L1–L5 escalation is unavailable until operator/team RBAC is enforced."
+        )
+        work_actions.addWidget(self.ticket_escalate_button)
+        self.ticket_close_button = QPushButton("Close Investigation")
+        self.ticket_close_button.setObjectName("enkyronTicketClose")
+        self.ticket_close_button.setIcon(_folder_icon("archive"))
+        self.ticket_close_button.setIconSize(QSize(18, 18))
+        self.ticket_close_button.setEnabled(False)
+        self.ticket_close_button.clicked.connect(self.close_ticket_contextually)
+        work_actions.addWidget(self.ticket_close_button)
+        work_actions.addStretch()
+        overview_l.addLayout(work_actions)
+        self.ticket_workflow_profile = "reviewed"
+        self.ticket_closure_note_id = None
+        self.ticket_allowed_statuses = []
         assignment = QHBoxLayout()
         self.owner_label = QLabel("Assigned to: Unassigned")
         assignment.addWidget(self.owner_label)
@@ -24060,6 +24091,38 @@ class EnkyronWindow(QMainWindow):
         self.triage_submit.clicked.connect(submit)
         dialog.open()
 
+    def continue_ticket_work(self):
+        """Start routine internal work, otherwise focus the active work notes."""
+        ticket = self.current_ticket
+        if not ticket or not self.current_id:
+            return
+        if ticket.get("status") == "in_progress":
+            self.tabs.setCurrentIndex(2)
+            self.note_editor.setFocus()
+            return
+        if (ticket.get("status") != "new"
+                or self.ticket_workflow_profile != "routine_internal"
+                or "in_progress" not in self.ticket_allowed_statuses
+                or not self.ticket_continue_button.isEnabled()):
+            return
+        position = self.ticket_status.findData("in_progress")
+        if position < 0:
+            return
+        self.ticket_status.setCurrentIndex(position)
+        self.change_ticket_status()
+
+    def close_ticket_contextually(self):
+        """One human confirmation for an already-documented internal ticket."""
+        if (not self.ticket_close_button.isEnabled()
+                or self.ticket_workflow_profile != "routine_internal"
+                or not self.ticket_closure_note_id):
+            return
+        position = self.ticket_status.findData("closed")
+        if position < 0:
+            return
+        self.ticket_status.setCurrentIndex(position)
+        self.change_ticket_status()
+
     def change_ticket_status(self):
         """Resolve and close only after human review and exact event readback."""
         ticket = self.current_ticket
@@ -24072,7 +24135,18 @@ class EnkyronWindow(QMainWindow):
         current_status = ticket.get("status")
         reopening = current_status == "closed" and next_status == "in_progress"
         reviewed = next_status in ("resolved", "closed") or reopening
+        quick_internal = (
+            next_status == "closed" and current_status == "in_progress"
+            and self.ticket_workflow_profile == "routine_internal"
+            and bool(self.ticket_closure_note_id)
+        )
+        direct_start = (
+            current_status == "new" and next_status == "in_progress"
+            and self.ticket_workflow_profile == "routine_internal"
+        )
         payload = {"ticket_id": ticket_id, "status": next_status}
+        if direct_start:
+            payload.update({"expected_status": "new", "confirmed": True})
         if reviewed:
             if not self.ticket_local_operator or ticket.get("assigned_to") != self.ticket_local_operator:
                 QMessageBox.warning(
@@ -24081,35 +24155,43 @@ class EnkyronWindow(QMainWindow):
                     "can confirm resolution or closure."
                 )
                 return
-            review_note, accepted = QInputDialog.getMultiLineText(
-                self,
-                "Human reopening review" if reopening else (
-                    "Human resolution review" if next_status == "resolved"
-                    else "Human closure review"
-                ),
-                "Explain why this closed ticket must be reopened "
-                "(30–500 characters):" if reopening else
-                "Explain what was completed and why this ticket can be "
-                "{} (30–500 characters):".format(next_status),
-                ""
-            )
-            if not accepted:
-                return
-            review_note = review_note.strip()
-            if not 30 <= len(review_note) <= 500:
-                QMessageBox.warning(
-                    self, "Review required",
-                    "Provide a 30–500 character human rationale. "
-                    "Nothing has been saved."
+            review_note = ""
+            if not quick_internal:
+                review_note, accepted = QInputDialog.getMultiLineText(
+                    self,
+                    "Human reopening review" if reopening else (
+                        "Human resolution review" if next_status == "resolved"
+                        else "Human closure review"
+                    ),
+                    "Explain why this closed ticket must be reopened "
+                    "(30–500 characters):" if reopening else
+                    "Explain what was completed and why this ticket can be "
+                    "{} (30–500 characters):".format(next_status),
+                    ""
                 )
-                return
+                if not accepted:
+                    return
+                review_note = review_note.strip()
+                if not 30 <= len(review_note) <= 500:
+                    QMessageBox.warning(
+                        self, "Review required",
+                        "Provide a 30–500 character human rationale. "
+                        "Nothing has been saved."
+                    )
+                    return
             answer = QMessageBox.question(
-                self, "Confirm ticket " + next_status,
-                "Move ticket {} from {} to {} and record your rationale "
-                "as an immutable history event? No customer message or "
-                "security assessment will be launched."
-                .format(ticket.get("ticket_number", ticket_id),
-                        current_status, next_status),
+                self, "Close documented internal ticket" if quick_internal
+                else "Confirm ticket " + next_status,
+                ("Close {} using its latest saved Work Note? "
+                 "This human decision and the Work Note reference will be "
+                 "recorded in the audit trail.".format(
+                     ticket.get("ticket_number", ticket_id))
+                 if quick_internal else
+                 "Move ticket {} from {} to {} and record your rationale "
+                 "as an immutable history event? No customer message or "
+                 "security assessment will be launched.".format(
+                     ticket.get("ticket_number", ticket_id),
+                     current_status, next_status)),
                 QMessageBox.StandardButton.Yes |
                 QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
@@ -24177,7 +24259,10 @@ class EnkyronWindow(QMainWindow):
                 self.bridge.call(
                     "ticket", ticket_id,
                     callback=lambda data, error: completion_verified(
-                        data, error, event_id, payload["review_note"]
+                        data, error, event_id,
+                        ("Work note reference: " + result["closure_note_id"]
+                         if quick_internal and result.get("closure_note_id")
+                         else payload["review_note"])
                     )
                 )
                 return
@@ -24588,6 +24673,11 @@ class EnkyronWindow(QMainWindow):
         self.assessment_guide.reset()
         self.assessment_guide.setVisible(False)
         self.ticket_notes_shortcut.setEnabled(False)
+        self.ticket_continue_button.setEnabled(False)
+        self.ticket_close_button.setEnabled(False)
+        self.ticket_workflow_profile = "reviewed"
+        self.ticket_closure_note_id = None
+        self.ticket_allowed_statuses = []
         self.ticket_related_mail.setEnabled(True)
         # Restore the control for this ticket, never the previous client's.
         self.record_control.blockSignals(True)
@@ -24717,9 +24807,12 @@ class EnkyronWindow(QMainWindow):
             self.ticket_status.setEnabled(False)
             self.ticket_status.clear()
             self.ticket_status.addItem("Select next status…", None)
-            # Normal forward progress before WAITING or rework; the canonical
-            # backend transition list and permission checks remain unchanged.
+            # The backend computes the only permitted transitions based on
+            # immutable classification history and recorded Work Notes.
+            self.ticket_workflow_profile = data.get("workflow_profile") or "reviewed"
+            self.ticket_closure_note_id = data.get("closure_note_id")
             options = list(data.get("allowed_statuses", []))
+            self.ticket_allowed_statuses = options
             preferred = {
                 "in_progress": "pending_review",
                 "pending_review": "resolved",
@@ -24737,6 +24830,39 @@ class EnkyronWindow(QMainWindow):
             self.ticket_status.setEnabled(bool(options) and active)
             self.ticket_status.setCurrentIndex(0)
             self.refresh_status_action()
+            local_owner = (
+                not ticket.get("assigned_to")
+                or ticket.get("assigned_to") == self.ticket_local_operator
+            )
+            can_start = (
+                active and ticket["status"] == "new"
+                and self.ticket_workflow_profile == "routine_internal"
+                and "in_progress" in options and local_owner
+            )
+            in_progress = active and ticket["status"] == "in_progress"
+            self.ticket_continue_button.setText(
+                "Start Work" if can_start else "Continue Investigation"
+            )
+            self.ticket_continue_button.setEnabled(can_start or in_progress)
+            self.ticket_continue_button.setToolTip(
+                "Start and self-assign routine internal work."
+                if can_start else "Open the Work Notes workspace."
+            )
+            can_close = (
+                active and "closed" in options
+                and ticket.get("assigned_to") == self.ticket_local_operator
+                and self.ticket_workflow_profile == "routine_internal"
+                and ticket["status"] == "in_progress"
+                and bool(self.ticket_closure_note_id)
+            )
+            self.ticket_close_button.setText(
+                "Close Ticket" if can_close else "Close Investigation"
+            )
+            self.ticket_close_button.setEnabled(can_close)
+            self.ticket_close_button.setToolTip(
+                "Close using the latest saved manual Work Note."
+                if can_close else "Closure requires an assigned operator and a saved Work Note."
+            )
             self.save_button.setEnabled(active and ticket["status"] != "closed")
             self.assessment_link_button.setEnabled(
                 active and ticket["status"] != "closed"
