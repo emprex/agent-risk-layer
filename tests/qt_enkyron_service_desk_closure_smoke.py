@@ -353,6 +353,30 @@ class ServiceDeskCompletionSmoke(unittest.TestCase):
         self.assertEqual(self.w.note_editor.toPlainText(), first)
         self.assertEqual(self.w.note_template.currentData(), None)
 
+    def test_no_saved_draft_starts_with_no_selected_template(self):
+        self.w.note_editor.clear()
+        self.w.note_template.setCurrentIndex(0)
+        self.w.restore_work_note_draft({
+            "available": True, "draft": None
+        }, self.w.current_ticket)
+        self.assertEqual(self.w.note_editor.toPlainText(), "")
+        self.assertIsNone(self.w.note_template.currentData())
+        self.assertIn("Empty Work Note", self.w.note_draft_notice.text())
+        self.assertIn("no template selected", self.w.note_draft_notice.text())
+        self.assertEqual(self.calls, [])
+
+    def test_recovered_draft_is_not_an_implicitly_selected_template(self):
+        self.w.note_template.setCurrentIndex(0)
+        self.w.restore_work_note_draft({
+            "available": True,
+            "draft": {"body": "Operator's existing note", "revision": 2},
+        }, self.w.current_ticket)
+        self.assertEqual(self.w.note_editor.toPlainText(), "Operator's existing note")
+        self.assertIsNone(self.w.note_template.currentData())
+        self.assertIn("Recovered unsent", self.w.note_draft_notice.text())
+        self.assertIn("revision 2", self.w.note_draft_notice.text())
+        self.assertEqual(self.calls, [])
+
     def test_draft_recovers_exact_note_and_autosaves_with_revision(self):
         ticket = self.w.current_ticket
         self.w.restore_work_note_draft({
