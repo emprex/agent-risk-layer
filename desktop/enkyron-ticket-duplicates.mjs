@@ -18,25 +18,36 @@ function text(v,min,max,label){
 export function validateDuplicateLinkRequest(input){
   if(!input||typeof input!=='object'||Array.isArray(input)||
     Object.keys(input).some(k=>![
-      'primary_ticket_id','duplicate_ticket_id','source_event_id',
-      'verified_owner_id','scope_digest','source_reference','rationale',
+      'primary_ticket_id','duplicate_ticket_id','primary_evidence',
+      'duplicate_evidence','rationale',
       'expected_primary_status','expected_duplicate_status','confirmed'
     ].includes(k)))throw Error('Duplicate link: invalid request');
   const primaryId=requireTicketId(input.primary_ticket_id);
   const duplicateId=requireTicketId(input.duplicate_ticket_id);
   if(primaryId===duplicateId)throw Error('Duplicate link: cannot link ticket to itself');
-  const sourceEvent=text(input.source_event_id,1,120,'source event');
-  const owner=text(input.verified_owner_id,1,120,'owner');
-  const digest=text(input.scope_digest,64,64,'scope digest');
-  if(!TOKEN.test(sourceEvent)||!TOKEN.test(owner)||!SHA.test(digest))
-    throw Error('Duplicate link: unrecognised evidence identifiers');
-  const reference=text(input.source_reference,12,500,'evidence reference');
+  const evidence=(value,label)=>{
+    if(!value||typeof value!=='object'||Array.isArray(value)||
+      Object.keys(value).some(k=>![
+        'source_event_id','verified_owner_id','scope_digest','source_reference'
+      ].includes(k)))throw Error('Duplicate link: invalid '+label);
+    const sourceEvent=text(value.source_event_id,1,120,label+' source event');
+    const owner=text(value.verified_owner_id,1,120,label+' owner');
+    const digest=text(value.scope_digest,64,64,label+' scope digest');
+    if(!TOKEN.test(sourceEvent)||!TOKEN.test(owner)||!SHA.test(digest))
+      throw Error('Duplicate link: invalid '+label+' evidence identifiers');
+    return {source_event_id:sourceEvent,verified_owner_id:owner,scope_digest:digest,
+      source_reference:text(value.source_reference,12,500,label+' source reference')};
+  };
+  const primaryEvidence=evidence(input.primary_evidence,'primary');
+  const duplicateEvidence=evidence(input.duplicate_evidence,'duplicate');
+  if(primaryEvidence.source_reference===duplicateEvidence.source_reference)
+    throw Error('Duplicate link: independent ticket evidence references required');
   const rationale=text(input.rationale,30,1000,'human rationale');
   const statuses=new Set(['new','scoping','in_progress','waiting','pending_review','resolved']);
   if(!statuses.has(input.expected_primary_status)||
     !statuses.has(input.expected_duplicate_status)||input.confirmed!==true)
     throw Error('Duplicate link: current statuses and human confirmation required');
-  return {primaryId,duplicateId,sourceEvent,owner,digest,reference,rationale,
+  return {primaryId,duplicateId,primaryEvidence,duplicateEvidence,rationale,
     primaryStatus:input.expected_primary_status,duplicateStatus:input.expected_duplicate_status};
 }
 function linkedTicket(row){
@@ -90,13 +101,12 @@ export async function recordDeskDuplicateLink(pool,input,actor,{uuid=randomUUID}
       throw Error('Duplicate link: primary cannot itself be a duplicate');
     if(existing.some(r=>r.primary_ticket_id===data.duplicateId))
       throw Error('Duplicate link: duplicate is already a primary for other tickets');
-    // Evidence values are human-attested. Neither title nor network IP alone
-    // is accepted: source event, owner and scope must be exact and nonempty.
+    // The independently supplied evidence records are human-attested; they
+    // are not automatically verified against an external SIEM/EDR provider.
+    // Compare exact source, verified owner and scope; never synthesize equality.
     const preview=reviewDeskDuplicateEvidence({
-      primary:linkedTicket({...primary,source_event_id:data.sourceEvent,
-        verified_owner_id:data.owner,scope_digest:data.digest}),
-      duplicate:linkedTicket({...duplicate,source_event_id:data.sourceEvent,
-        verified_owner_id:data.owner,scope_digest:data.digest})
+      primary:linkedTicket({...primary,...data.primaryEvidence}),
+      duplicate:linkedTicket({...duplicate,...data.duplicateEvidence})
     });
     if(!preview.eligible_for_human_review)
       throw Error('Duplicate link: conflicting ticket eligibility');
@@ -104,11 +114,13 @@ export async function recordDeskDuplicateLink(pool,input,actor,{uuid=randomUUID}
     const result=(await client.query(
       'INSERT INTO enkyron_ticket_duplicate_links '+
       '(id,primary_ticket_id,duplicate_ticket_id,source_event_id,'+
-      'verified_owner_id,scope_digest,source_reference,rationale,recorded_by) '+
-      'VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) '+
+      'verified_owner_id,scope_digest,primary_source_reference,duplicate_source_reference,'+
+      'rationale,recorded_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) '+
       'RETURNING id,primary_ticket_id,duplicate_ticket_id,recorded_at',
-      [id,data.primaryId,data.duplicateId,data.sourceEvent,data.owner,
-        data.digest,data.reference,data.rationale,actor]
+      [id,data.primaryId,data.duplicateId,data.primaryEvidence.source_event_id,
+        data.primaryEvidence.verified_owner_id,data.primaryEvidence.scope_digest,
+        data.primaryEvidence.source_reference,data.duplicateEvidence.source_reference,
+        data.rationale,actor]
     )).rows[0];
     if(!result)throw Error('Duplicate link: link not saved');
     await client.query('COMMIT');
@@ -125,7 +137,8 @@ export async function readDeskDuplicateLink(pool,ticketId){
   try{
     const rows=(await pool.query(
       'SELECT id,primary_ticket_id,duplicate_ticket_id,source_event_id,'+
-      'verified_owner_id,scope_digest,source_reference,rationale,recorded_by,recorded_at '+
+      'verified_owner_id,scope_digest,primary_source_reference,duplicate_source_reference,'+
+      'rationale,recorded_by,recorded_at '+
       'FROM enkyron_ticket_duplicate_links '+
       'WHERE primary_ticket_id=$1 OR duplicate_ticket_id=$1 ORDER BY recorded_at DESC LIMIT 100',
       [id]
