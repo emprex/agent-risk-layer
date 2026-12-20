@@ -384,7 +384,7 @@ test('ENK-TICKET-09 closes the administrative loop: archive in one action',async
   assert.equal(db.calls[2].params[1],result.archive_reason);
   assert.equal(db.calls[3].params[2],'Archive reason: '+result.archive_reason);
   assert.equal(db.calls.at(-2).sql,'COMMIT');
-  assert.ok(!db.calls.some(x=>/\\bDELETE\\b|\\bDROP\\b/i.test(x.sql)));
+  assert.ok(!db.calls.some(x=>/\bDELETE\b|\bDROP\b/i.test(x.sql)));
   assert.throws(()=>validateArchive({ticket_id:ticketId,reason:'short'}),
     /at least 10/);
   assert.throws(()=>validateArchive({ticket_id:ticketId,unexpected:'skip'}),
@@ -404,7 +404,7 @@ test('ENK-TICKET-09 same operator restores archived ticket with immutable event'
   assert.match(db.calls[3].sql,/restored/);
   assert.deepEqual(db.calls[3].params,
     [eventId,ticketId,'Restored closed ticket from archive','localoperator']);
-  assert.ok(!db.calls.some(x=>/\\bDELETE\\b|\\bDROP\\b/i.test(x.sql)));
+  assert.ok(!db.calls.some(x=>/\bDELETE\b|\bDROP\b/i.test(x.sql)));
   assert.equal(db.calls.at(-2).sql,'COMMIT');
 });
 
