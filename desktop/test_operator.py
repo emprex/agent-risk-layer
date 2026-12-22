@@ -73,7 +73,7 @@ class OperatorDesktopTests(unittest.TestCase):
         observed = {
             "application": "AgentRiskLayer Operator",
             "version": "10.1.1",
-            "required_node": "24.21.0",
+            "required_node": "24.24.0",
             "product": {
                 "available": True,
                 "revision": "a" * 40,

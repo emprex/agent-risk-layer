@@ -65,14 +65,14 @@ test('Doctor only uses two read-only git commands and does not inspect .env cont
   const rootPath = '/synthetic/arl';
   const data = collectOperatorDiagnostics({
     root: rootPath,
-    nodeVersion: '24.21.0',
+    nodeVersion: '24.24.0',
     exists: filename => {
       calls.push(['exists', filename]);
       return true;
     },
     read: (filename, encoding) => {
       calls.push(['read', filename, encoding]);
-      return '{"version":"10.1.1","engines":{"node":"24.21.0"}}';
+      return '{"version":"10.1.1","engines":{"node":"24.24.0"}}';
     },
     runGit: (command, args) => {
       calls.push(['git', command, args]);
@@ -91,5 +91,5 @@ test('Doctor only uses two read-only git commands and does not inspect .env cont
   const output = formatOperatorDiagnostics(data);
   assert.match(output, /Working tree: 2 change\(s\)/);
   assert.match(output, /contents not read/);
-  assert.match(output, /24\.21\.0.*MATCH/);
+  assert.match(output, /24\.24\.0.*MATCH/);
 });

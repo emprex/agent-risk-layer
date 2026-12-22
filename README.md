@@ -146,7 +146,7 @@ Automated results are engineering and assessment evidence. They are not an indep
 
 ## Local validation
 
-Node.js `24.21.0` is the canonical runtime version for this release.
+Node.js `24.24.0` is the canonical runtime version for this release.
 
 ```bash
 npm ci
